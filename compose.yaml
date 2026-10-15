@@ -1,0 +1,7 @@
+services:
+  lsh:
+    build: .
+    stdin_open: true
+    tty: true
+
+    
