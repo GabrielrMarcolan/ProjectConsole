@@ -4,12 +4,11 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import font
 from tkinter.scrolledtext import ScrolledText
-from tkinter import simpledialog, messagebox
 import ctypes
 import os
 
 APP_NAME = "LSH DATA BANK"
-BUILD = "8.2.0"
+BUILD = "8.4.0"
 
 
 
@@ -59,6 +58,253 @@ def get_data_dir():
 
 def get_database():
     return LSHDatabase(get_data_dir() / "lsh_databank.sqlite3")
+
+
+def get_icon_path():
+    """Return the bundled app icon in both source and PyInstaller builds."""
+    if getattr(sys, "frozen", False):
+        return Path(sys._MEIPASS) / "icon.ico"
+    return Path(__file__).resolve().parent.parent / "icon.ico"
+
+
+def apply_window_icon(window):
+    """Give every Tk/Toplevel window the same icon as the main application."""
+    icon_path = get_icon_path()
+    if icon_path.is_file():
+        try:
+            window.iconbitmap(str(icon_path))
+        except tk.TclError:
+            # Some platforms/window managers do not support .ico files.
+            pass
+
+
+# ============================================================
+# THEMED MODAL WINDOWS
+# ============================================================
+
+class LSHForm:
+    """Compact, themed form matching the LSH terminal palette."""
+    def __init__(self, parent, title, subtitle, fields, width=720, height=620):
+        self.parent = parent
+        self.fields = fields
+        self.result = None
+        self.widgets = {}
+        self.dialog = tk.Toplevel(parent)
+        self.dialog.title(f"LSH // {title}")
+        apply_window_icon(self.dialog)
+        self.dialog.configure(bg=BG)
+        self.dialog.transient(parent)
+        self.dialog.resizable(True, True)
+        self.dialog.geometry(f"{width}x{height}")
+        self.dialog.minsize(min(width, 560), min(height, 420))
+        self.dialog.grab_set()
+        self.dialog.protocol("WM_DELETE_WINDOW", self.cancel)
+
+        outer = tk.Frame(self.dialog, bg=BG, padx=16, pady=14)
+        outer.pack(fill="both", expand=True)
+        banner = tk.Frame(outer, bg=PANEL, highlightbackground=GREEN_DIM, highlightthickness=1)
+        banner.pack(fill="x", pady=(0, 12))
+        tk.Label(banner, text="⬡  LSH DATA BANK", bg=PANEL, fg=GREEN,
+                 font=("Consolas", 14, "bold")).pack(anchor="w", padx=14, pady=(12, 2))
+        tk.Label(banner, text=title.upper(), bg=PANEL, fg=CYAN,
+                 font=("Consolas", 10, "bold")).pack(anchor="w", padx=14)
+        tk.Label(banner, text=subtitle, bg=PANEL, fg=MUTED,
+                 font=("Consolas", 8), wraplength=width-60, justify="left").pack(anchor="w", padx=14, pady=(4, 12))
+
+        content = tk.Frame(outer, bg=PANEL, highlightbackground=GREEN_DIM, highlightthickness=1)
+        content.pack(fill="both", expand=True)
+        content.columnconfigure(0, weight=1)
+        content.columnconfigure(1, weight=1)
+        row, col = 0, 0
+        for field in fields:
+            key = field["key"]
+            label = field.get("label", key.replace("_", " ").title())
+            kind = field.get("type", "text")
+            span = field.get("span", 1)
+            if span == 2:
+                if col == 1:
+                    row += 1
+                col = 0
+                grid_row, grid_col = row, 0
+                row += 1
+            else:
+                grid_row, grid_col = row, col
+                if col == 1:
+                    row += 1
+                    col = 0
+                else:
+                    col = 1
+            cell = tk.Frame(content, bg=PANEL, padx=12, pady=7)
+            cell.grid(row=grid_row, column=grid_col, columnspan=2 if span == 2 else 1,
+                      sticky="nsew", padx=0, pady=0)
+            tk.Label(cell, text=label.upper(), bg=PANEL, fg=CYAN,
+                     font=("Consolas", 8, "bold"), anchor="w").pack(fill="x", pady=(0, 5))
+            if kind == "multiline":
+                widget = ScrolledText(cell, height=field.get("height", 8), bg=BG, fg=WHITE,
+                                      insertbackground=GREEN, selectbackground="#24553D",
+                                      font=("Consolas", 9), wrap="word", relief="flat", bd=0,
+                                      undo=True)
+                widget.pack(fill="both", expand=True)
+                widget.insert("1.0", field.get("default", ""))
+            elif kind == "choice":
+                value = tk.StringVar(value=str(field.get("default", "")))
+                options = field.get("options", [])
+                widget = tk.OptionMenu(cell, value, *(options or [""]))
+                widget.configure(bg=PANEL_LIGHT, fg=WHITE, activebackground=GREEN_DIM,
+                                 activeforeground=WHITE, relief="flat", bd=0, highlightthickness=0,
+                                 anchor="w", font=("Consolas", 9))
+                widget["menu"].configure(bg=PANEL_LIGHT, fg=WHITE, activebackground=GREEN_DIM,
+                                          activeforeground=WHITE, font=("Consolas", 9))
+                widget.pack(fill="x")
+                self.widgets[key] = (kind, value)
+            else:
+                show = "*" if kind == "password" else ""
+                widget = tk.Entry(cell, bg=BG, fg=WHITE, insertbackground=GREEN,
+                                  selectbackground="#24553D", relief="flat", bd=0,
+                                  font=("Consolas", 10), show=show)
+                widget.pack(fill="x", ipady=7, ipadx=8)
+                widget.insert(0, str(field.get("default", "")))
+                self.widgets[key] = (kind, widget)
+                if kind == "password" and field.get("show_toggle", True):
+                    visible = tk.BooleanVar(value=False)
+                    def toggle_password(entry=widget, state=visible):
+                        entry.configure(show="" if state.get() else "*")
+                    tk.Checkbutton(
+                        cell, text="SHOW PASSWORD", variable=visible,
+                        command=toggle_password, bg=PANEL, fg=MUTED,
+                        activebackground=PANEL, activeforeground=GREEN,
+                        selectcolor=BG, font=("Consolas", 8),
+                        relief="flat", bd=0, cursor="hand2"
+                    ).pack(anchor="w", pady=(5, 0))
+            if kind == "multiline":
+                self.widgets[key] = (kind, widget)
+
+        footer = tk.Frame(outer, bg=BG)
+        footer.pack(fill="x", pady=(12, 0))
+        tk.Label(footer, text="SECURE LOCAL SESSION  //  REQUIRED FIELDS MARKED *",
+                 bg=BG, fg=MUTED, font=("Consolas", 7)).pack(side="left", pady=8)
+        tk.Button(footer, text="CANCEL", command=self.cancel, bg=PANEL_LIGHT, fg=WHITE,
+                  activebackground="#26382E", activeforeground=WHITE, relief="flat",
+                  font=("Consolas", 9, "bold"), padx=16, pady=8, cursor="hand2").pack(side="right", padx=(8, 0))
+        tk.Button(footer, text="CONFIRM  ›", command=self.accept, bg=GREEN_DIM, fg=WHITE,
+                  activebackground=GREEN, activeforeground=BG, relief="flat",
+                  font=("Consolas", 9, "bold"), padx=16, pady=8, cursor="hand2").pack(side="right")
+        self.dialog.bind("<Escape>", lambda _e: self.cancel())
+        self.dialog.bind("<Control-Return>", lambda _e: self.accept())
+        self.dialog.update_idletasks()
+        x = parent.winfo_rootx() + max(0, (parent.winfo_width() - self.dialog.winfo_width()) // 2)
+        y = parent.winfo_rooty() + max(0, (parent.winfo_height() - self.dialog.winfo_height()) // 2)
+        self.dialog.geometry(f"+{x}+{y}")
+        first = next((v[1] for k, v in self.widgets.items() if v[0] in ("text", "password", "number")), None)
+        if first is not None:
+            first.focus_set()
+
+    def accept(self):
+        values = {}
+        for field in self.fields:
+            key = field["key"]
+            kind, widget = self.widgets[key]
+            if kind == "multiline":
+                value = widget.get("1.0", "end-1c")
+            elif kind == "choice":
+                value = widget.get()
+            else:
+                value = widget.get()
+            if field.get("required") and not str(value).strip():
+                self.show_error(f"{field.get('label', key)} is required.")
+                return
+            if kind == "number" and str(value).strip():
+                try:
+                    value = int(value)
+                except ValueError:
+                    self.show_error(f"{field.get('label', key)} must be a whole number.")
+                    return
+                if field.get("min") is not None and value < field["min"]:
+                    self.show_error(f"{field.get('label', key)} must be at least {field['min']}.")
+                    return
+                if field.get("max") is not None and value > field["max"]:
+                    self.show_error(f"{field.get('label', key)} must be no more than {field['max']}.")
+                    return
+            values[key] = value
+        self.result = values
+        self.dialog.destroy()
+
+    def show_error(self, message):
+        error = tk.Toplevel(self.dialog)
+        error.title("LSH // VALIDATION")
+        apply_window_icon(error)
+        error.configure(bg=PANEL)
+        error.transient(self.dialog)
+        error.grab_set()
+        tk.Label(error, text="INPUT REQUIRES ATTENTION", bg=PANEL, fg=YELLOW,
+                 font=("Consolas", 10, "bold")).pack(anchor="w", padx=16, pady=(16, 8))
+        tk.Label(error, text=message, bg=PANEL, fg=WHITE, font=("Consolas", 9),
+                 wraplength=340, justify="left").pack(anchor="w", padx=16, pady=(0, 14))
+        tk.Button(error, text="OK", command=error.destroy, bg=GREEN_DIM, fg=WHITE,
+                  relief="flat", padx=20, pady=6).pack(anchor="e", padx=16, pady=(0, 14))
+        error.geometry("380x150")
+        error.wait_window()
+
+    def cancel(self):
+        self.result = None
+        self.dialog.destroy()
+
+    def show(self):
+        self.parent.wait_window(self.dialog)
+        return self.result
+
+
+def themed_form(parent, title, subtitle, fields, width=720, height=620):
+    return LSHForm(parent, title, subtitle, fields, width, height).show()
+
+
+def themed_confirm(parent, title, message):
+    dialog = tk.Toplevel(parent)
+    dialog.title(f"LSH // {title}")
+    apply_window_icon(dialog)
+    dialog.configure(bg=BG)
+    dialog.transient(parent)
+    dialog.resizable(False, False)
+    dialog.grab_set()
+    result = {"value": False}
+    panel = tk.Frame(dialog, bg=PANEL, highlightbackground=GREEN_DIM, highlightthickness=1, padx=20, pady=18)
+    panel.pack(fill="both", expand=True, padx=14, pady=14)
+    tk.Label(panel, text="⬡  SECURITY CONFIRMATION", bg=PANEL, fg=YELLOW,
+             font=("Consolas", 11, "bold")).pack(anchor="w", pady=(0, 10))
+    tk.Label(panel, text=message, bg=PANEL, fg=WHITE, font=("Consolas", 9),
+             wraplength=420, justify="left").pack(anchor="w", fill="x", pady=(0, 18))
+    buttons = tk.Frame(panel, bg=PANEL)
+    buttons.pack(fill="x")
+    def finish(value):
+        result["value"] = value
+        dialog.destroy()
+    tk.Button(buttons, text="CANCEL", command=lambda: finish(False), bg=PANEL_LIGHT, fg=WHITE,
+              relief="flat", padx=16, pady=7).pack(side="right", padx=(8, 0))
+    tk.Button(buttons, text="CONFIRM", command=lambda: finish(True), bg=GREEN_DIM, fg=WHITE,
+              relief="flat", padx=16, pady=7).pack(side="right")
+    dialog.protocol("WM_DELETE_WINDOW", lambda: finish(False))
+    dialog.geometry("500x220")
+    dialog.wait_window()
+    return result["value"]
+
+
+def themed_notice(parent, title, message, warning=False):
+    dialog = tk.Toplevel(parent)
+    dialog.title(f"LSH // {title}")
+    apply_window_icon(dialog)
+    dialog.configure(bg=BG)
+    dialog.transient(parent)
+    dialog.grab_set()
+    panel = tk.Frame(dialog, bg=PANEL, highlightbackground=GREEN_DIM, highlightthickness=1, padx=18, pady=16)
+    panel.pack(fill="both", expand=True, padx=14, pady=14)
+    tk.Label(panel, text=title.upper(), bg=PANEL, fg=YELLOW if warning else CYAN,
+             font=("Consolas", 10, "bold")).pack(anchor="w", pady=(0, 8))
+    tk.Label(panel, text=message, bg=PANEL, fg=WHITE, font=("Consolas", 9),
+             wraplength=390, justify="left").pack(anchor="w", fill="x", pady=(0, 14))
+    tk.Button(panel, text="OK", command=dialog.destroy, bg=GREEN_DIM, fg=WHITE,
+              relief="flat", padx=20, pady=7).pack(anchor="e")
+    dialog.geometry("440x190")
+    dialog.wait_window()
 
 
 # ============================================================
@@ -949,15 +1195,15 @@ class LSHApplication:
         self.start_typewriter(doc["body"])
 
     def login(self):
-        username = simpledialog.askstring("LSH Authentication", "Username:", parent=self.root)
-        if not username:
+        values = themed_form(self.root, "Operator Authentication",
+                             "Authenticate to access clearance-controlled archives.", [
+            {"key": "username", "label": "Username *", "required": True},
+            {"key": "password", "label": "Password *", "type": "password", "show_toggle": True, "required": True},
+        ], width=500, height=390)
+        if not values:
             self.write("[SYSTEM] Login cancelled.\n", "warning")
             return
-        password = simpledialog.askstring("LSH Authentication", "Password:", show="*", parent=self.root)
-        if password is None:
-            self.write("[SYSTEM] Login cancelled.\n", "warning")
-            return
-        user = self.db.authenticate(username, password)
+        user = self.db.authenticate(values["username"], values["password"])
         if not user:
             self.write("[SECURITY] Invalid credentials or inactive account.\n", "error")
             return
@@ -1001,6 +1247,7 @@ class LSHApplication:
         """A small multiline editor for long lore bodies."""
         dialog = tk.Toplevel(self.root)
         dialog.title(title)
+        apply_window_icon(dialog)
         dialog.configure(bg=PANEL)
         dialog.transient(self.root)
         dialog.grab_set()
@@ -1039,68 +1286,77 @@ class LSHApplication:
         if dtype not in DOC_TYPES:
             self.write("[WARNING] Usage: ADD <GENERAL|PERSONNEL|EXPERIMENT|MISSION|REPORT>\n", "warning")
             return
-        title = simpledialog.askstring("New document", "Document title:", parent=self.root)
-        if not title:
-            return
+
         default_division = "CONQUISTA" if dtype == "PERSONNEL" else "GENERAL"
-        division = simpledialog.askstring("New document", "Division (CONQUISTA, PESQUISA, RECONHECIMENTO, GENERAL):", initialvalue=default_division, parent=self.root)
-        if not division:
+        fields = [
+            {"key": "title", "label": "Document title *", "required": True, "span": 2},
+            {"key": "division", "label": "Division *", "type": "choice",
+             "options": list(DIVISIONS) if dtype == "PERSONNEL" else ["CONQUISTA", "PESQUISA", "RECONHECIMENTO", "GENERAL"],
+             "default": default_division, "required": True},
+            {"key": "clearance", "label": "Clearance level *", "type": "choice",
+             "options": ["1 - STANDARD", "2 - RESTRICTED", "3 - CONFIDENTIAL", "4 - CLASSIFIED", "5 - TOP SECRET"],
+             "default": "2 - RESTRICTED", "required": True},
+        ]
+        if dtype == "PERSONNEL":
+            fields += [
+                {"key": "code", "label": "Personnel code *", "required": True},
+                {"key": "name", "label": "Full name *", "default": "", "required": True},
+                {"key": "rank", "label": "Rank *", "type": "choice", "options": list(RANKS), "default": "RECRUTA", "required": True},
+                {"key": "ability", "label": "Ability", "default": ""},
+            ]
+        elif dtype == "EXPERIMENT":
+            fields += [
+                {"key": "project", "label": "Project / experiment name *", "required": True},
+                {"key": "report_no", "label": "Report number"},
+                {"key": "subject", "label": "Subject"},
+                {"key": "ability", "label": "Ability classification"},
+                {"key": "status", "label": "Status *", "default": "PLANNED", "required": True},
+            ]
+        elif dtype == "MISSION":
+            fields += [
+                {"key": "mission_code", "label": "Mission code *", "required": True},
+                {"key": "status", "label": "Status *", "default": "PLANNED", "required": True},
+                {"key": "allocation", "label": "Requisition-credit allocation", "type": "number", "default": "0", "min": 0},
+            ]
+        elif dtype == "REPORT":
+            fields += [
+                {"key": "report_no", "label": "Report number *", "required": True},
+                {"key": "operator", "label": "Operator *", "default": self.current_user["display_name"], "required": True},
+                {"key": "subject", "label": "Subject"},
+                {"key": "status", "label": "Status *", "default": "DRAFT", "required": True},
+            ]
+        fields.append({"key": "body", "label": "Document body *", "type": "multiline", "height": 9, "span": 2, "required": True})
+        values = themed_form(self.root, f"Create {dtype.title()} Record",
+                             f"New archive entry // TYPE: {dtype} // Complete the metadata and document body below.",
+                             fields, width=790, height=760)
+        if not values:
+            self.write("[SYSTEM] Document creation cancelled.\n", "warning")
             return
-        division = division.strip().upper()
+        division = values["division"].strip().upper()
         if dtype == "PERSONNEL" and division not in DIVISIONS:
             self.write("[WARNING] New personnel must be assigned to CONQUISTA, PESQUISA, or RECONHECIMENTO. GENERAL is only for legacy imports.\n", "warning")
             return
-        clearance = simpledialog.askinteger("New document", "Clearance level (1–5):", initialvalue=2, minvalue=1, maxvalue=5, parent=self.root)
-        if clearance is None:
-            return
-        body = self.ask_multiline("New document", "Document body (plain text):")
-        if body is None:
-            return
         try:
-            did = self.db.create_document(title, dtype, division, clearance, body, self.current_user["id"])
+            clearance = int(values["clearance"].split(" - ", 1)[0])
+            did = self.db.create_document(values["title"].strip(), dtype, division, clearance,
+                                          values["body"], self.current_user["id"])
+            if dtype == "PERSONNEL":
+                self.db.add_personnel(did, values["code"], values["name"], division,
+                                      values["rank"], values.get("ability", ""), self.current_user["id"])
+            elif dtype == "EXPERIMENT":
+                self.db.add_experiment(did, values["project"], values.get("report_no", ""),
+                                       values.get("subject", ""), values.get("ability", ""),
+                                       values["status"].strip().upper(), self.current_user["id"])
+            elif dtype == "MISSION":
+                self.db.add_mission(did, values["mission_code"], values["status"].strip().upper(),
+                                    values.get("allocation", 0), self.current_user["id"])
+            elif dtype == "REPORT":
+                self.db.add_report(did, values["report_no"], values["operator"],
+                                   values.get("subject", ""), values["status"].strip().upper(),
+                                   self.current_user["id"])
         except Exception as exc:
-            self.write(f"[ERROR] Could not create document: {exc}\n", "error")
+            self.write(f"[ERROR] Could not create {dtype.lower()} document: {exc}\n", "error")
             return
-        if dtype == "PERSONNEL":
-            code = simpledialog.askstring("Personnel record", "Personnel code (e.g. G-095):", parent=self.root)
-            name = simpledialog.askstring("Personnel record", "Full name:", initialvalue=title, parent=self.root)
-            rank = simpledialog.askstring("Personnel record", "Rank:", initialvalue="RECRUTA", parent=self.root)
-            ability = simpledialog.askstring("Personnel record", "Ability:", parent=self.root)
-            if code and name and rank:
-                try:
-                    self.db.add_personnel(did, code, name, division, rank.strip().upper(), ability or "", self.current_user["id"])
-                except Exception as exc:
-                    self.write(f"[WARNING] Document saved, but personnel fields need correction: {exc}\n", "warning")
-        elif dtype == "EXPERIMENT":
-            project = simpledialog.askstring("Experiment record", "Project / experiment name:", initialvalue=title, parent=self.root)
-            report_no = simpledialog.askstring("Experiment record", "Report number (optional):", parent=self.root)
-            subject = simpledialog.askstring("Experiment record", "Subject (optional):", parent=self.root)
-            ability = simpledialog.askstring("Experiment record", "Ability classification (optional):", parent=self.root)
-            status = simpledialog.askstring("Experiment record", "Status:", initialvalue="PLANNED", parent=self.root)
-            if project and status:
-                try:
-                    self.db.add_experiment(did, project, report_no or "", subject or "", ability or "", status.strip().upper(), self.current_user["id"])
-                except Exception as exc:
-                    self.write(f"[WARNING] Document saved, but experiment fields need correction: {exc}\n", "warning")
-        elif dtype == "MISSION":
-            mission_code = simpledialog.askstring("Mission record", "Mission code:", parent=self.root)
-            status = simpledialog.askstring("Mission record", "Status:", initialvalue="PLANNED", parent=self.root)
-            allocation = simpledialog.askinteger("Mission record", "Requisition-credit allocation:", initialvalue=0, minvalue=0, parent=self.root)
-            if mission_code and status and allocation is not None:
-                try:
-                    self.db.add_mission(did, mission_code, status.strip().upper(), allocation, self.current_user["id"])
-                except Exception as exc:
-                    self.write(f"[WARNING] Document saved, but mission fields need correction: {exc}\n", "warning")
-        elif dtype == "REPORT":
-            report_no = simpledialog.askstring("Report record", "Report number:", parent=self.root)
-            operator = simpledialog.askstring("Report record", "Operator:", initialvalue=self.current_user["display_name"], parent=self.root)
-            subject = simpledialog.askstring("Report record", "Subject (optional):", parent=self.root)
-            status = simpledialog.askstring("Report record", "Status:", initialvalue="DRAFT", parent=self.root)
-            if report_no and operator and status:
-                try:
-                    self.db.add_report(did, report_no, operator, subject or "", status.strip().upper(), self.current_user["id"])
-                except Exception as exc:
-                    self.write(f"[WARNING] Document saved, but report fields need correction: {exc}\n", "warning")
         self.write(f"[SUCCESS] Document #{did} created.\n", "success")
 
     def edit_document_command(self, argument):
@@ -1116,14 +1372,15 @@ class LSHApplication:
         if not doc:
             self.write("[WARNING] Document not found.\n", "warning")
             return
-        title = simpledialog.askstring("Edit document", "Title:", initialvalue=doc["title"], parent=self.root)
-        if not title:
-            return
-        body = self.ask_multiline("Edit document", "Replace document body:", initialvalue=doc["body"])
-        if body is None:
+        values = themed_form(self.root, "Edit Archive Record",
+                             f"Document #{doc['id']:04d} // Previous versions are retained automatically.", [
+            {"key": "title", "label": "Document title *", "default": doc["title"], "required": True, "span": 2},
+            {"key": "body", "label": "Document body *", "type": "multiline", "default": doc["body"], "height": 15, "span": 2, "required": True},
+        ], width=790, height=700)
+        if not values:
             return
         try:
-            self.db.edit_document(doc["id"], title, body, self.current_user["id"])
+            self.db.edit_document(doc["id"], values["title"].strip(), values["body"], self.current_user["id"])
             self.write(f"[SUCCESS] Document #{doc['id']} updated. Previous version retained in history.\n", "success")
         except Exception as exc:
             self.write(f"[ERROR] Edit failed: {exc}\n", "error")
@@ -1141,7 +1398,8 @@ class LSHApplication:
         if not doc:
             self.write("[WARNING] Document not found.\n", "warning")
             return
-        if not messagebox.askyesno("Confirm archive deletion", f"Archive #{doc['id']} — {doc['title']} will be hidden, not permanently erased. Continue?", parent=self.root):
+        if not themed_confirm(self.root, "Confirm Archive Deletion",
+                              f"Archive #{doc['id']} — {doc['title']} will be hidden from normal listings, not permanently erased. Continue?"):
             return
         self.db.delete_document(doc["id"], self.current_user["id"])
         self.write(f"[SUCCESS] Document #{doc['id']} moved to deleted archive state.\n", "success")
@@ -1152,31 +1410,27 @@ class LSHApplication:
         if self.current_user["role"] != "ADMIN":
             self.write("[SECURITY] Administrator privileges required.\n", "error")
             return
-        username = simpledialog.askstring("Create user", "Username:", parent=self.root)
-        if not username:
+        values = themed_form(self.root, "Create Operator Account",
+                             "Provision a new account. Clearance and rank are independent permissions.", [
+            {"key": "username", "label": "Username *", "required": True},
+            {"key": "display", "label": "Display name *", "required": True},
+            {"key": "password", "label": "Initial password (10+ characters) *", "type": "password", "required": True},
+            {"key": "division", "label": "Division", "type": "choice", "options": ["UNASSIGNED", *DIVISIONS], "default": "UNASSIGNED"},
+            {"key": "rank", "label": "Rank *", "type": "choice", "options": list(RANKS), "default": "RECRUTA", "required": True},
+            {"key": "clearance", "label": "Clearance level *", "type": "choice", "options": ["1 - STANDARD", "2 - RESTRICTED", "3 - CONFIDENTIAL", "4 - CLASSIFIED", "5 - TOP SECRET"], "default": "1 - STANDARD", "required": True},
+            {"key": "role", "label": "Role *", "type": "choice", "options": ["AGENT", "ADMIN"], "default": "AGENT", "required": True},
+        ], width=650, height=680)
+        if not values:
             return
-        display = simpledialog.askstring("Create user", "Display name:", initialvalue=username, parent=self.root)
-        if not display:
+        if len(values["password"]) < 10:
+            self.write("[ERROR] Password must contain at least 10 characters. Account not created.\n", "error")
             return
-        password = simpledialog.askstring("Create user", "Initial password (10+ characters):", show="*", parent=self.root)
-        if password is None:
-            return
-        division = simpledialog.askstring("Create user", "Division (CONQUISTA, PESQUISA, RECONHECIMENTO; blank = unassigned):", parent=self.root)
-        if division is None:
-            return
-        division = division.strip().upper() or None
-        rank = simpledialog.askstring("Create user", "Rank:", initialvalue="RECRUTA", parent=self.root)
-        if not rank:
-            return
-        clearance = simpledialog.askinteger("Create user", "Clearance (1–5):", initialvalue=1, minvalue=1, maxvalue=5, parent=self.root)
-        if clearance is None:
-            return
-        role = simpledialog.askstring("Create user", "Role (AGENT or ADMIN):", initialvalue="AGENT", parent=self.root)
-        if not role:
-            return
+        division = values["division"] if values["division"] != "UNASSIGNED" else None
         try:
-            uid = self.db.create_user(username, display, password, rank.strip().upper(), division,
-                                      clearance, role.strip().upper(), self.current_user["id"])
+            uid = self.db.create_user(values["username"], values["display"], values["password"],
+                                      values["rank"], division,
+                                      int(values["clearance"].split(" - ", 1)[0]), values["role"],
+                                      self.current_user["id"])
             self.write(f"[SUCCESS] User created with internal ID {uid}.\n", "success")
         except Exception as exc:
             self.write(f"[ERROR] Could not create user: {exc}\n", "error")
@@ -1308,61 +1562,33 @@ class LSHApplication:
 def main():
     root = tk.Tk()
 
-    if getattr(sys, "frozen", False):
-        # When running as a PyInstaller executable
-        icon_path = Path(sys._MEIPASS) / "icon.ico"
-    else:
-        # When running main.py directly from the app folder
-        icon_path = Path(__file__).resolve().parent.parent / "icon.ico"
-
-    if icon_path.is_file():
-        try:
-            root.iconbitmap(str(icon_path))
-        except tk.TclError:
-            pass
+    apply_window_icon(root)
 
     database = get_database()
     database.import_lore(LORE_DIR)
     if database.user_count() == 0:
-        messagebox.showinfo(
-            "Initial administrator setup",
-            "This is the first launch. Create the initial administrator account.\n"
-            "The password must contain at least 10 characters.\n"
-            "If a field is invalid, setup will let you try again.",
-            parent=root,
-        )
         while database.user_count() == 0:
-            username = simpledialog.askstring("Initial administrator", "Administrator username:", parent=root)
-            if username is None:
+            values = themed_form(root, "Initial Administrator Setup",
+                                 "First launch detected. Create the administrator account that controls this local databank.", [
+                {"key": "username", "label": "Administrator username *", "required": True},
+                {"key": "display", "label": "Display name *", "required": True},
+                {"key": "password", "label": "Password (at least 10 characters) *", "type": "password", "required": True},
+                {"key": "confirm", "label": "Confirm password *", "type": "password", "required": True},
+            ], width=560, height=490)
+            if values is None:
                 root.destroy()
                 return
-            display = simpledialog.askstring("Initial administrator", "Display name:", initialvalue=username or "", parent=root)
-            if display is None:
-                root.destroy()
-                return
-            password = simpledialog.askstring("Initial administrator", "Password (at least 10 characters):", show="*", parent=root)
-            if password is None:
-                root.destroy()
-                return
-            confirm = simpledialog.askstring("Initial administrator", "Confirm password:", show="*", parent=root)
-            if confirm is None:
-                root.destroy()
-                return
-
-            if not username.strip() or not display.strip():
-                messagebox.showerror("Invalid account", "Username and display name cannot be blank. Please try again.", parent=root)
+            if len(values["password"]) < 10:
+                themed_notice(root, "Password Too Short", "Choose a password with at least 10 characters. No account was created.", warning=True)
                 continue
-            if len(password) < 10:
-                messagebox.showerror("Password too short", "Choose a password with at least 10 characters. Your account has not been created; please try again.", parent=root)
-                continue
-            if password != confirm:
-                messagebox.showerror("Passwords do not match", "The two passwords are different. Please try again.", parent=root)
+            if values["password"] != values["confirm"]:
+                themed_notice(root, "Passwords Do Not Match", "The two passwords are different. No account was created.", warning=True)
                 continue
             try:
-                database.create_user(username, display, password, rank="SUPERINTENDENTE",
-                                     division=None, clearance=5, role="ADMIN")
+                database.create_user(values["username"], values["display"], values["password"],
+                                     rank="SUPERINTENDENTE", division=None, clearance=5, role="ADMIN")
             except Exception as exc:
-                messagebox.showerror("Setup failed", f"Could not create administrator: {exc}\nPlease try again.", parent=root)
+                themed_notice(root, "Setup Failed", f"Could not create administrator: {exc}\nPlease try again.", warning=True)
                 continue
 
     LSHApplication(root)

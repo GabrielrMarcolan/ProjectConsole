@@ -1,4 +1,4 @@
-# LSH DATA BANK — Local-first update (Build 8.2.0)
+# LSH DATA BANK — Local-first update (Build 8.4.0)
 
 This update keeps the existing Tkinter terminal interface and adds a local SQLite-backed databank.
 
@@ -7,6 +7,12 @@ This update keeps the existing Tkinter terminal interface and adds a local SQLit
 2. The first launch asks you to create the initial administrator. Use a password of at least 10 characters.
 3. The app imports existing `app/lore/*.txt` archives into SQLite without deleting or modifying those original files.
 4. Sign in with `LOGIN` from the terminal. The archive header now displays the active operator, rank, division, role, and clearance badge; it returns to a locked state after `LOGOUT`.
+
+## Interface update (Build 8.4.0)
+- Every secondary window now applies the same `icon.ico` as the main application, including login, setup, confirmations, notices, and multiline editors.
+- Password fields include a **SHOW PASSWORD** checkbox so the user can visually verify the entry before confirming.
+- Login, first-run administrator setup, document creation, document editing, user creation, validation messages, and delete confirmation now use themed LSH terminal windows.
+- `ADD <TYPE>` opens one consolidated form per record instead of a chain of separate prompts. Type-specific metadata and the full document body are entered and saved together.
 
 ## Commands
 - `HELP` — command list
