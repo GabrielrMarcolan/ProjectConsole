@@ -19,6 +19,9 @@ RANKS = (
     "RECRUTA", "AGENTE", "AGENTE ESPECIAL",
     "AGENTE CHEFE", "ESPECIALISTA", "SUPERINTENDENTE",
 )
+# A user's organizational position is separate from their credit/eligibility grade.
+USER_RANKS = ("AGENTE", "AGENTE ESPECIAL", "COMANDANTE", "ESPECIALISTA", "TENENTE", "CAPITÃO")
+CREDIT_GRADES = RANKS
 CLEARANCES = {
     1: "STANDARD",
     2: "RESTRICTED",
@@ -63,7 +66,8 @@ class LSHDatabase:
                 display_name TEXT NOT NULL,
                 password_salt BLOB NOT NULL,
                 password_hash BLOB NOT NULL,
-                rank TEXT NOT NULL DEFAULT 'RECRUTA',
+                rank TEXT NOT NULL DEFAULT 'AGENT',
+                credit_grade TEXT NOT NULL DEFAULT 'RECRUTA',
                 division TEXT,
                 clearance INTEGER NOT NULL DEFAULT 1 CHECK(clearance BETWEEN 1 AND 5),
                 role TEXT NOT NULL DEFAULT 'AGENT',
@@ -169,19 +173,43 @@ class LSHDatabase:
             CREATE INDEX IF NOT EXISTS idx_docs_type_division ON documents(doc_type, division);
             CREATE INDEX IF NOT EXISTS idx_personnel_code ON personnel(personnel_code);
             """)
+            # Migrate databases created by earlier LSH versions without deleting data.
+            user_columns = {row[1] for row in con.execute("PRAGMA table_info(users)").fetchall()}
+            if "credit_grade" not in user_columns:
+                con.execute("ALTER TABLE users ADD COLUMN credit_grade TEXT NOT NULL DEFAULT 'RECRUTA'")
+                # Preserve the previous rank as the user's grade while translating
+                # legacy organizational labels into the new command-rank field.
+                legacy_to_rank = {
+                    "RECRUTA": "AGENT", "AGENTE": "AGENT",
+                    "AGENTE ESPECIAL": "SPECIAL AGENT", "AGENTE CHEFE": "COMMANDER",
+                    "ESPECIALISTA": "SPECIALIST", "SUPERINTENDENTE": "CAPTAIN",
+                }
+                for old_rank, new_rank in legacy_to_rank.items():
+                    con.execute("UPDATE users SET credit_grade=?, rank=? WHERE UPPER(rank)=?",
+                                (old_rank, new_rank, old_rank))
+            # Normalize command-rank labels for databases that already have credit_grade.
+            rank_map = {
+                "AGENT": "AGENTE", "SPECIAL AGENT": "AGENTE ESPECIAL",
+                "COMMANDER": "COMANDANTE", "SPECIALIST": "ESPECIALISTA",
+                "LIEUTENANT": "TENENTE", "CAPTAIN": "CAPITÃO",
+            }
+            for old_rank, new_rank in rank_map.items():
+                con.execute("UPDATE users SET rank=? WHERE UPPER(rank)=?", (new_rank, old_rank))
 
     def user_count(self):
         with self.connect() as con:
             return con.execute("SELECT COUNT(*) FROM users").fetchone()[0]
 
-    def create_user(self, username, display_name, password, rank="RECRUTA",
-                    division=None, clearance=1, role="AGENT", actor=None):
+    def create_user(self, username, display_name, password, rank="AGENT",
+                    division=None, clearance=1, role="AGENT", actor=None, credit_grade="RECRUTA"):
         username = username.strip()
         display_name = display_name.strip()
         if not username or not display_name:
             raise ValueError("Username and display name are required.")
-        if rank not in RANKS:
-            raise ValueError("Invalid rank.")
+        if rank not in (*USER_RANKS, *RANKS):
+            raise ValueError("Invalid organizational rank.")
+        if credit_grade not in CREDIT_GRADES:
+            raise ValueError("Credit grade must be one of: " + ", ".join(CREDIT_GRADES))
         if division and division not in DIVISIONS:
             raise ValueError("Division must be CONQUISTA, PESQUISA, RECONHECIMENTO, or blank.")
         if role not in ("ADMIN", "AGENT"):
@@ -190,9 +218,9 @@ class LSHDatabase:
         with self.connect() as con:
             cur = con.execute(
                 """INSERT INTO users(username,display_name,password_salt,password_hash,
-                   rank,division,clearance,role,created_at,created_by)
-                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
-                (username, display_name, salt, digest, rank, division, int(clearance),
+                   rank,credit_grade,division,clearance,role,created_at,created_by)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                (username, display_name, salt, digest, rank, credit_grade, division, int(clearance),
                  role, now_iso(), actor))
             uid = cur.lastrowid
             self.audit(con, actor, "USER_CREATE", "user", uid, f"username={username}; role={role}")
@@ -208,7 +236,7 @@ class LSHDatabase:
 
     def list_users(self):
         with self.connect() as con:
-            return con.execute("""SELECT id,username,display_name,rank,division,clearance,role,active
+            return con.execute("""SELECT id,username,display_name,rank,credit_grade,division,clearance,role,active
                                   FROM users ORDER BY id""").fetchall()
 
     def import_lore(self, lore_dir: Path):
@@ -286,6 +314,14 @@ class LSHDatabase:
         if clearance not in CLEARANCES:
             raise ValueError("Clearance must be 1–5.")
         with self.connect() as con:
+            if actor_id is not None:
+                actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1",
+                                    (actor_id,)).fetchone()
+                if not actor:
+                    raise PermissionError("An active authenticated user is required to create documents.")
+                if int(clearance) > int(actor["clearance"]):
+                    raise PermissionError(
+                        f"You can create documents up to your own clearance (L{int(actor['clearance'])}).")
             cur = con.execute("""INSERT INTO documents
                 (title,doc_type,division,clearance,body,created_by,updated_by,created_at,updated_at)
                 VALUES(?,?,?,?,?,?,?,?,?)""",

@@ -8,7 +8,7 @@ import ctypes
 import os
 
 APP_NAME = "LSH DATA BANK"
-BUILD = "8.4.0"
+BUILD = "8.16.0"
 
 
 
@@ -44,7 +44,7 @@ else:
 
 LORE_DIR = BASE_DIR / "lore"
 
-from database import LSHDatabase, DIVISIONS, RANKS, CLEARANCES, DOC_TYPES
+from database import LSHDatabase, DIVISIONS, RANKS, USER_RANKS, CREDIT_GRADES, CLEARANCES, DOC_TYPES
 
 
 def get_data_dir():
@@ -78,6 +78,471 @@ def apply_window_icon(window):
             pass
 
 
+def ensure_main_window_in_taskbar(window, main=True, resizable=True):
+    """Apply a native captionless Windows frame to an LSH top-level.
+
+    Keep all windows as genuine Windows top-levels (never overrideredirect on
+    Windows). The main window gets a taskbar button; transient dialogs get the
+    tool-window style and remain owned by their parent. This preserves native
+    move/resize/focus behavior while Tk draws the LSH title bar.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        window.update_idletasks()
+        hwnd = int(window.winfo_id())
+        user32 = ctypes.windll.user32
+        user32.GetParent.argtypes = [ctypes.c_void_p]
+        user32.GetParent.restype = ctypes.c_void_p
+        user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        user32.GetAncestor.restype = ctypes.c_void_p
+        user32.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+        user32.SetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+        user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+        user32.SetWindowPos.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+        ]
+        user32.SetWindowPos.restype = ctypes.c_int
+
+        # Tk's winfo_id() can refer to an inner client HWND. Resolve the
+        # real Win32 top-level HWND by the exact native title first; this is
+        # the HWND whose non-client caption Windows actually paints.
+        target_title = str(window.title())
+        user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+        user32.FindWindowW.restype = ctypes.c_void_p
+        top_hwnd = user32.FindWindowW(None, target_title)
+        if not top_hwnd:
+            top_hwnd = user32.GetAncestor(hwnd, 2) or user32.GetParent(hwnd) or hwnd
+        try:
+            import os
+            from ctypes import wintypes
+            target_pid = os.getpid()
+            found = {"hwnd": None}
+            EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+            user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+            user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+            user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+            def _find_top_level(candidate, _lparam):
+                pid = wintypes.DWORD()
+                user32.GetWindowThreadProcessId(candidate, ctypes.byref(pid))
+                if pid.value != target_pid:
+                    return True
+                length = user32.GetWindowTextLengthW(candidate)
+                if length <= 0:
+                    return True
+                buff = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(candidate, buff, length + 1)
+                if buff.value == target_title:
+                    found["hwnd"] = candidate
+                    return False
+                return True
+            user32.EnumWindows(EnumWindowsProc(_find_top_level), 0)
+            if found["hwnd"]:
+                top_hwnd = found["hwnd"]
+        except (AttributeError, OSError, TypeError, ValueError):
+            pass
+        GWL_STYLE = -16
+        GWL_EXSTYLE = -20
+        WS_CAPTION = 0x00C00000
+        WS_BORDER = 0x00800000
+        WS_DLGFRAME = 0x00400000
+        WS_THICKFRAME = 0x00040000
+        WS_MINIMIZEBOX = 0x00020000
+        WS_MAXIMIZEBOX = 0x00010000
+        WS_SYSMENU = 0x00080000
+        WS_EX_TOOLWINDOW = 0x00000080
+        WS_EX_APPWINDOW = 0x00040000
+        WS_EX_WINDOWEDGE = 0x00000100
+        WS_EX_CLIENTEDGE = 0x00000200
+
+        style = user32.GetWindowLongPtrW(top_hwnd, GWL_STYLE)
+        # Keep the normal native window lifecycle, removing only the caption.
+        # Main window remains resizable/minimizable/maximizable; dialog sizing
+        # follows its requested resizable flag.
+        # Remove the entire native caption/frame; Tk draws the themed title bar.
+        # Keep WS_THICKFRAME separately for native resizing.
+        style &= ~(WS_CAPTION | WS_BORDER | WS_DLGFRAME)
+        if resizable:
+            style |= WS_THICKFRAME
+        else:
+            style &= ~WS_THICKFRAME
+        style |= WS_SYSMENU
+        if main:
+            style |= WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+        else:
+            style &= ~(WS_MINIMIZEBOX | WS_MAXIMIZEBOX)
+        user32.SetWindowLongPtrW(top_hwnd, GWL_STYLE, style)
+        exstyle = user32.GetWindowLongPtrW(top_hwnd, GWL_EXSTYLE)
+        # These extended edge styles can leave a bright native strip even
+        # after WS_CAPTION/WS_BORDER are removed. Tk's custom chrome supplies
+        # the visible border instead.
+        exstyle &= ~(WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE)
+        if main:
+            exstyle = (exstyle & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW
+        else:
+            exstyle = (exstyle & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW
+        user32.SetWindowLongPtrW(top_hwnd, GWL_EXSTYLE, exstyle)
+
+        SWP_NOMOVE = 0x0002
+        SWP_NOSIZE = 0x0001
+        SWP_NOZORDER = 0x0004
+        SWP_NOACTIVATE = 0x0010
+        SWP_FRAMECHANGED = 0x0020
+        user32.SetWindowPos(
+            top_hwnd, None, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        )
+        # Windows 11 can leave a thin bright DWM border around captionless
+        # windows. Match it to the LSH background so there is no white streak.
+        try:
+            dwmapi = ctypes.windll.dwmapi
+            border_color = ctypes.c_int(0x00090B07)  # COLORREF for #070B09
+            caption_color = ctypes.c_int(0x00090B07)
+            dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(top_hwnd), 34,
+                                         ctypes.byref(border_color), ctypes.sizeof(border_color))
+            dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(top_hwnd), 35,
+                                         ctypes.byref(caption_color), ctypes.sizeof(caption_color))
+        except (AttributeError, OSError, TypeError):
+            pass
+    except (AttributeError, OSError, tk.TclError, ValueError):
+        # Non-fatal: retain a usable application if a Windows API is unavailable.
+        pass
+
+
+def activate_modal_dialog(dialog, parent=None):
+    """Map and activate a themed dialog before applying its modal grab.
+
+    A grab by itself does not raise a Windows window. Activating only after the
+    form is fully built avoids dialogs opening behind the main terminal or
+    stealing input before their widgets exist.
+    """
+    try:
+        dialog.update_idletasks()
+        if parent is not None and parent.winfo_exists():
+            try:
+                dialog.transient(parent)
+            except tk.TclError:
+                pass
+            dialog.lift(parent)
+        else:
+            dialog.lift()
+        dialog.deiconify()
+        dialog.focus_force()
+        dialog.grab_set()
+        dialog.after(50, lambda: _raise_dialog_if_alive(dialog, parent))
+    except tk.TclError:
+        pass
+
+
+def _raise_dialog_if_alive(dialog, parent=None):
+    try:
+        if not dialog.winfo_exists():
+            return
+        if parent is not None and parent.winfo_exists():
+            dialog.lift(parent)
+        else:
+            dialog.lift()
+        dialog.focus_force()
+    except tk.TclError:
+        pass
+
+
+def close_modal_dialog(dialog, parent=None):
+    """Release any Tk grab before closing a modal and return input to its parent.
+
+    Custom overrideredirect windows can occasionally leave a stale grab on
+    Windows. That makes the main window appear frozen: clicks and even the
+    custom close button are routed to the now-hidden dialog. Always release
+    the grab explicitly and restore parent focus after the dialog is gone.
+    """
+    try:
+        if dialog.winfo_exists():
+            try:
+                dialog.grab_release()
+            except tk.TclError:
+                pass
+            dialog.destroy()
+    except tk.TclError:
+        pass
+
+    if parent is not None:
+        def restore_parent():
+            try:
+                if not parent.winfo_exists():
+                    return
+                # A parent can have been temporarily deactivated by a modal.
+                # Restore it without changing its custom LSH window chrome.
+                parent.lift()
+                parent.focus_set()
+                app = getattr(parent, "_lsh_application", None)
+                if app is not None:
+                    try:
+                        if str(app.command_entry.cget("state")) == "disabled" and not app.is_typing:
+                            app.command_entry.configure(state="normal")
+                        app.command_entry.focus_set()
+                    except (tk.TclError, AttributeError):
+                        pass
+            except tk.TclError:
+                pass
+        try:
+            parent.after_idle(restore_parent)
+        except tk.TclError:
+            pass
+
+def apply_custom_chrome(window, title, main=False, resizable=True):
+    """Replace the OS title bar with an LSH-styled title bar and controls."""
+    try:
+        # On Windows, every LSH window remains a real native top-level. Its
+        # native caption is removed separately, so custom chrome doesn't break
+        # moving, ownership, activation, or modal dialogs. Other platforms keep
+        # the lightweight overrideredirect treatment for child dialogs.
+        window.overrideredirect(False if (main or sys.platform == "win32") else True)
+    except tk.TclError:
+        return
+
+    bar = tk.Frame(window, bg=PANEL, height=36,
+                   highlightbackground=GREEN_DIM, highlightthickness=1)
+    bar.pack(side="top", fill="x")
+    bar.pack_propagate(False)
+
+    brand = tk.Label(bar, text="⬡  LSH  //  " + title.upper(),
+                     bg=PANEL, fg=GREEN, font=("Consolas", 9, "bold"),
+                     anchor="w", padx=12)
+    brand.pack(side="left", fill="both", expand=True)
+
+    def start_drag(event):
+        # On Windows, ask the window manager to perform the move instead of
+        # changing Tk geometry on every mouse-motion event. Repeated geometry()
+        # calls caused repaint trails/flicker with the custom captionless frame.
+        if sys.platform == "win32":
+            try:
+                hwnd = int(window.winfo_id())
+                user32 = ctypes.windll.user32
+                user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+                user32.GetAncestor.restype = ctypes.c_void_p
+                top_hwnd = user32.GetAncestor(hwnd, 2) or hwnd  # GA_ROOT
+                user32.ReleaseCapture()
+                # Send the caption-drag message to the actual top-level HWND,
+                # not Tk's client child HWND (which moves the content instead).
+                user32.SendMessageW(top_hwnd, 0x00A1, 2, 0)  # WM_NCLBUTTONDOWN / HTCAPTION
+                return "break"
+            except (AttributeError, OSError, tk.TclError, ValueError):
+                pass
+        window._lsh_drag_x = event.x_root - window.winfo_x()
+        window._lsh_drag_y = event.y_root - window.winfo_y()
+
+    def drag_window(event):
+        # Geometry-based dragging is retained only for custom-framed dialogs;
+        # the main Windows window uses native moving above for smooth redraw.
+        if getattr(window, "_lsh_drag_x", None) is not None:
+            x = event.x_root - window._lsh_drag_x
+            y = event.y_root - window._lsh_drag_y
+            window.geometry(f"+{x}+{y}")
+
+    for item in (bar, brand):
+        item.bind("<ButtonPress-1>", start_drag)
+        if sys.platform != "win32":
+            item.bind("<B1-Motion>", drag_window)
+        if main:
+            item.bind("<Double-Button-1>", lambda _e: toggle_maximize())
+
+    def control(text, command, hover=PANEL_LIGHT, fg=WHITE, width=4):
+        button = tk.Label(bar, text=text, bg=PANEL, fg=fg,
+                          font=("Consolas", 11, "bold"), width=width,
+                          cursor="hand2")
+        button.pack(side="right", fill="y")
+        button.bind("<Enter>", lambda _e: button.configure(bg=hover))
+        button.bind("<Leave>", lambda _e: button.configure(bg=PANEL))
+        button.bind("<Button-1>", lambda _e: command())
+        return button
+
+    def close_window():
+        try:
+            if window.winfo_exists():
+                callback = getattr(window, "_lsh_close_callback", None)
+                if callback is not None:
+                    callback()
+                else:
+                    close_modal_dialog(window, getattr(window, "master", None))
+        except tk.TclError:
+            pass
+
+    if main:
+        state = {"maximized": False, "geometry": None}
+
+        def toggle_maximize():
+            if not state["maximized"]:
+                state["geometry"] = window.geometry()
+                screen_w = window.winfo_screenwidth()
+                # Leave a little room for the Windows taskbar.
+                screen_h = max(400, window.winfo_screenheight() - 48)
+                window.geometry(f"{screen_w}x{screen_h}+0+0")
+                state["maximized"] = True
+            else:
+                if state["geometry"]:
+                    window.geometry(state["geometry"])
+                state["maximized"] = False
+
+        def minimize_window():
+            try:
+                window.iconify()
+            except tk.TclError:
+                pass
+
+        # Apply the correct native frame after mapping and after restores.
+        def refresh_native_frame():
+            try:
+                if window.winfo_exists():
+                    ensure_main_window_in_taskbar(window, main=True, resizable=resizable)
+            except tk.TclError:
+                pass
+
+        window.after_idle(refresh_native_frame)
+        for delay in (150, 500, 1000):
+            window.after(delay, refresh_native_frame)
+        window.bind("<Map>", lambda _event=None: window.after_idle(refresh_native_frame), add="+")
+
+        control("×", close_window, hover="#7B2929", fg=RED)
+        control("□", toggle_maximize, hover=GREEN_DIM)
+        control("—", minimize_window, hover=PANEL_LIGHT)
+    else:
+        control("×", close_window, hover="#7B2929", fg=RED)
+        if sys.platform == "win32":
+            def refresh_dialog_frame():
+                try:
+                    if window.winfo_exists():
+                        ensure_main_window_in_taskbar(window, main=False, resizable=resizable)
+                except tk.TclError:
+                    pass
+            window.after_idle(refresh_dialog_frame)
+            window.bind("<Map>", lambda _event=None: window.after_idle(refresh_dialog_frame), add="+")
+
+    if resizable and not main and sys.platform != "win32":
+        grip = tk.Label(window, text="◢", bg=BG, fg=GREEN_DIM,
+                        font=("Consolas", 9), cursor="size_nw_se")
+        grip.place(relx=1.0, rely=1.0, anchor="se", x=-2, y=-2)
+
+        def resize_start(event):
+            window._lsh_resize_x = event.x_root
+            window._lsh_resize_y = event.y_root
+            window._lsh_resize_w = window.winfo_width()
+            window._lsh_resize_h = window.winfo_height()
+
+        def resize_move(event):
+            dx = event.x_root - window._lsh_resize_x
+            dy = event.y_root - window._lsh_resize_y
+            try:
+                min_w, min_h = window.minsize()
+            except (tk.TclError, TypeError):
+                min_w, min_h = 480, 300
+            min_w = max(480, int(min_w))
+            min_h = max(300, int(min_h))
+            width = max(min_w, window._lsh_resize_w + dx)
+            height = max(min_h, window._lsh_resize_h + dy)
+            window.geometry(f"{int(width)}x{int(height)}")
+
+        grip.bind("<ButtonPress-1>", resize_start)
+        grip.bind("<B1-Motion>", resize_move)
+
+    window.bind("<Alt-F4>", lambda _e: close_window())
+    return bar
+
+
+def style_scrollbar(widget):
+    """Replace Tk's Windows-native scrollbar with a fully custom LSH canvas bar.
+
+    Classic Tk scrollbars can still inherit Windows' native rendering and ignore
+    their requested colors. Drawing the track and thumb on a Canvas makes the
+    appearance consistent in Python runs and packaged Windows builds.
+    """
+    old_bar = getattr(widget, "vbar", None)
+    frame = getattr(widget, "frame", None)
+    if old_bar is None or frame is None:
+        return
+
+    try:
+        old_bar.destroy()
+        bar = tk.Canvas(
+            frame, width=12, bg=BG, highlightthickness=0, bd=0,
+            relief="flat", cursor="arrow",
+        )
+        bar.pack(side="right", fill="y")
+        widget.vbar = bar
+
+        state = {"first": 0.0, "last": 1.0, "drag_y": None, "drag_first": 0.0}
+        thumb = {"top": 0.0, "bottom": 1.0}
+
+        def redraw(_event=None):
+            height = max(1, bar.winfo_height())
+            bar.delete("all")
+            bar.create_rectangle(0, 0, 12, height, fill=BG, outline=BG, tags="track")
+            if state["last"] - state["first"] >= 0.999:
+                top, bottom = 0, height
+            else:
+                min_thumb = min(28, height)
+                top = int(state["first"] * height)
+                bottom = max(top + min_thumb, int(state["last"] * height))
+                bottom = min(height, bottom)
+                top = max(0, min(top, bottom - min_thumb))
+            thumb["top"], thumb["bottom"] = top, bottom
+            # Narrow inset gives the scrollbar a deliberate terminal look.
+            bar.create_rectangle(3, top + 2, 9, max(top + 3, bottom - 2),
+                                 fill=GREEN_DIM, outline=GREEN_DIM, tags="thumb")
+
+        def set_thumb(first, last):
+            try:
+                state["first"] = float(first)
+                state["last"] = float(last)
+                redraw()
+            except (ValueError, tk.TclError):
+                pass
+
+        def move_to_pointer(event):
+            height = max(1, bar.winfo_height())
+            span = max(0.001, state["last"] - state["first"])
+            fraction = (event.y / height) - span / 2
+            widget.yview_moveto(max(0.0, min(1.0, fraction)))
+
+        def press(event):
+            if thumb["top"] <= event.y <= thumb["bottom"]:
+                state["drag_y"] = event.y
+                state["drag_first"] = state["first"]
+                bar.configure(cursor="hand2")
+            else:
+                height = max(1, bar.winfo_height())
+                if event.y < thumb["top"]:
+                    widget.yview_scroll(-1, "pages")
+                else:
+                    widget.yview_scroll(1, "pages")
+
+        def drag(event):
+            if state["drag_y"] is None:
+                return
+            height = max(1, bar.winfo_height())
+            delta = (event.y - state["drag_y"]) / height
+            widget.yview_moveto(max(0.0, min(1.0, state["drag_first"] + delta)))
+
+        def release(_event):
+            state["drag_y"] = None
+            bar.configure(cursor="arrow")
+
+        bar.configure(cursor="arrow")
+        bar.bind("<Configure>", redraw)
+        bar.bind("<Button-1>", press)
+        bar.bind("<B1-Motion>", drag)
+        bar.bind("<ButtonRelease-1>", release)
+        bar.bind("<Enter>", lambda _e: bar.itemconfigure("thumb", fill=GREEN, outline=GREEN))
+        bar.bind("<Leave>", lambda _e: bar.itemconfigure("thumb", fill=GREEN_DIM, outline=GREEN_DIM))
+        widget.configure(yscrollcommand=set_thumb)
+        bar.bind("<MouseWheel>", lambda e: widget.yview_scroll(int(-1 * (e.delta / 120)), "units"))
+        redraw()
+    except tk.TclError:
+        # A scrollbar styling failure must never prevent the archive from opening.
+        pass
+
+
 # ============================================================
 # THEMED MODAL WINDOWS
 # ============================================================
@@ -93,11 +558,11 @@ class LSHForm:
         self.dialog.title(f"LSH // {title}")
         apply_window_icon(self.dialog)
         self.dialog.configure(bg=BG)
+        apply_custom_chrome(self.dialog, title, resizable=True)
         self.dialog.transient(parent)
         self.dialog.resizable(True, True)
         self.dialog.geometry(f"{width}x{height}")
         self.dialog.minsize(min(width, 560), min(height, 420))
-        self.dialog.grab_set()
         self.dialog.protocol("WM_DELETE_WINDOW", self.cancel)
 
         outer = tk.Frame(self.dialog, bg=BG, padx=16, pady=14)
@@ -144,6 +609,7 @@ class LSHForm:
                                       insertbackground=GREEN, selectbackground="#24553D",
                                       font=("Consolas", 9), wrap="word", relief="flat", bd=0,
                                       undo=True)
+                style_scrollbar(widget)
                 widget.pack(fill="both", expand=True)
                 widget.insert("1.0", field.get("default", ""))
             elif kind == "choice":
@@ -195,9 +661,10 @@ class LSHForm:
         x = parent.winfo_rootx() + max(0, (parent.winfo_width() - self.dialog.winfo_width()) // 2)
         y = parent.winfo_rooty() + max(0, (parent.winfo_height() - self.dialog.winfo_height()) // 2)
         self.dialog.geometry(f"+{x}+{y}")
+        activate_modal_dialog(self.dialog, self.parent)
         first = next((v[1] for k, v in self.widgets.items() if v[0] in ("text", "password", "number")), None)
         if first is not None:
-            first.focus_set()
+            self.dialog.after(75, lambda w=first: w.focus_set() if w.winfo_exists() else None)
 
     def accept(self):
         values = {}
@@ -227,30 +694,43 @@ class LSHForm:
                     return
             values[key] = value
         self.result = values
-        self.dialog.destroy()
+        close_modal_dialog(self.dialog, self.parent)
 
     def show_error(self, message):
         error = tk.Toplevel(self.dialog)
         error.title("LSH // VALIDATION")
         apply_window_icon(error)
         error.configure(bg=PANEL)
+        apply_custom_chrome(error, "VALIDATION", resizable=False)
         error.transient(self.dialog)
-        error.grab_set()
         tk.Label(error, text="INPUT REQUIRES ATTENTION", bg=PANEL, fg=YELLOW,
                  font=("Consolas", 10, "bold")).pack(anchor="w", padx=16, pady=(16, 8))
         tk.Label(error, text=message, bg=PANEL, fg=WHITE, font=("Consolas", 9),
                  wraplength=340, justify="left").pack(anchor="w", padx=16, pady=(0, 14))
-        tk.Button(error, text="OK", command=error.destroy, bg=GREEN_DIM, fg=WHITE,
+        tk.Button(error, text="OK", command=lambda: close_modal_dialog(error, self.dialog), bg=GREEN_DIM, fg=WHITE,
                   relief="flat", padx=20, pady=6).pack(anchor="e", padx=16, pady=(0, 14))
+        error.protocol("WM_DELETE_WINDOW", lambda: close_modal_dialog(error, self.dialog))
         error.geometry("380x150")
+        activate_modal_dialog(error, self.dialog)
         error.wait_window()
+        try:
+            if self.dialog.winfo_exists():
+                self.dialog.grab_set()
+                self.dialog.focus_set()
+        except tk.TclError:
+            pass
 
     def cancel(self):
         self.result = None
-        self.dialog.destroy()
+        close_modal_dialog(self.dialog, self.parent)
 
     def show(self):
         self.parent.wait_window(self.dialog)
+        # wait_window may return before Windows has completed focus changes.
+        try:
+            self.parent.after_idle(lambda: self.parent.focus_set() if self.parent.winfo_exists() else None)
+        except tk.TclError:
+            pass
         return self.result
 
 
@@ -263,9 +743,9 @@ def themed_confirm(parent, title, message):
     dialog.title(f"LSH // {title}")
     apply_window_icon(dialog)
     dialog.configure(bg=BG)
+    apply_custom_chrome(dialog, title, resizable=False)
     dialog.transient(parent)
     dialog.resizable(False, False)
-    dialog.grab_set()
     result = {"value": False}
     panel = tk.Frame(dialog, bg=PANEL, highlightbackground=GREEN_DIM, highlightthickness=1, padx=20, pady=18)
     panel.pack(fill="both", expand=True, padx=14, pady=14)
@@ -277,13 +757,14 @@ def themed_confirm(parent, title, message):
     buttons.pack(fill="x")
     def finish(value):
         result["value"] = value
-        dialog.destroy()
+        close_modal_dialog(dialog, parent)
     tk.Button(buttons, text="CANCEL", command=lambda: finish(False), bg=PANEL_LIGHT, fg=WHITE,
               relief="flat", padx=16, pady=7).pack(side="right", padx=(8, 0))
     tk.Button(buttons, text="CONFIRM", command=lambda: finish(True), bg=GREEN_DIM, fg=WHITE,
               relief="flat", padx=16, pady=7).pack(side="right")
     dialog.protocol("WM_DELETE_WINDOW", lambda: finish(False))
     dialog.geometry("500x220")
+    activate_modal_dialog(dialog, parent)
     dialog.wait_window()
     return result["value"]
 
@@ -293,17 +774,19 @@ def themed_notice(parent, title, message, warning=False):
     dialog.title(f"LSH // {title}")
     apply_window_icon(dialog)
     dialog.configure(bg=BG)
+    apply_custom_chrome(dialog, title, resizable=False)
     dialog.transient(parent)
-    dialog.grab_set()
     panel = tk.Frame(dialog, bg=PANEL, highlightbackground=GREEN_DIM, highlightthickness=1, padx=18, pady=16)
     panel.pack(fill="both", expand=True, padx=14, pady=14)
     tk.Label(panel, text=title.upper(), bg=PANEL, fg=YELLOW if warning else CYAN,
              font=("Consolas", 10, "bold")).pack(anchor="w", pady=(0, 8))
     tk.Label(panel, text=message, bg=PANEL, fg=WHITE, font=("Consolas", 9),
              wraplength=390, justify="left").pack(anchor="w", fill="x", pady=(0, 14))
-    tk.Button(panel, text="OK", command=dialog.destroy, bg=GREEN_DIM, fg=WHITE,
+    tk.Button(panel, text="OK", command=lambda: close_modal_dialog(dialog, parent), bg=GREEN_DIM, fg=WHITE,
               relief="flat", padx=20, pady=7).pack(anchor="e")
+    dialog.protocol("WM_DELETE_WINDOW", lambda: close_modal_dialog(dialog, parent))
     dialog.geometry("440x190")
+    activate_modal_dialog(dialog, parent)
     dialog.wait_window()
 
 
@@ -315,10 +798,12 @@ class LSHApplication:
 
     def __init__(self, root):
         self.root = root
+        self.root._lsh_application = self
         self.root.title(f"{APP_NAME} // OPERATIONS TERMINAL")
         self.root.geometry("1050x720")
         self.root.minsize(760, 520)
         self.root.configure(bg=BG)
+        apply_custom_chrome(self.root, "OPERATIONS TERMINAL", main=True, resizable=True)
 
         self.is_typing = False
         self.animation_id = None
@@ -333,6 +818,7 @@ class LSHApplication:
         self.build_interface()
 
         self.root.protocol("WM_DELETE_WINDOW", self.close_application)
+        self.root._lsh_close_callback = self.close_application
         self.root.after(350, self.boot_sequence)
 
     # --------------------------------------------------------
@@ -579,6 +1065,7 @@ class LSHApplication:
             spacing3=3,
             state="disabled",
         )
+        style_scrollbar(self.output)
         self.output.grid(
             row=1,
             column=0,
@@ -679,7 +1166,7 @@ class LSHApplication:
 
         self.session_name_label.configure(text=display_name.upper(), fg=GREEN)
         self.session_meta_label.configure(
-            text=f"@{user.get('username', 'unknown')}  //  {rank}  //  {division}  //  {role}",
+            text=f"@{user.get('username', 'unknown')}  //  {rank}  //  GRADE: {user.get('credit_grade', 'RECRUTA')}  //  {division}  //  {role}",
             fg=CYAN,
         )
         self.clearance_level_label.configure(text=f"L{clearance}", fg=GREEN if clearance >= 4 else CYAN)
@@ -1200,6 +1687,14 @@ class LSHApplication:
             {"key": "username", "label": "Username *", "required": True},
             {"key": "password", "label": "Password *", "type": "password", "show_toggle": True, "required": True},
         ], width=500, height=390)
+        # Restore the command line after *any* outcome: success, cancellation,
+        # or invalid credentials. The modal grab must never strand the UI.
+        try:
+            self.root.after_idle(self.restore_command_input)
+            self.root.after(120, self.restore_command_input)
+            self.root.after(300, self.restore_command_input)
+        except tk.TclError:
+            pass
         if not values:
             self.write("[SYSTEM] Login cancelled.\n", "warning")
             return
@@ -1212,6 +1707,47 @@ class LSHApplication:
         self.db.audit(user["id"], "LOGIN", "user", user["id"], "successful login")
         self.write(f"[SECURITY] Authenticated: {user['display_name']} // {user['role']}\n", "success")
         self.write(f"[SECURITY] Rank: {user['rank']} | Division: {user['division'] or 'UNASSIGNED'} | Clearance: {user['clearance']}\n", "info")
+        # Explicitly restore command input after the modal authentication form.
+        try:
+            self.root.after_idle(self.restore_command_input)
+        except tk.TclError:
+            pass
+
+    def restore_command_input(self):
+        """Restore command entry focus after a modal closes on Windows.
+
+        Tk focus_set() can target the entry without activating the native app
+        window. That leaves clicks apparently ignored until Alt+Tab reactivates
+        the app. Re-activate the main HWND and then focus the entry after the
+        modal's grab/focus transitions have completed.
+        """
+        try:
+            if not self.root.winfo_exists():
+                return
+            # No modal should remain once login() returns. Release any stale
+            # grab left by a destroyed custom Toplevel.
+            try:
+                grabbed = self.root.grab_current()
+                if grabbed is not None and grabbed.winfo_toplevel() is not self.root:
+                    grabbed.grab_release()
+            except tk.TclError:
+                pass
+            if not self.is_typing:
+                self.command_entry.configure(state="normal")
+            self.root.deiconify()
+            self.root.lift()
+            self.root.update_idletasks()
+            if sys.platform == "win32":
+                try:
+                    hwnd = int(self.root.winfo_id())
+                    user32 = ctypes.windll.user32
+                    user32.SetForegroundWindow(hwnd)
+                except (AttributeError, OSError, tk.TclError, ValueError):
+                    pass
+            self.root.focus_force()
+            self.command_entry.focus_force()
+        except tk.TclError:
+            pass
 
     def list_documents_command(self, argument=""):
         if not self.require_login():
@@ -1249,14 +1785,15 @@ class LSHApplication:
         dialog.title(title)
         apply_window_icon(dialog)
         dialog.configure(bg=PANEL)
+        apply_custom_chrome(dialog, title, resizable=True)
         dialog.transient(self.root)
-        dialog.grab_set()
         dialog.geometry("640x430")
         dialog.minsize(480, 300)
         tk.Label(dialog, text=prompt, bg=PANEL, fg=CYAN,
                  font=("Consolas", 10, "bold"), anchor="w").pack(fill="x", padx=12, pady=(12, 6))
         editor = ScrolledText(dialog, bg=BG, fg=WHITE, insertbackground=GREEN,
                               font=("Consolas", 10), wrap="word", undo=True)
+        style_scrollbar(editor)
         editor.pack(fill="both", expand=True, padx=12, pady=6)
         if initialvalue:
             editor.insert("1.0", initialvalue)
@@ -1265,37 +1802,53 @@ class LSHApplication:
         buttons.pack(fill="x", padx=12, pady=(6, 12))
         def accept():
             result["value"] = editor.get("1.0", "end-1c")
-            dialog.destroy()
+            close_modal_dialog(dialog, self.root)
         def cancel():
-            dialog.destroy()
+            close_modal_dialog(dialog, self.root)
         tk.Button(buttons, text="CANCEL", command=cancel, bg=PANEL_LIGHT, fg=WHITE,
                   activebackground=GREEN_DIM, relief="flat", padx=12).pack(side="right", padx=(6, 0))
         tk.Button(buttons, text="SAVE", command=accept, bg=GREEN_DIM, fg=WHITE,
                   activebackground=GREEN, relief="flat", padx=12).pack(side="right")
         dialog.protocol("WM_DELETE_WINDOW", cancel)
+        activate_modal_dialog(dialog, self.root)
         self.root.wait_window(dialog)
         return result["value"]
 
     def add_document_command(self, argument):
         if not self.require_login():
             return
-        if self.current_user["role"] != "ADMIN":
-            self.write("[SECURITY] Administrator privileges required to create documents.\n", "error")
-            return
         dtype = argument.strip().upper() or "GENERAL"
         if dtype not in DOC_TYPES:
             self.write("[WARNING] Usage: ADD <GENERAL|PERSONNEL|EXPERIMENT|MISSION|REPORT>\n", "warning")
             return
 
-        default_division = "CONQUISTA" if dtype == "PERSONNEL" else "GENERAL"
+        user_is_admin = self.current_user["role"] == "ADMIN"
+        user_division = self.current_user.get("division")
+        if user_is_admin:
+            division_options = list(DIVISIONS) if dtype == "PERSONNEL" else [*DIVISIONS, "GENERAL"]
+        elif dtype == "PERSONNEL":
+            division_options = [user_division] if user_division in DIVISIONS else []
+        elif user_division in DIVISIONS:
+            division_options = [user_division, "GENERAL"]
+        else:
+            division_options = ["GENERAL"]
+        if not division_options:
+            self.write("[SECURITY] Assign this account to a division before creating personnel records.\n", "error")
+            return
+        if user_division in division_options:
+            default_division = user_division
+        elif dtype != "PERSONNEL" and "GENERAL" in division_options:
+            default_division = "GENERAL"
+        else:
+            default_division = division_options[0]
+        own_clearance = int(self.current_user["clearance"])
+        allowed_clearances = [f"{level} - {CLEARANCES[level]}" for level in range(1, own_clearance + 1)]
         fields = [
             {"key": "title", "label": "Document title *", "required": True, "span": 2},
             {"key": "division", "label": "Division *", "type": "choice",
-             "options": list(DIVISIONS) if dtype == "PERSONNEL" else ["CONQUISTA", "PESQUISA", "RECONHECIMENTO", "GENERAL"],
-             "default": default_division, "required": True},
-            {"key": "clearance", "label": "Clearance level *", "type": "choice",
-             "options": ["1 - STANDARD", "2 - RESTRICTED", "3 - CONFIDENTIAL", "4 - CLASSIFIED", "5 - TOP SECRET"],
-             "default": "2 - RESTRICTED", "required": True},
+             "options": division_options, "default": default_division, "required": True},
+            {"key": "clearance", "label": "Document clearance (up to your authorization) *", "type": "choice",
+             "options": allowed_clearances, "default": allowed_clearances[-1], "required": True},
         ]
         if dtype == "PERSONNEL":
             fields += [
@@ -1411,13 +1964,14 @@ class LSHApplication:
             self.write("[SECURITY] Administrator privileges required.\n", "error")
             return
         values = themed_form(self.root, "Create Operator Account",
-                             "Provision a new account. Clearance and rank are independent permissions.", [
+                             "Set the operator's command position, credit grade, and information clearance independently.", [
             {"key": "username", "label": "Username *", "required": True},
             {"key": "display", "label": "Display name *", "required": True},
             {"key": "password", "label": "Initial password (10+ characters) *", "type": "password", "required": True},
             {"key": "division", "label": "Division", "type": "choice", "options": ["UNASSIGNED", *DIVISIONS], "default": "UNASSIGNED"},
-            {"key": "rank", "label": "Rank *", "type": "choice", "options": list(RANKS), "default": "RECRUTA", "required": True},
-            {"key": "clearance", "label": "Clearance level *", "type": "choice", "options": ["1 - STANDARD", "2 - RESTRICTED", "3 - CONFIDENTIAL", "4 - CLASSIFIED", "5 - TOP SECRET"], "default": "1 - STANDARD", "required": True},
+            {"key": "rank", "label": "Posto hierárquico *", "type": "choice", "options": list(USER_RANKS), "default": "AGENTE", "required": True},
+            {"key": "credit_grade", "label": "Credit score / grade *", "type": "choice", "options": list(CREDIT_GRADES), "default": "RECRUTA", "required": True},
+            {"key": "clearance", "label": "Nível de acesso *", "type": "choice", "options": ["1 - STANDARD", "2 - RESTRICTED", "3 - CONFIDENTIAL", "4 - CLASSIFIED", "5 - TOP SECRET"], "default": "1 - STANDARD", "required": True},
             {"key": "role", "label": "Role *", "type": "choice", "options": ["AGENT", "ADMIN"], "default": "AGENT", "required": True},
         ], width=650, height=680)
         if not values:
@@ -1430,7 +1984,7 @@ class LSHApplication:
             uid = self.db.create_user(values["username"], values["display"], values["password"],
                                       values["rank"], division,
                                       int(values["clearance"].split(" - ", 1)[0]), values["role"],
-                                      self.current_user["id"])
+                                      self.current_user["id"], values["credit_grade"])
             self.write(f"[SUCCESS] User created with internal ID {uid}.\n", "success")
         except Exception as exc:
             self.write(f"[ERROR] Could not create user: {exc}\n", "error")
@@ -1490,7 +2044,7 @@ class LSHApplication:
         elif action == "WHOAMI":
             if self.current_user:
                 u = self.current_user
-                self.write(f"\nUSER: {u['username']} // {u['display_name']}\nRANK: {u['rank']}\nDIVISION: {u['division'] or 'UNASSIGNED'}\nCLEARANCE: {u['clearance']} ({CLEARANCES[u['clearance']]})\nROLE: {u['role']}\n\n", "info")
+                self.write(f"\nUSER: {u['username']} // {u['display_name']}\nRANK: {u['rank']}\nCREDIT GRADE: {u['credit_grade']}\nDIVISION: {u['division'] or 'UNASSIGNED'}\nCLEARANCE: {u['clearance']} ({CLEARANCES[u['clearance']]})\nROLE: {u['role']}\n\n", "info")
             else:
                 self.write("[SECURITY] No active session.\n", "warning")
         elif action == "LIST":
@@ -1527,7 +2081,7 @@ class LSHApplication:
             else:
                 self.write("\nREGISTERED USERS\n", "heading")
                 for user in self.db.list_users():
-                    self.write(f"  #{user['id']:04d} {user['username']} // {user['rank']} // {user['division'] or 'UNASSIGNED'} // L{user['clearance']} // {user['role']} // {'ACTIVE' if user['active'] else 'DISABLED'}\n", "lore")
+                    self.write(f"  #{user['id']:04d} {user['username']} // {user['rank']} // GRADE:{user['credit_grade']} // {user['division'] or 'UNASSIGNED'} // L{user['clearance']} // {user['role']} // {'ACTIVE' if user['active'] else 'DISABLED'}\n", "lore")
         elif action == "USER" and argument.upper() == "ADD":
             self.create_user_command()
         elif action == "CLEAR":
@@ -1586,7 +2140,8 @@ def main():
                 continue
             try:
                 database.create_user(values["username"], values["display"], values["password"],
-                                     rank="SUPERINTENDENTE", division=None, clearance=5, role="ADMIN")
+                                     rank="CAPTAIN", division=None, clearance=5, role="ADMIN",
+                                     credit_grade="SUPERINTENDENTE")
             except Exception as exc:
                 themed_notice(root, "Setup Failed", f"Could not create administrator: {exc}\nPlease try again.", warning=True)
                 continue
