@@ -1,0 +1,399 @@
+"""Local-first SQLite storage for LSH DATA BANK.
+
+The database is stored outside PyInstaller's temporary extraction directory.
+This module uses only Python's standard library.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import os
+import re
+import secrets
+import sqlite3
+from pathlib import Path
+from datetime import datetime, timezone
+
+DIVISIONS = ("CONQUISTA", "PESQUISA", "RECONHECIMENTO")
+RANKS = (
+    "RECRUTA", "AGENTE", "AGENTE ESPECIAL",
+    "AGENTE CHEFE", "ESPECIALISTA", "SUPERINTENDENTE",
+)
+CLEARANCES = {
+    1: "STANDARD",
+    2: "RESTRICTED",
+    3: "CONFIDENTIAL",
+    4: "CLASSIFIED",
+    5: "TOP SECRET",
+}
+DOC_TYPES = ("GENERAL", "PERSONNEL", "EXPERIMENT", "MISSION", "REPORT")
+
+def now_iso():
+    return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+def hash_password(password: str, salt: bytes | None = None) -> tuple[bytes, bytes]:
+    if len(password) < 10:
+        raise ValueError("Password must contain at least 10 characters.")
+    salt = salt or secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 310_000)
+    return salt, digest
+
+def verify_password(password: str, salt: bytes, expected: bytes) -> bool:
+    actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 310_000)
+    return hmac.compare_digest(actual, expected)
+
+class LSHDatabase:
+    def __init__(self, db_path: Path):
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._initialize()
+
+    def connect(self):
+        con = sqlite3.connect(self.db_path, timeout=15)
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA foreign_keys = ON")
+        return con
+
+    def _initialize(self):
+        with self.connect() as con:
+            con.executescript("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                display_name TEXT NOT NULL,
+                password_salt BLOB NOT NULL,
+                password_hash BLOB NOT NULL,
+                rank TEXT NOT NULL DEFAULT 'RECRUTA',
+                division TEXT,
+                clearance INTEGER NOT NULL DEFAULT 1 CHECK(clearance BETWEEN 1 AND 5),
+                role TEXT NOT NULL DEFAULT 'AGENT',
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                created_by INTEGER,
+                FOREIGN KEY(created_by) REFERENCES users(id)
+            );
+            CREATE TABLE IF NOT EXISTS documents (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                legacy_name TEXT UNIQUE,
+                title TEXT NOT NULL,
+                doc_type TEXT NOT NULL DEFAULT 'GENERAL',
+                division TEXT NOT NULL DEFAULT 'GENERAL',
+                clearance INTEGER NOT NULL DEFAULT 1 CHECK(clearance BETWEEN 1 AND 5),
+                body TEXT NOT NULL,
+                created_by INTEGER,
+                updated_by INTEGER,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                deleted_at TEXT,
+                FOREIGN KEY(created_by) REFERENCES users(id),
+                FOREIGN KEY(updated_by) REFERENCES users(id)
+            );
+            CREATE TABLE IF NOT EXISTS personnel (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                document_id INTEGER,
+                personnel_code TEXT UNIQUE,
+                full_name TEXT NOT NULL,
+                division TEXT,
+                rank TEXT NOT NULL DEFAULT 'RECRUTA',
+                ability TEXT,
+                physical_condition TEXT,
+                psychological_profile TEXT,
+                previous_experience TEXT,
+                merit_score INTEGER NOT NULL DEFAULT 0,
+                requisition_credits INTEGER NOT NULL DEFAULT 0,
+                reports_to INTEGER,
+                status TEXT NOT NULL DEFAULT 'ACTIVE',
+                FOREIGN KEY(document_id) REFERENCES documents(id),
+                FOREIGN KEY(reports_to) REFERENCES personnel(id)
+            );
+            CREATE TABLE IF NOT EXISTS experiments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                document_id INTEGER NOT NULL,
+                project_name TEXT,
+                report_number TEXT,
+                subject TEXT,
+                ability_classification TEXT,
+                status TEXT NOT NULL DEFAULT 'PLANNED',
+                FOREIGN KEY(document_id) REFERENCES documents(id)
+            );
+            CREATE TABLE IF NOT EXISTS missions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                document_id INTEGER NOT NULL,
+                mission_code TEXT,
+                status TEXT NOT NULL DEFAULT 'PLANNED',
+                requisition_allocation INTEGER NOT NULL DEFAULT 0,
+                FOREIGN KEY(document_id) REFERENCES documents(id)
+            );
+            CREATE TABLE IF NOT EXISTS reports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                document_id INTEGER NOT NULL,
+                report_number TEXT,
+                operator_name TEXT,
+                subject TEXT,
+                status TEXT NOT NULL DEFAULT 'DRAFT',
+                FOREIGN KEY(document_id) REFERENCES documents(id)
+            );
+            CREATE TABLE IF NOT EXISTS requisitions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                mission_id INTEGER,
+                amount INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+                created_by INTEGER,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(user_id) REFERENCES users(id),
+                FOREIGN KEY(mission_id) REFERENCES missions(id),
+                FOREIGN KEY(created_by) REFERENCES users(id)
+            );
+            CREATE TABLE IF NOT EXISTS document_versions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                document_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                changed_by INTEGER,
+                changed_at TEXT NOT NULL,
+                FOREIGN KEY(document_id) REFERENCES documents(id),
+                FOREIGN KEY(changed_by) REFERENCES users(id)
+            );
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                actor_id INTEGER,
+                action TEXT NOT NULL,
+                object_type TEXT,
+                object_id INTEGER,
+                details TEXT,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(actor_id) REFERENCES users(id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_docs_title ON documents(title);
+            CREATE INDEX IF NOT EXISTS idx_docs_type_division ON documents(doc_type, division);
+            CREATE INDEX IF NOT EXISTS idx_personnel_code ON personnel(personnel_code);
+            """)
+
+    def user_count(self):
+        with self.connect() as con:
+            return con.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+
+    def create_user(self, username, display_name, password, rank="RECRUTA",
+                    division=None, clearance=1, role="AGENT", actor=None):
+        username = username.strip()
+        display_name = display_name.strip()
+        if not username or not display_name:
+            raise ValueError("Username and display name are required.")
+        if rank not in RANKS:
+            raise ValueError("Invalid rank.")
+        if division and division not in DIVISIONS:
+            raise ValueError("Division must be CONQUISTA, PESQUISA, RECONHECIMENTO, or blank.")
+        if role not in ("ADMIN", "AGENT"):
+            raise ValueError("Role must be ADMIN or AGENT.")
+        salt, digest = hash_password(password)
+        with self.connect() as con:
+            cur = con.execute(
+                """INSERT INTO users(username,display_name,password_salt,password_hash,
+                   rank,division,clearance,role,created_at,created_by)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (username, display_name, salt, digest, rank, division, int(clearance),
+                 role, now_iso(), actor))
+            uid = cur.lastrowid
+            self.audit(con, actor, "USER_CREATE", "user", uid, f"username={username}; role={role}")
+            return uid
+
+    def authenticate(self, username, password):
+        with self.connect() as con:
+            row = con.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE AND active=1",
+                              (username.strip(),)).fetchone()
+            if not row or not verify_password(password, row["password_salt"], row["password_hash"]):
+                return None
+            return dict(row)
+
+    def list_users(self):
+        with self.connect() as con:
+            return con.execute("""SELECT id,username,display_name,rank,division,clearance,role,active
+                                  FROM users ORDER BY id""").fetchall()
+
+    def import_lore(self, lore_dir: Path):
+        """Import .txt lore once, preserving every original character in the body."""
+        if not lore_dir.is_dir():
+            return 0
+        imported = 0
+        with self.connect() as con:
+            for path in sorted(lore_dir.glob("*.txt")):
+                exists = con.execute("SELECT id FROM documents WHERE legacy_name=?", (path.name,)).fetchone()
+                if exists:
+                    continue
+                try:
+                    body = path.read_text(encoding="utf-8")
+                except (OSError, UnicodeError):
+                    continue
+                upper = path.name.upper() + "\n" + body[:500].upper()
+                if "PERSONNEL" in upper:
+                    dtype = "PERSONNEL"
+                elif "EXPERIMENT" in upper or "ASCENTION" in upper or "ASCENSION" in upper:
+                    dtype = "EXPERIMENT"
+                else:
+                    dtype = "GENERAL"
+                division = "GENERAL"
+                for candidate in DIVISIONS:
+                    if candidate in upper:
+                        division = candidate
+                        break
+                clearance = 2 if "RESTRICTED" in upper else 1
+                cur = con.execute("""INSERT INTO documents
+                    (legacy_name,title,doc_type,division,clearance,body,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?)""",
+                    (path.name, path.stem.replace("_", " "), dtype, division, clearance, body, now_iso(), now_iso()))
+                document_id = cur.lastrowid
+                if dtype == "PERSONNEL":
+                    # Preserve legacy records and populate searchable personnel fields when present.
+                    entries = re.split(r"(?=\[\s*ENTRY\s*#)", body, flags=re.IGNORECASE)
+                    for entry in entries:
+                        code = re.search(r"(?im)^\s*ID:\s*(.+?)\s*$", entry)
+                        name = re.search(r"(?im)^\s*NAME:\s*(.+?)\s*$", entry)
+                        if not code or not name:
+                            continue
+                        def field(pattern):
+                            match = re.search(pattern, entry, flags=re.IGNORECASE | re.MULTILINE)
+                            return match.group(1).strip() if match else ""
+                        legacy_division = field(r"^\s*DIVISION:\s*(.+?)\s*$").upper() or None
+                        legacy_rank = field(r"^\s*CLASSIFICATION:\s*(.+?)\s*$").upper()
+                        if legacy_rank == "RECRUIT":
+                            legacy_rank = "RECRUTA"
+                        if legacy_rank not in RANKS:
+                            legacy_rank = "RECRUTA"
+                        ability = field(r"^\s*ABILITY:\s*(.+?)\s*$")
+                        try:
+                            con.execute("""INSERT OR IGNORE INTO personnel
+                                (document_id,personnel_code,full_name,division,rank,ability,status)
+                                VALUES(?,?,?,?,?,?,?)""",
+                                (document_id, code.group(1).strip(), name.group(1).strip(),
+                                 legacy_division, legacy_rank, ability, "ACTIVE"))
+                        except sqlite3.IntegrityError:
+                            pass
+                imported += 1
+        return imported
+
+    def create_document(self, title, doc_type, division, clearance, body, actor_id):
+        title = title.strip()
+        if not title or not body.strip():
+            raise ValueError("Title and document body are required.")
+        doc_type = doc_type.upper()
+        division = division.upper()
+        if doc_type not in DOC_TYPES:
+            raise ValueError("Type must be GENERAL, PERSONNEL, EXPERIMENT, MISSION, or REPORT.")
+        if division not in (*DIVISIONS, "GENERAL"):
+            raise ValueError("Invalid division.")
+        clearance = int(clearance)
+        if clearance not in CLEARANCES:
+            raise ValueError("Clearance must be 1–5.")
+        with self.connect() as con:
+            cur = con.execute("""INSERT INTO documents
+                (title,doc_type,division,clearance,body,created_by,updated_by,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?)""",
+                (title,doc_type,division,clearance,body,actor_id,actor_id,now_iso(),now_iso()))
+            did = cur.lastrowid
+            self.audit(con, actor_id, "DOCUMENT_CREATE", "document", did, f"title={title}; type={doc_type}")
+            return did
+
+    def get_document(self, doc_id):
+        with self.connect() as con:
+            return con.execute("SELECT * FROM documents WHERE id=? AND deleted_at IS NULL",
+                               (doc_id,)).fetchone()
+
+    def list_documents(self, user, doc_type=None, query=None):
+        sql = "SELECT id,title,doc_type,division,clearance,updated_at FROM documents WHERE deleted_at IS NULL AND clearance<=?"
+        params = [int(user["clearance"])]
+        if user["role"] != "ADMIN":
+            if user.get("division"):
+                sql += " AND (division=? OR division='GENERAL')"
+                params.append(user["division"])
+            else:
+                sql += " AND division='GENERAL'"
+        if doc_type:
+            sql += " AND doc_type=?"
+            params.append(doc_type.upper())
+        if query:
+            sql += " AND (title LIKE ? OR body LIKE ? OR legacy_name LIKE ?)"
+            like = f"%{query}%"
+            params.extend([like, like, like])
+        sql += " ORDER BY id DESC"
+        with self.connect() as con:
+            return con.execute(sql, params).fetchall()
+
+    def can_access_document(self, user, doc):
+        if not doc or doc["deleted_at"] is not None:
+            return False
+        if user["role"] == "ADMIN":
+            return True
+        if int(user["clearance"]) < int(doc["clearance"]):
+            return False
+        if doc["division"] == "GENERAL":
+            return True
+        return bool(user.get("division")) and doc["division"] == user["division"]
+
+    def edit_document(self, doc_id, title, body, actor_id):
+        with self.connect() as con:
+            doc = con.execute("SELECT * FROM documents WHERE id=? AND deleted_at IS NULL", (doc_id,)).fetchone()
+            if not doc:
+                raise ValueError("Document not found.")
+            con.execute("INSERT INTO document_versions(document_id,title,body,changed_by,changed_at) VALUES(?,?,?,?,?)",
+                        (doc_id, doc["title"], doc["body"], actor_id, now_iso()))
+            con.execute("UPDATE documents SET title=?,body=?,updated_by=?,updated_at=? WHERE id=?",
+                        (title.strip(), body, actor_id, now_iso(), doc_id))
+            self.audit(con, actor_id, "DOCUMENT_EDIT", "document", doc_id, f"title={title.strip()}")
+
+    def delete_document(self, doc_id, actor_id):
+        with self.connect() as con:
+            doc = con.execute("SELECT title FROM documents WHERE id=? AND deleted_at IS NULL", (doc_id,)).fetchone()
+            if not doc:
+                raise ValueError("Document not found.")
+            con.execute("UPDATE documents SET deleted_at=?,updated_by=?,updated_at=? WHERE id=?",
+                        (now_iso(), actor_id, now_iso(), doc_id))
+            self.audit(con, actor_id, "DOCUMENT_SOFT_DELETE", "document", doc_id, f"title={doc['title']}")
+
+    def history(self, doc_id):
+        with self.connect() as con:
+            return con.execute("""SELECT id,title,changed_by,changed_at FROM document_versions
+                                  WHERE document_id=? ORDER BY id DESC""", (doc_id,)).fetchall()
+
+    def add_personnel(self, document_id, code, name, division, rank, ability, actor_id,
+                      clearance=1, credits=0):
+        if division not in DIVISIONS:
+            raise ValueError("New personnel must belong to CONQUISTA, PESQUISA, or RECONHECIMENTO.")
+        if rank not in RANKS:
+            raise ValueError("Invalid rank.")
+        with self.connect() as con:
+            con.execute("""INSERT INTO personnel(document_id,personnel_code,full_name,division,rank,ability,
+                           requisition_credits) VALUES(?,?,?,?,?,?,?)""",
+                        (document_id, code.strip(), name.strip(), division, rank, ability.strip(), int(credits)))
+            self.audit(con, actor_id, "PERSONNEL_CREATE", "document", document_id, f"code={code}; name={name}")
+
+    def add_experiment(self, document_id, project_name, report_number, subject,
+                       ability_classification, status, actor_id):
+        with self.connect() as con:
+            con.execute("""INSERT INTO experiments
+                (document_id,project_name,report_number,subject,ability_classification,status)
+                VALUES(?,?,?,?,?,?)""",
+                (document_id, project_name, report_number, subject, ability_classification, status))
+            self.audit(con, actor_id, "EXPERIMENT_CREATE", "document", document_id,
+                       f"project={project_name}; report={report_number}; status={status}")
+
+    def add_mission(self, document_id, mission_code, status, allocation, actor_id):
+        with self.connect() as con:
+            con.execute("""INSERT INTO missions
+                (document_id,mission_code,status,requisition_allocation) VALUES(?,?,?,?)""",
+                (document_id, mission_code, status, int(allocation)))
+            self.audit(con, actor_id, "MISSION_CREATE", "document", document_id,
+                       f"mission={mission_code}; status={status}; allocation={allocation}")
+
+    def add_report(self, document_id, report_number, operator_name, subject, status, actor_id):
+        with self.connect() as con:
+            con.execute("""INSERT INTO reports
+                (document_id,report_number,operator_name,subject,status) VALUES(?,?,?,?,?)""",
+                (document_id, report_number, operator_name, subject, status))
+            self.audit(con, actor_id, "REPORT_CREATE", "document", document_id,
+                       f"report={report_number}; status={status}")
+
+    def audit(self, con, actor_id, action, object_type=None, object_id=None, details=None):
+        con.execute("""INSERT INTO audit_log(actor_id,action,object_type,object_id,details,created_at)
+                       VALUES(?,?,?,?,?,?)""",
+                    (actor_id, action, object_type, object_id, details, now_iso()))
