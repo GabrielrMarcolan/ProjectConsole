@@ -6,6 +6,7 @@ This module uses only Python's standard library.
 from __future__ import annotations
 
 import hashlib
+import json
 import hmac
 import os
 import re
@@ -147,6 +148,16 @@ class LSHDatabase:
                 created_at TEXT NOT NULL,
                 FOREIGN KEY(user_id) REFERENCES users(id),
                 FOREIGN KEY(mission_id) REFERENCES missions(id),
+                FOREIGN KEY(created_by) REFERENCES users(id)
+            );
+            CREATE TABLE IF NOT EXISTS document_templates (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                doc_type TEXT NOT NULL DEFAULT 'GENERAL',
+                fields_json TEXT NOT NULL DEFAULT '[]',
+                body_pattern TEXT NOT NULL DEFAULT '',
+                created_by INTEGER,
+                updated_at TEXT NOT NULL,
                 FOREIGN KEY(created_by) REFERENCES users(id)
             );
             CREATE TABLE IF NOT EXISTS document_versions (
@@ -299,6 +310,69 @@ class LSHDatabase:
                             pass
                 imported += 1
         return imported
+
+    def save_template(self, name, doc_type, fields, body_pattern, actor_id):
+        name = str(name).strip()
+        doc_type = str(doc_type).strip().upper()
+        if not name:
+            raise ValueError("Template name is required.")
+        if doc_type not in DOC_TYPES and doc_type != "CUSTOM":
+            raise ValueError("Invalid template category.")
+        if not isinstance(fields, list) or not fields:
+            raise ValueError("At least one template field is required.")
+        seen = set()
+        for field in fields:
+            key = str(field.get("key", "")).strip()
+            if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*", key):
+                raise ValueError(f"Invalid field key: {key!r}. Use letters, numbers, and underscores.")
+            if key.lower() in seen:
+                raise ValueError(f"Duplicate field key: {key}")
+            seen.add(key.lower())
+            if field.get("type", "text") not in ("text", "multiline", "number", "choice"):
+                raise ValueError(f"Unsupported field type for {key}.")
+            if not str(field.get("label", "")).strip():
+                raise ValueError(f"Field {key} needs a label.")
+        if not str(body_pattern).strip():
+            raise ValueError("Body pattern is required.")
+        with self.connect() as con:
+            con.execute("""INSERT INTO document_templates(name,doc_type,fields_json,body_pattern,created_by,updated_at)
+                VALUES(?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET doc_type=excluded.doc_type,
+                fields_json=excluded.fields_json,body_pattern=excluded.body_pattern,updated_at=excluded.updated_at""",
+                (name, doc_type, json.dumps(fields, ensure_ascii=False), body_pattern, actor_id, now_iso()))
+            row = con.execute("SELECT id FROM document_templates WHERE name=?", (name,)).fetchone()
+            self.audit(con, actor_id, "TEMPLATE_SAVE", "template", row["id"], f"name={name}; type={doc_type}")
+            return int(row["id"])
+
+    def list_templates(self, doc_type=None):
+        with self.connect() as con:
+            if doc_type:
+                rows = con.execute("SELECT * FROM document_templates WHERE doc_type=? ORDER BY name", (doc_type.upper(),)).fetchall()
+            else:
+                rows = con.execute("SELECT * FROM document_templates ORDER BY name").fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["fields"] = json.loads(item.pop("fields_json"))
+            result.append(item)
+        return result
+
+    def get_template(self, name):
+        with self.connect() as con:
+            row = con.execute("SELECT * FROM document_templates WHERE name=?", (name,)).fetchone()
+        if not row:
+            return None
+        item = dict(row)
+        item["fields"] = json.loads(item.pop("fields_json"))
+        return item
+
+    def delete_template(self, name, actor_id):
+        with self.connect() as con:
+            row = con.execute("SELECT id FROM document_templates WHERE name=?", (name,)).fetchone()
+            if not row:
+                return False
+            con.execute("DELETE FROM document_templates WHERE id=?", (row["id"],))
+            self.audit(con, actor_id, "TEMPLATE_DELETE", "template", row["id"], f"name={name}")
+            return True
 
     def create_document(self, title, doc_type, division, clearance, body, actor_id):
         title = title.strip()

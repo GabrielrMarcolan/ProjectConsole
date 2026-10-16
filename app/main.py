@@ -8,7 +8,7 @@ import ctypes
 import os
 
 APP_NAME = "LSH DATA BANK"
-BUILD = "8.16.0"
+BUILD = "8.23.0"
 
 
 
@@ -164,10 +164,10 @@ def ensure_main_window_in_taskbar(window, main=True, resizable=True):
         # Remove the entire native caption/frame; Tk draws the themed title bar.
         # Keep WS_THICKFRAME separately for native resizing.
         style &= ~(WS_CAPTION | WS_BORDER | WS_DLGFRAME)
-        if resizable:
-            style |= WS_THICKFRAME
-        else:
-            style &= ~WS_THICKFRAME
+        # Do not retain WS_THICKFRAME: Windows 11 paints its own bright
+        # non-client resize border even when DWMWA_BORDER_COLOR is ignored.
+        # Resizing is handled by our custom LSH edge/corner grips instead.
+        style &= ~WS_THICKFRAME
         style |= WS_SYSMENU
         if main:
             style |= WS_MINIMIZEBOX | WS_MAXIMIZEBOX
@@ -198,7 +198,7 @@ def ensure_main_window_in_taskbar(window, main=True, resizable=True):
         # windows. Match it to the LSH background so there is no white streak.
         try:
             dwmapi = ctypes.windll.dwmapi
-            border_color = ctypes.c_int(0x00090B07)  # COLORREF for #070B09
+            border_color = ctypes.c_int(0x00090B07)  # Match the native resize border to the LSH background
             caption_color = ctypes.c_int(0x00090B07)
             dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(top_hwnd), 34,
                                          ctypes.byref(border_color), ctypes.sizeof(border_color))
@@ -298,7 +298,7 @@ def apply_custom_chrome(window, title, main=False, resizable=True):
         # native caption is removed separately, so custom chrome doesn't break
         # moving, ownership, activation, or modal dialogs. Other platforms keep
         # the lightweight overrideredirect treatment for child dialogs.
-        window.overrideredirect(False if (main or sys.platform == "win32") else True)
+        window.overrideredirect(False if main else True)
     except tk.TclError:
         return
 
@@ -312,7 +312,19 @@ def apply_custom_chrome(window, title, main=False, resizable=True):
                      anchor="w", padx=12)
     brand.pack(side="left", fill="both", expand=True)
 
+    # The main window starts locked; LSHApplication unlocks it once boot is done.
+    window._lsh_drag_locked = bool(main)
+
+    def drag_is_locked():
+        if getattr(window, "_lsh_drag_locked", False):
+            return True
+        # Also block moving while the typewriter/archive playback is running.
+        app = getattr(window, "_lsh_application", None)
+        return bool(app is not None and getattr(app, "is_typing", False))
+
     def start_drag(event):
+        if drag_is_locked():
+            return "break"
         # On Windows, ask the window manager to perform the move instead of
         # changing Tk geometry on every mouse-motion event. Repeated geometry()
         # calls caused repaint trails/flicker with the custom captionless frame.
@@ -336,7 +348,7 @@ def apply_custom_chrome(window, title, main=False, resizable=True):
     def drag_window(event):
         # Geometry-based dragging is retained only for custom-framed dialogs;
         # the main Windows window uses native moving above for smooth redraw.
-        if getattr(window, "_lsh_drag_x", None) is not None:
+        if not drag_is_locked() and getattr(window, "_lsh_drag_x", None) is not None:
             x = event.x_root - window._lsh_drag_x
             y = event.y_root - window._lsh_drag_y
             window.geometry(f"+{x}+{y}")
@@ -346,7 +358,8 @@ def apply_custom_chrome(window, title, main=False, resizable=True):
         if sys.platform != "win32":
             item.bind("<B1-Motion>", drag_window)
         if main:
-            item.bind("<Double-Button-1>", lambda _e: toggle_maximize())
+            item.bind("<Double-Button-1>",
+                      lambda _e: None if drag_is_locked() else toggle_maximize())
 
     def control(text, command, hover=PANEL_LIGHT, fg=WHITE, width=4):
         button = tk.Label(bar, text=text, bg=PANEL, fg=fg,
@@ -373,6 +386,8 @@ def apply_custom_chrome(window, title, main=False, resizable=True):
         state = {"maximized": False, "geometry": None}
 
         def toggle_maximize():
+            if drag_is_locked():
+                return
             if not state["maximized"]:
                 state["geometry"] = window.geometry()
                 screen_w = window.winfo_screenwidth()
@@ -399,10 +414,10 @@ def apply_custom_chrome(window, title, main=False, resizable=True):
             except tk.TclError:
                 pass
 
+        # Apply the native captionless frame once after Tk creates the HWND.
+        # Rewriting Win32 styles repeatedly on Map/restore caused intermittent
+        # crashes while the user was moving or maximizing the window.
         window.after_idle(refresh_native_frame)
-        for delay in (150, 500, 1000):
-            window.after(delay, refresh_native_frame)
-        window.bind("<Map>", lambda _event=None: window.after_idle(refresh_native_frame), add="+")
 
         control("×", close_window, hover="#7B2929", fg=RED)
         control("□", toggle_maximize, hover=GREEN_DIM)
@@ -416,35 +431,66 @@ def apply_custom_chrome(window, title, main=False, resizable=True):
                         ensure_main_window_in_taskbar(window, main=False, resizable=resizable)
                 except tk.TclError:
                     pass
+            # One-time frame application is more stable than mutating HWND
+            # styles again every time a modal window is mapped.
             window.after_idle(refresh_dialog_frame)
-            window.bind("<Map>", lambda _event=None: window.after_idle(refresh_dialog_frame), add="+")
 
-    if resizable and not main and sys.platform != "win32":
-        grip = tk.Label(window, text="◢", bg=BG, fg=GREEN_DIM,
-                        font=("Consolas", 9), cursor="size_nw_se")
-        grip.place(relx=1.0, rely=1.0, anchor="se", x=-2, y=-2)
-
-        def resize_start(event):
+    if resizable:
+        # Borderless resize targets: broad enough to grab, but kept at the
+        # outermost edge so they do not cover form controls or scrollbars.
+        # Native WS_THICKFRAME stays disabled to preserve the no-white-line fix.
+        handles = []
+        specs = [
+            ("n", "sb_v_double_arrow", dict(relx=0, rely=0, relwidth=1, height=8)),
+            ("s", "sb_v_double_arrow", dict(relx=0, rely=1, relwidth=1, height=8, y=-8)),
+            ("w", "sb_h_double_arrow", dict(relx=0, rely=0, relheight=1, width=8)),
+            ("e", "sb_h_double_arrow", dict(relx=1, rely=0, relheight=1, width=8, x=-8)),
+            ("nw", "size_nw_se", dict(relx=0, rely=0, width=16, height=16)),
+            ("ne", "size_ne_sw", dict(relx=1, rely=0, width=16, height=16, x=-16)),
+            ("sw", "size_ne_sw", dict(relx=0, rely=1, width=16, height=16, y=-16)),
+            ("se", "size_nw_se", dict(relx=1, rely=1, width=20, height=20, x=-20, y=-20)),
+        ]
+        def begin_resize(event, direction):
+            window._lsh_resize_direction = direction
             window._lsh_resize_x = event.x_root
             window._lsh_resize_y = event.y_root
             window._lsh_resize_w = window.winfo_width()
             window._lsh_resize_h = window.winfo_height()
-
-        def resize_move(event):
+            window._lsh_resize_left = window.winfo_rootx()
+            window._lsh_resize_top = window.winfo_rooty()
+            return "break"
+        def move_resize(event):
+            direction = getattr(window, "_lsh_resize_direction", "")
+            if not direction:
+                return
             dx = event.x_root - window._lsh_resize_x
             dy = event.y_root - window._lsh_resize_y
             try:
                 min_w, min_h = window.minsize()
             except (tk.TclError, TypeError):
                 min_w, min_h = 480, 300
-            min_w = max(480, int(min_w))
-            min_h = max(300, int(min_h))
-            width = max(min_w, window._lsh_resize_w + dx)
-            height = max(min_h, window._lsh_resize_h + dy)
-            window.geometry(f"{int(width)}x{int(height)}")
-
-        grip.bind("<ButtonPress-1>", resize_start)
-        grip.bind("<B1-Motion>", resize_move)
+            x, y = window._lsh_resize_left, window._lsh_resize_top
+            w, h = window._lsh_resize_w, window._lsh_resize_h
+            if "e" in direction: w = max(int(min_w), w + dx)
+            if "s" in direction: h = max(int(min_h), h + dy)
+            if "w" in direction:
+                nw = max(int(min_w), w - dx); x += w - nw; w = nw
+            if "n" in direction:
+                nh = max(int(min_h), h - dy); y += h - nh; h = nh
+            try:
+                window.geometry(f"{w}x{h}+{x}+{y}")
+            except tk.TclError:
+                pass
+        def end_resize(_event=None):
+            window._lsh_resize_direction = ""
+        for direction, cursor, place_args in specs:
+            handle = tk.Frame(window, bg=BG, cursor=cursor, bd=0, highlightthickness=0)
+            handle.place(**place_args)
+            handle.bind("<ButtonPress-1>", lambda e, d=direction: begin_resize(e, d))
+            handle.bind("<B1-Motion>", move_resize)
+            handle.bind("<ButtonRelease-1>", end_resize)
+            handles.append(handle)
+        window._lsh_resize_handles = handles
 
     window.bind("<Alt-F4>", lambda _e: close_window())
     return bar
@@ -567,8 +613,10 @@ class LSHForm:
 
         outer = tk.Frame(self.dialog, bg=BG, padx=16, pady=14)
         outer.pack(fill="both", expand=True)
+        outer.grid_columnconfigure(0, weight=1)
+        outer.grid_rowconfigure(1, weight=1)
         banner = tk.Frame(outer, bg=PANEL, highlightbackground=GREEN_DIM, highlightthickness=1)
-        banner.pack(fill="x", pady=(0, 12))
+        banner.grid(row=0, column=0, sticky="ew", pady=(0, 12))
         tk.Label(banner, text="⬡  LSH DATA BANK", bg=PANEL, fg=GREEN,
                  font=("Consolas", 14, "bold")).pack(anchor="w", padx=14, pady=(12, 2))
         tk.Label(banner, text=title.upper(), bg=PANEL, fg=CYAN,
@@ -576,10 +624,96 @@ class LSHForm:
         tk.Label(banner, text=subtitle, bg=PANEL, fg=MUTED,
                  font=("Consolas", 8), wraplength=width-60, justify="left").pack(anchor="w", padx=14, pady=(4, 12))
 
-        content = tk.Frame(outer, bg=PANEL, highlightbackground=GREEN_DIM, highlightthickness=1)
-        content.pack(fill="both", expand=True)
+        # Keep the form actions permanently visible while the fields scroll.
+        # The banner and footer stay outside the canvas; only the form body moves.
+        content_shell = tk.Frame(outer, bg=PANEL, highlightbackground=GREEN_DIM, highlightthickness=1)
+        content_shell.grid(row=1, column=0, sticky="nsew")
+        canvas = tk.Canvas(content_shell, bg=PANEL, highlightthickness=0, bd=0)
+        # Custom canvas scrollbar: no Windows-native scrollbar theme leaks into
+        # the LSH interface. It is hidden whenever the form fits without scrolling.
+        scrollbar = tk.Canvas(content_shell, width=14, bg=BG, highlightthickness=0, bd=0)
+        canvas.configure(yscrollcommand=lambda first, last: _set_form_thumb(first, last))
+        canvas.pack(side="left", fill="both", expand=True)
+        content = tk.Frame(canvas, bg=PANEL)
+        content_window = canvas.create_window((0, 0), window=content, anchor="nw")
         content.columnconfigure(0, weight=1)
         content.columnconfigure(1, weight=1)
+        scroll_state = {"first": 0.0, "last": 1.0, "top": 0, "bottom": 1, "drag_y": None, "drag_first": 0.0}
+
+        def _draw_form_thumb(_event=None):
+            h = max(1, scrollbar.winfo_height())
+            scrollbar.delete("all")
+            scrollbar.create_rectangle(0, 0, 14, h, fill=BG, outline=BG)
+            if scroll_state["last"] - scroll_state["first"] >= .999:
+                top, bottom = 0, h
+            else:
+                top = int(scroll_state["first"] * h)
+                bottom = max(top + min(30, h), int(scroll_state["last"] * h))
+                bottom = min(h, bottom)
+            scroll_state["top"], scroll_state["bottom"] = top, bottom
+            scrollbar.create_rectangle(3, top + 2, 11, max(top + 3, bottom - 2),
+                                       fill=GREEN_DIM, outline=GREEN_DIM, tags="thumb")
+
+        def _set_form_thumb(first, last):
+            try:
+                scroll_state["first"], scroll_state["last"] = float(first), float(last)
+                overflowing = float(last) - float(first) < .999
+                if overflowing:
+                    if not scrollbar.winfo_manager():
+                        scrollbar.pack(side="right", fill="y")
+                else:
+                    if scrollbar.winfo_manager():
+                        scrollbar.pack_forget()
+                _draw_form_thumb()
+            except (tk.TclError, ValueError):
+                pass
+
+        def _form_scroll_to_pointer(event):
+            h = max(1, scrollbar.winfo_height())
+            span = max(.001, scroll_state["last"] - scroll_state["first"])
+            canvas.yview_moveto(max(0.0, min(1.0, event.y / h - span / 2)))
+
+        def _form_scroll_press(event):
+            if scroll_state["top"] <= event.y <= scroll_state["bottom"]:
+                scroll_state["drag_y"] = event.y
+                scroll_state["drag_first"] = scroll_state["first"]
+            else:
+                canvas.yview_scroll(-1 if event.y < scroll_state["top"] else 1, "pages")
+
+        def _form_scroll_drag(event):
+            if scroll_state["drag_y"] is not None:
+                h = max(1, scrollbar.winfo_height())
+                canvas.yview_moveto(max(0.0, min(1.0, scroll_state["drag_first"] + (event.y - scroll_state["drag_y"]) / h)))
+
+        scrollbar.bind("<Configure>", _draw_form_thumb)
+        scrollbar.bind("<Button-1>", _form_scroll_press)
+        scrollbar.bind("<B1-Motion>", _form_scroll_drag)
+        scrollbar.bind("<ButtonRelease-1>", lambda _e: scroll_state.update(drag_y=None))
+        scrollbar.bind("<Enter>", lambda _e: scrollbar.itemconfigure("thumb", fill=GREEN, outline=GREEN))
+        scrollbar.bind("<Leave>", lambda _e: scrollbar.itemconfigure("thumb", fill=GREEN_DIM, outline=GREEN_DIM))
+
+        def _sync_form_scroll(_event=None):
+            try:
+                canvas.configure(scrollregion=canvas.bbox("all"))
+                canvas.itemconfigure(content_window, width=canvas.winfo_width())
+                # Re-evaluate after Tk has laid out all children, especially on
+                # small dialogs and when the user resizes a form.
+                self.dialog.after_idle(lambda: _set_form_thumb(*canvas.yview()))
+            except tk.TclError:
+                pass
+        content.bind("<Configure>", _sync_form_scroll)
+        canvas.bind("<Configure>", _sync_form_scroll)
+        def _form_mousewheel(event):
+            if getattr(event, "delta", 0):
+                canvas.yview_scroll(int(-event.delta / 120) or (-1 if event.delta > 0 else 1), "units")
+            elif getattr(event, "num", None) == 4:
+                canvas.yview_scroll(-1, "units")
+            elif getattr(event, "num", None) == 5:
+                canvas.yview_scroll(1, "units")
+        self._form_scroll_bindings = []
+        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            funcid = self.dialog.bind_all(sequence, _form_mousewheel, add="+")
+            self._form_scroll_bindings.append((sequence, funcid))
         row, col = 0, 0
         for field in fields:
             key = field["key"]
@@ -646,7 +780,11 @@ class LSHForm:
                 self.widgets[key] = (kind, widget)
 
         footer = tk.Frame(outer, bg=BG)
-        footer.pack(fill="x", pady=(12, 0))
+        # Keep footer controls clear of the custom bottom-right resize grip.
+        # NOTE: `outer` already lays out its children with grid(), and Tk does not
+        # allow pack() and grid() in the same container (it raises a TclError, which
+        # left the dialog half-built with no CONFIRM/CANCEL buttons). Use grid here.
+        footer.grid(row=2, column=0, sticky="ew", pady=(12, 0), padx=(0, 30))
         tk.Label(footer, text="SECURE LOCAL SESSION  //  REQUIRED FIELDS MARKED *",
                  bg=BG, fg=MUTED, font=("Consolas", 7)).pack(side="left", pady=8)
         tk.Button(footer, text="CANCEL", command=self.cancel, bg=PANEL_LIGHT, fg=WHITE,
@@ -694,7 +832,17 @@ class LSHForm:
                     return
             values[key] = value
         self.result = values
+        self._unbind_form_mousewheel()
         close_modal_dialog(self.dialog, self.parent)
+
+    def _unbind_form_mousewheel(self):
+        # Avoid leaving this form's scrolling callback active after it closes.
+        for sequence, funcid in getattr(self, "_form_scroll_bindings", []):
+            try:
+                self.dialog._unbind(("all", sequence), funcid)
+            except (tk.TclError, AttributeError):
+                pass
+        self._form_scroll_bindings = []
 
     def show_error(self, message):
         error = tk.Toplevel(self.dialog)
@@ -722,6 +870,7 @@ class LSHForm:
 
     def cancel(self):
         self.result = None
+        self._unbind_form_mousewheel()
         close_modal_dialog(self.dialog, self.parent)
 
     def show(self):
@@ -819,7 +968,29 @@ class LSHApplication:
 
         self.root.protocol("WM_DELETE_WINDOW", self.close_application)
         self.root._lsh_close_callback = self.close_application
+        # Apply the captionless frame again after Tk has mapped the real HWND.
+        # Applying it only before the first map can leave Windows' original
+        # caption visible on some Windows 11 builds.
+        if sys.platform == "win32":
+            self.root.after(120, ensure_main_window_in_taskbar, self.root, True, True)
+            self.root.after(500, ensure_main_window_in_taskbar, self.root, True, True)
+            self.root.after(120, self._refresh_native_frame)
+            self.root.after(500, self._refresh_native_frame)
         self.root.after(350, self.boot_sequence)
+
+    def unlock_window_drag(self):
+        try:
+            self.root._lsh_drag_locked = False
+        except tk.TclError:
+            pass
+
+    def _refresh_native_frame(self):
+        """Reapply the Windows frame style after the main window is mapped."""
+        try:
+            if self.root.winfo_exists():
+                ensure_main_window_in_taskbar(self.root, main=True, resizable=True)
+        except tk.TclError:
+            pass
 
     # --------------------------------------------------------
     # FONTS
@@ -1412,6 +1583,9 @@ class LSHApplication:
             )
 
             self.command_entry.focus_set()
+            # Boot finished and native frame styling has long since been applied:
+            # it is now safe to let the user move/maximize the window.
+            self.root.after(600, self.unlock_window_drag)
             return
 
         message, tag = self.boot_messages[self.boot_index]
@@ -1814,10 +1988,205 @@ class LSHApplication:
         self.root.wait_window(dialog)
         return result["value"]
 
+    def template_command(self, argument=""):
+        """Create reusable, user-defined document patterns independently of built-in types.
+
+        Commands: TEMPLATE LIST | TEMPLATE CREATE | TEMPLATE EDIT <name> |
+        TEMPLATE DELETE <name>. A template being created is not considered a
+        duplicate; only an existing name is excluded from duplicate validation
+        while editing that same template.
+        """
+        if not self.require_login():
+            return
+        parts = argument.strip().split(maxsplit=1)
+        action = parts[0].upper() if parts else "LIST"
+        name_arg = parts[1].strip() if len(parts) > 1 else ""
+        if action == "LIST":
+            items = self.db.list_templates()
+            if not items:
+                self.write("[INFO] No custom templates yet. Run TEMPLATE CREATE.\n", "info")
+            else:
+                self.write("SAVED DOCUMENT TEMPLATES\n" + "\n".join(f"  {i['name']}" for i in items) + "\n", "info")
+            return
+        if action == "DELETE":
+            if not name_arg:
+                self.write("[WARNING] Usage: TEMPLATE DELETE <name>\n", "warning")
+                return
+            if self.db.delete_template(name_arg, self.current_user["id"]):
+                self.write(f"[SUCCESS] Template '{name_arg}' deleted.\n", "success")
+            else:
+                self.write("[WARNING] Template not found.\n", "warning")
+            return
+        if action not in ("CREATE", "EDIT"):
+            self.write("[INFO] TEMPLATE LIST | TEMPLATE CREATE | TEMPLATE EDIT <name> | TEMPLATE DELETE <name>\n", "info")
+            return
+        existing = self.db.get_template(name_arg) if action == "EDIT" and name_arg else None
+        if action == "EDIT" and not existing:
+            self.write("[WARNING] Template not found. Use TEMPLATE LIST.\n", "warning")
+            return
+        name = existing["name"] if existing else ""
+        fields_spec = self._template_fields_to_spec(existing["fields"]) if existing else "title | Extra title field | text |\nnotes | Notes | multiline |"
+        body_pattern = existing["body_pattern"] if existing else "{title}\n\n{notes}"
+        values = themed_form(self.root, "Template Builder", "Create reusable fields and a document body pattern. Use {field_key} placeholders in the body.", [
+            {"key": "name", "label": "Template name *", "default": name, "required": True},
+            {"key": "fields_spec", "label": "Fields (one per line: key | label | text/multiline/number/choice:A,B | required/default=...) *", "type": "multiline", "height": 8, "span": 2, "default": fields_spec, "required": True},
+            {"key": "body_pattern", "label": "Document body pattern * (use {field_key})", "type": "multiline", "height": 8, "span": 2, "default": body_pattern, "required": True},
+        ], width=820, height=700)
+        if not values:
+            self.write("[SYSTEM] Template editing cancelled.\n", "warning")
+            return
+        new_name = values["name"].strip()
+        # Creating ignores any similarly named built-in document type. When
+        # editing, the existing template itself is excluded from duplicate checks.
+        duplicate = self.db.get_template(new_name)
+        if duplicate and (not existing or duplicate["name"].casefold() != existing["name"].casefold()):
+            self.write("[WARNING] A template with that name already exists. Choose another name.\n", "warning")
+            return
+        try:
+            parsed_fields = self._parse_template_fields(values["fields_spec"])
+            self.db.save_template(new_name, "CUSTOM", parsed_fields, values["body_pattern"], self.current_user["id"])
+            if existing and new_name.casefold() != existing["name"].casefold():
+                self.db.delete_template(existing["name"], self.current_user["id"])
+            self.write(f"[SUCCESS] Template '{new_name}' saved. Use ADD to create a document from it.\n", "success")
+        except Exception as exc:
+            self.write(f"[ERROR] Could not save template: {exc}\n", "error")
+
+    @staticmethod
+    def _parse_template_fields(spec):
+        parsed = []
+        for line_no, line in enumerate(spec.splitlines(), 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = [part.strip() for part in line.split("|", 3)]
+            if len(parts) < 3:
+                raise ValueError(f"Line {line_no}: use key | label | type | required/default")
+            key, label, type_spec = parts[:3]
+            rule = parts[3].strip() if len(parts) > 3 else ""
+            default = ""
+            required = "required" in rule.lower()
+            if type_spec.lower().startswith("choice:"):
+                kind = "choice"
+                options = [v.strip() for v in type_spec.split(":", 1)[1].split(",") if v.strip()]
+                if not options:
+                    raise ValueError(f"Line {line_no}: choice needs comma-separated options.")
+                default = rule.split("default=", 1)[1].strip() if "default=" in rule else options[0]
+                field = {"key": key, "label": label, "type": kind, "options": options, "default": default, "required": required}
+            else:
+                kind = type_spec.lower()
+                if kind not in ("text", "multiline", "number"):
+                    raise ValueError(f"Line {line_no}: type must be text, multiline, number, or choice:Option1,Option2.")
+                if "default=" in rule:
+                    default = rule.split("default=", 1)[1].strip()
+                field = {"key": key, "label": label, "type": kind, "default": default, "required": required}
+                if kind == "multiline":
+                    field["height"] = 5
+                    field["span"] = 2
+            parsed.append(field)
+        if not parsed:
+            raise ValueError("Add at least one field to the template.")
+        return parsed
+
+    @staticmethod
+    def _template_fields_to_spec(fields):
+        lines = []
+        for field in fields:
+            kind = field.get("type", "text")
+            if kind == "choice":
+                kind = "choice:" + ",".join(field.get("options", []))
+            rule = "required" if field.get("required") else ""
+            if field.get("default") not in (None, ""):
+                rule = (rule + " " if rule else "") + "default=" + str(field["default"])
+            lines.append(f"{field['key']} | {field.get('label', field['key'])} | {kind} | {rule}")
+        return "\n".join(lines)
+
+    def _create_from_template(self, template):
+        user = self.current_user
+        dtype = template["doc_type"] if template["doc_type"] in DOC_TYPES else "GENERAL"
+        division = user.get("division") if user.get("division") in DIVISIONS else "GENERAL"
+        division_options = ([division] if dtype == "PERSONNEL" and division in DIVISIONS else
+                            ([*DIVISIONS, "GENERAL"] if user.get("role") == "ADMIN" else [division, "GENERAL"]))
+        if dtype == "PERSONNEL" and division not in DIVISIONS:
+            self.write("[SECURITY] Assign this account to a division before creating personnel records.\n", "error")
+            return
+        clearance_options = [f"{level} - {CLEARANCES[level]}" for level in range(1, int(user["clearance"]) + 1)]
+        fields = [
+            {"key": "title", "label": "Document title *", "required": True, "span": 2},
+            {"key": "division", "label": "Division *", "type": "choice", "options": division_options, "default": division, "required": True},
+            {"key": "clearance", "label": "Document clearance *", "type": "choice", "options": clearance_options, "default": clearance_options[-1], "required": True},
+        ]
+        for item in template["fields"]:
+            # Reserve metadata names so a template cannot override access controls.
+            if item["key"] in {"title", "division", "clearance", "created_by", "timestamp", "clearance_name", "database_path"}:
+                continue
+            field = dict(item)
+            if field.get("key") == "operator" and not field.get("default"):
+                field["default"] = user["display_name"]
+            fields.append(field)
+        values = themed_form(self.root, f"Add // {template['name']}",
+                             f"Template: {template['name']} // Type: {dtype} // Clearance is limited to your own authorization.",
+                             fields, width=900, height=820)
+        if not values:
+            self.write("[SYSTEM] Document creation cancelled.\n", "warning")
+            return
+        level = int(values["clearance"].split(" - ", 1)[0])
+        if level > int(user["clearance"]):
+            self.write("[SECURITY] Document clearance exceeds your authorization.\n", "error")
+            return
+        context = dict(values)
+        context.update({"division": values["division"], "clearance": level,
+                        "clearance_name": CLEARANCES[level], "timestamp": __import__("datetime").datetime.now().strftime("%d/%m/%Y %I:%M %p"),
+                        "database_path": f"{values['division']}/{template['name'].upper().replace(' ', '_')}",
+                        "created_by": user["display_name"]})
+        import re
+        pattern = template["body_pattern"]
+        body = re.sub(r"\{([a-zA-Z][a-zA-Z0-9_]*)\}", lambda m: str(context.get(m.group(1), "")), pattern)
+        try:
+            did = self.db.create_document(values["title"], dtype, values["division"], level, body, user["id"])
+            # Populate structured tables where the template supplies compatible fields.
+            v = values
+            if dtype == "EXPERIMENT":
+                self.db.add_experiment(did, v.get("project", v.get("experiment", template["name"])), v.get("report_no", ""),
+                                       v.get("subject", ""), v.get("ability_classification", v.get("ability", "")),
+                                       v.get("status", "PLANNED").upper(), user["id"])
+            elif dtype == "REPORT":
+                self.db.add_report(did, v.get("report_no", ""), v.get("operator", user["display_name"]),
+                                   v.get("subject", ""), v.get("status", "DRAFT").upper(), user["id"])
+            elif dtype == "MISSION":
+                self.db.add_mission(did, v.get("mission_code", template["name"]), v.get("status", "PLANNED").upper(),
+                                    int(v.get("allocation", 0) or 0), user["id"])
+            self.write(f"[SUCCESS] Document #{did} created from template '{template['name']}'.\n", "success")
+        except Exception as exc:
+            self.write(f"[ERROR] Could not create document from template: {exc}\n", "error")
+
     def add_document_command(self, argument):
         if not self.require_login():
             return
-        dtype = argument.strip().upper() or "GENERAL"
+        raw_argument = argument.strip()
+        # Templates are opt-in. Plain ADD always opens the traditional document
+        # type selector and then the normal metadata/body form.
+        if not raw_argument:
+            templates = self.db.list_templates()
+            choices = ["Built-in: GENERAL", "Built-in: PERSONNEL", "Built-in: EXPERIMENT", "Built-in: MISSION", "Built-in: REPORT"]
+            choices += ["Template: " + item["name"] for item in templates]
+            selected = themed_form(self.root, "Add Document", "Choose a built-in form or one of your reusable templates.", [
+                {"key": "document_pattern", "label": "Document pattern *", "type": "choice", "options": choices, "default": choices[0], "required": True}
+            ], width=600, height=340)
+            if selected:
+                choice = selected["document_pattern"]
+                if choice.startswith("Template: "):
+                    self._create_from_template(self.db.get_template(choice[len("Template: "):]))
+                else:
+                    self.add_document_command(choice.split(": ", 1)[1])
+            return
+        if raw_argument.upper().startswith("TEMPLATE "):
+            template = self.db.get_template(raw_argument[9:].strip())
+            if not template:
+                self.write("[WARNING] Template not found. Use TEMPLATE LIST to see saved templates.\n", "warning")
+                return
+            self._create_from_template(template)
+            return
+        dtype = raw_argument.upper()
         if dtype not in DOC_TYPES:
             self.write("[WARNING] Usage: ADD <GENERAL|PERSONNEL|EXPERIMENT|MISSION|REPORT>\n", "warning")
             return
@@ -2014,7 +2383,7 @@ class LSHApplication:
                 "  LIST [TYPE]                  List accessible documents\n"
                 "  SEARCH <text>                Search accessible documents\n"
                 "  READ <ID|title|filename>     Open an archive\n"
-                "  ADD <TYPE>                   Create a document (admin)\n"
+                "  ADD [TYPE]                   Create a document using a built-in document type\n"
                 "  EDIT <ID>                    Edit a document (admin)\n"
                 "  DELETE <ID>                  Soft-delete a document (admin)\n"
                 "  HISTORY <ID>                 Show edit history\n"
@@ -2055,6 +2424,8 @@ class LSHApplication:
             self.read_lore(argument)
         elif action == "ADD":
             self.add_document_command(argument)
+        elif action == "TEMPLATE":
+            self.template_command(argument)
         elif action == "EDIT":
             self.edit_document_command(argument)
         elif action == "DELETE":
