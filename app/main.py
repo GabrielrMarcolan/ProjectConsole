@@ -229,9 +229,10 @@ def activate_modal_dialog(dialog, parent=None):
         else:
             dialog.lift()
         dialog.deiconify()
-        dialog.focus_force()
+        # Give initial focus to dialog so it can receive events
+        dialog.focus_set()
         dialog.grab_set()
-        dialog.after(50, lambda: _raise_dialog_if_alive(dialog, parent))
+        # Note: Periodic lifting removed to prevent focus interference with input fields
     except tk.TclError:
         pass
 
@@ -244,7 +245,7 @@ def _raise_dialog_if_alive(dialog, parent=None):
             dialog.lift(parent)
         else:
             dialog.lift()
-        dialog.focus_force()
+        # Don't force focus here - allow user to interact with form inputs
     except tk.TclError:
         pass
 
@@ -441,14 +442,14 @@ def apply_custom_chrome(window, title, main=False, resizable=True):
         # Native WS_THICKFRAME stays disabled to preserve the no-white-line fix.
         handles = []
         specs = [
-            ("n", "sb_v_double_arrow", dict(relx=0, rely=0, relwidth=1, height=8)),
-            ("s", "sb_v_double_arrow", dict(relx=0, rely=1, relwidth=1, height=8, y=-8)),
-            ("w", "sb_h_double_arrow", dict(relx=0, rely=0, relheight=1, width=8)),
-            ("e", "sb_h_double_arrow", dict(relx=1, rely=0, relheight=1, width=8, x=-8)),
-            ("nw", "size_nw_se", dict(relx=0, rely=0, width=16, height=16)),
-            ("ne", "size_ne_sw", dict(relx=1, rely=0, width=16, height=16, x=-16)),
-            ("sw", "size_ne_sw", dict(relx=0, rely=1, width=16, height=16, y=-16)),
-            ("se", "size_nw_se", dict(relx=1, rely=1, width=20, height=20, x=-20, y=-20)),
+            ("n", "sb_v_double_arrow", dict(relx=0, rely=0, relwidth=1, height=2)),
+            ("s", "sb_v_double_arrow", dict(relx=0, rely=1, relwidth=1, height=2, y=-2)),
+            ("w", "sb_h_double_arrow", dict(relx=0, rely=0, relheight=1, width=2)),
+            ("e", "sb_h_double_arrow", dict(relx=1, rely=0, relheight=1, width=2, x=-2)),
+            ("nw", "size_nw_se", dict(relx=0, rely=0, width=8, height=8)),
+            ("ne", "size_ne_sw", dict(relx=1, rely=0, width=8, height=8, x=-8)),
+            ("sw", "size_ne_sw", dict(relx=0, rely=1, width=8, height=8, y=-8)),
+            ("se", "size_nw_se", dict(relx=1, rely=1, width=8, height=8, x=-8, y=-8)),
         ]
         def begin_resize(event, direction):
             window._lsh_resize_direction = direction
@@ -605,11 +606,13 @@ class LSHForm:
         apply_window_icon(self.dialog)
         self.dialog.configure(bg=BG)
         apply_custom_chrome(self.dialog, title, resizable=True)
-        self.dialog.transient(parent)
+        # self.dialog.transient(parent)
         self.dialog.resizable(True, True)
         self.dialog.geometry(f"{width}x{height}")
         self.dialog.minsize(min(width, 560), min(height, 420))
         self.dialog.protocol("WM_DELETE_WINDOW", self.cancel)
+        # Ensure dialog regains proper focus when Alt+Tabbed back to
+        self.dialog.bind("<FocusIn>", lambda e: self._refocus_dialog_first_input())
 
         outer = tk.Frame(self.dialog, bg=BG, padx=16, pady=14)
         outer.pack(fill="both", expand=True)
@@ -712,7 +715,7 @@ class LSHForm:
                 canvas.yview_scroll(1, "units")
         self._form_scroll_bindings = []
         for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-            funcid = self.dialog.bind_all(sequence, _form_mousewheel, add="+")
+            funcid = self.dialog.bind(sequence, _form_mousewheel, add="+")
             self._form_scroll_bindings.append((sequence, funcid))
         row, col = 0, 0
         for field in fields:
@@ -758,13 +761,26 @@ class LSHForm:
                 widget.pack(fill="x")
                 self.widgets[key] = (kind, value)
             else:
-                show = "*" if kind == "password" else ""
+                show = ""
                 widget = tk.Entry(cell, bg=BG, fg=WHITE, insertbackground=GREEN,
                                   selectbackground="#24553D", relief="flat", bd=0,
-                                  font=("Consolas", 10), show=show)
+                                  font=("Consolas", 10), show=show, takefocus=1)
                 widget.pack(fill="x", ipady=7, ipadx=8)
                 widget.insert(0, str(field.get("default", "")))
                 self.widgets[key] = (kind, widget)
+                # Debug bindings for password field
+                if kind == "password":
+                    print("Password field created:", widget)
+                    print("Initial state:", widget.cget("state"))
+                    # Unbind all existing instance bindings to rule out conflicts
+                    for seq in widget.bind():
+                        widget.bind_delete(seq)
+                    widget.bind("<Button-1>", lambda e: print(f"Password field mouse click at {e.x},{e.y}, state={widget.cget('state')}"))
+                    widget.bind("<Key>", lambda e: print(f"Password field key press: {e.keysym}, state={widget.cget('state')}"))
+                    widget.bind("<KeyPress>", lambda e: print(f"Password field key press: {e.keysym}"))
+                    widget.bind("<KeyRelease>", lambda e: print(f"Password field key release: {e.keysym}"))
+                    widget.bind("<FocusIn>", lambda e: print(f"Password field focus in, state={widget.cget('state')}"))
+                    widget.bind("<FocusOut>", lambda e: print(f"Password field focus out, state={widget.cget('state')}"))
                 if kind == "password" and field.get("show_toggle", True):
                     visible = tk.BooleanVar(value=False)
                     def toggle_password(entry=widget, state=visible):
@@ -794,6 +810,7 @@ class LSHForm:
                   activebackground=GREEN, activeforeground=BG, relief="flat",
                   font=("Consolas", 9, "bold"), padx=16, pady=8, cursor="hand2").pack(side="right")
         self.dialog.bind("<Escape>", lambda _e: self.cancel())
+        self.dialog.bind("<Return>", lambda _e: self.accept())
         self.dialog.bind("<Control-Return>", lambda _e: self.accept())
         self.dialog.update_idletasks()
         x = parent.winfo_rootx() + max(0, (parent.winfo_width() - self.dialog.winfo_width()) // 2)
@@ -803,6 +820,27 @@ class LSHForm:
         first = next((v[1] for k, v in self.widgets.items() if v[0] in ("text", "password", "number")), None)
         if first is not None:
             self.dialog.after(75, lambda w=first: w.focus_set() if w.winfo_exists() else None)
+
+    def _refocus_dialog_first_input(self):
+        """Restore focus to the first input field when dialog gains focus."""
+        try:
+            # If dialog is iconic, deiconify it
+            if self.dialog.state() == 'iconic':
+                self.dialog.deiconify()
+            # Check if the currently focused widget is already an input field
+            focused = self.dialog.focus_get()
+            if focused is not None:
+                # Check if the focused widget is one of our input fields
+                for widget_info in self.widgets.values():
+                    if widget_info[0] in ("text", "password", "number") and widget_info[1] == focused:
+                        # Already an input field has focus, do nothing
+                        return
+            # If not, set focus to the first input field
+            first = next((v[1] for k, v in self.widgets.items() if v[0] in ("text", "password", "number")), None)
+            if first is not None and first.winfo_exists():
+                first.focus_set()
+        except (tk.TclError, StopIteration):
+            pass
 
     def accept(self):
         values = {}
@@ -839,7 +877,7 @@ class LSHForm:
         # Avoid leaving this form's scrolling callback active after it closes.
         for sequence, funcid in getattr(self, "_form_scroll_bindings", []):
             try:
-                self.dialog._unbind(("all", sequence), funcid)
+                self.dialog.unbind(sequence, funcid)
             except (tk.TclError, AttributeError):
                 pass
         self._form_scroll_bindings = []
@@ -876,8 +914,9 @@ class LSHForm:
     def show(self):
         self.parent.wait_window(self.dialog)
         # wait_window may return before Windows has completed focus changes.
+        # Focus restoration is handled by close_modal_dialog.
         try:
-            self.parent.after_idle(lambda: self.parent.focus_set() if self.parent.winfo_exists() else None)
+            pass
         except tk.TclError:
             pass
         return self.result
@@ -885,6 +924,501 @@ class LSHForm:
 
 def themed_form(parent, title, subtitle, fields, width=720, height=620):
     return LSHForm(parent, title, subtitle, fields, width, height).show()
+
+
+class TemplateBuilderForm:
+    """A graphical template builder for creating reusable document templates."""
+
+    def __init__(self, parent, title="Template Builder", existing_template=None):
+        self.parent = parent
+        self.result = None
+        self.existing_template = existing_template
+        self.fields = []  # List of field dicts
+        self.body_pattern = ""
+
+        # Load existing template if editing
+        if existing_template:
+            self.fields = existing_template.get("fields", []).copy()
+            self.body_pattern = existing_template.get("body_pattern", "")
+
+        self.dialog = tk.Toplevel(parent)
+        self.dialog.title(f"LSH // {title}")
+        apply_window_icon(self.dialog)
+        self.dialog.configure(bg=BG)
+        apply_custom_chrome(self.dialog, title, resizable=True)
+        # self.dialog.transient(parent)
+        self.dialog.resizable(True, True)
+        self.dialog.geometry("900x700")
+        self.dialog.minsize(700, 500)
+        self.dialog.protocol("WM_DELETE_WINDOW", self.cancel)
+
+        # Create UI
+        self._create_widgets()
+        self._load_initial_data()
+
+        # Center dialog
+        self.dialog.update_idletasks()
+        x = parent.winfo_rootx() + max(0, (parent.winfo_width() - self.dialog.winfo_width()) // 2)
+        y = parent.winfo_rooty() + max(0, (parent.winfo_height() - self.dialog.winfo_height()) // 2)
+        self.dialog.geometry(f"+{x}+{y}")
+        activate_modal_dialog(self.dialog, self.parent)
+
+        # Focus first field
+        self.dialog.after(100, self._focus_first_field)
+
+    def _create_widgets(self):
+        """Create the template builder interface."""
+        main_frame = tk.Frame(self.dialog, bg=BG)
+        main_frame.pack(fill="both", expand=True, padx=10, pady=10)
+
+        # Title
+        title_label = tk.Label(main_frame, text="Document Template Name *",
+                              bg=BG, fg=CYAN, font=("Consolas", 10, "bold"))
+        title_label.pack(anchor="w", pady=(0, 2))
+
+        self.name_entry = tk.Entry(main_frame, bg=PANEL, fg=WHITE,
+                                  insertbackground=GREEN, relief="flat", bd=0,
+                                  font=("Consolas", 11))
+        self.name_entry.pack(fill="x", pady=(0, 10), ipady=5)
+
+        # Fields section
+        fields_frame = tk.Frame(main_frame, bg=PANEL, highlightbackground=GREEN_DIM, highlightthickness=1)
+        fields_frame.pack(fill="both", expand=True, pady=(0, 10))
+
+        fields_header = tk.Frame(fields_frame, bg=PANEL_LIGHT)
+        fields_header.pack(fill="x", pady=(5, 5))
+
+        tk.Label(fields_header, text="Template Fields", bg=PANEL_LIGHT, fg=GREEN,
+                font=("Consolas", 10, "bold")).pack(side="left", padx=10)
+
+        tk.Button(fields_header, text="+ Add Field", command=self._add_field_dialog,
+                 bg=GREEN_DIM, fg=WHITE, relief="flat", padx=8, pady=2).pack(side="right", padx=10)
+
+        # Fields listbox with scrollbar
+        list_frame = tk.Frame(fields_frame, bg=PANEL)
+        list_frame.pack(fill="both", expand=True, padx=5, pady=(0, 5))
+
+        self.fields_listbox = tk.Listbox(list_frame, bg=BG, fg=WHITE,
+                                        selectbackground=GREEN_DIM, relief="flat", bd=0,
+                                        font=("Consolas", 9))
+        self.fields_listbox.pack(side="left", fill="both", expand=True)
+
+        fields_scrollbar = tk.Scrollbar(list_frame, orient="vertical",
+                                       command=self.fields_listbox.yview)
+        fields_scrollbar.pack(side="right", fill="y")
+        self.fields_listbox.config(yscrollcommand=fields_scrollbar.set)
+
+        # Field buttons
+        field_btn_frame = tk.Frame(fields_frame, bg=PANEL)
+        field_btn_frame.pack(fill="x", padx=5, pady=(0, 5))
+
+        tk.Button(field_btn_frame, text="Edit Selected", command=self._edit_field,
+                 bg=PANEL_LIGHT, fg=WHITE, relief="flat", padx=8, pady=2).pack(side="left", padx=(0, 5))
+        tk.Button(field_btn_frame, text="Remove Selected", command=self._remove_field,
+                 bg=PANEL_LIGHT, fg=WHITE, relief="flat", padx=8, pady=2).pack(side="left", padx=5)
+
+        # Body pattern section
+        body_frame = tk.Frame(main_frame, bg=PANEL, highlightbackground=GREEN_DIM, highlightthickness=1)
+        body_frame.pack(fill="both", expand=True, pady=(0, 10))
+
+        body_header = tk.Frame(body_frame, bg=PANEL_LIGHT)
+        body_header.pack(fill="x", pady=(5, 5))
+
+        tk.Label(body_header, text="Body Pattern", bg=PANEL_LIGHT, fg=GREEN,
+                font=("Consolas", 10, "bold")).pack(side="left", padx=10)
+
+        tk.Button(body_header, text="Insert Placeholder", command=self._insert_placeholder_menu,
+                 bg=GREEN_DIM, fg=WHITE, relief="flat", padx=8, pady=2).pack(side="right", padx=10)
+
+        # Body pattern text area with scrollbar
+        body_text_frame = tk.Frame(body_frame, bg=PANEL)
+        body_text_frame.pack(fill="both", expand=True, padx=5, pady=(0, 5))
+
+        self.body_text = tk.Text(body_text_frame, bg=BG, fg=WHITE,
+                                insertbackground=GREEN, relief="flat", bd=0,
+                                font=("Consolas", 10), wrap="word")
+        self.body_text.pack(side="left", fill="both", expand=True)
+
+        body_scrollbar = tk.Scrollbar(body_text_frame, orient="vertical",
+                                     command=self.body_text.yview)
+        body_scrollbar.pack(side="right", fill="y")
+        self.body_text.config(yscrollcommand=body_scrollbar.set)
+
+        # Preview section
+        preview_frame = tk.Frame(main_frame, bg=PANEL, highlightbackground=GREEN_DIM, highlightthickness=1)
+        preview_frame.pack(fill="both", expand=True, pady=(0, 10))
+
+        preview_header = tk.Frame(preview_frame, bg=PANEL_LIGHT)
+        preview_header.pack(fill="x", pady=(5, 5))
+
+        tk.Label(preview_header, text="Preview (with sample data)", bg=PANEL_LIGHT, fg=GREEN,
+                font=("Consolas", 10, "bold")).pack(side="left", padx=10)
+
+        # Preview text area
+        preview_text_frame = tk.Frame(preview_frame, bg=PANEL)
+        preview_text_frame.pack(fill="both", expand=True, padx=5, pady=(0, 5))
+
+        self.preview_text = tk.Text(preview_text_frame, bg=BG, fg=WHITE,
+                                   relief="flat", bd=0, font=("Consolas", 9),
+                                   wrap="word", state="disabled")
+        self.preview_text.pack(side="left", fill="both", expand=True)
+
+        preview_scrollbar = tk.Scrollbar(preview_text_frame, orient="vertical",
+                                        command=self.preview_text.yview)
+        preview_scrollbar.pack(side="right", fill="y")
+        self.preview_text.config(yscrollcommand=preview_scrollbar.set)
+
+        # Buttons
+        button_frame = tk.Frame(main_frame, bg=BG)
+        button_frame.pack(fill="x", pady=(10, 0))
+
+        tk.Button(button_frame, text="Cancel", command=self.cancel,
+                 bg=PANEL_LIGHT, fg=WHITE, relief="flat", padx=15, pady=8).pack(side="right", padx=(5, 0))
+        tk.Button(button_frame, text="Save Template", command=self.save,
+                 bg=GREEN_DIM, fg=WHITE, relief="flat", padx=15, pady=8).pack(side="right")
+
+        # Bind events
+        self.fields_listbox.bind("<<ListboxSelect>>", lambda e: self._on_field_select())
+        self.fields_listbox.bind("<Double-Button-1>", lambda e: self._edit_field())
+        self.body_text.bind("<<Modified>>", lambda e: self._update_preview())
+        self.body_text.bind("<KeyRelease>", lambda e: self._update_preview())
+
+    def _load_initial_data(self):
+        """Load initial data into the UI."""
+        # Load template name
+        if self.existing_template:
+            self.name_entry.insert(0, self.existing_template.get("name", ""))
+
+        # Load fields into listbox
+        for field in self.fields:
+            self._add_field_to_listbox(field)
+
+        # Load body pattern
+        if self.body_pattern:
+            self.body_text.insert("1.0", self.body_pattern)
+            self._update_preview()
+
+    def _focus_first_field(self):
+        """Focus the first available input."""
+        if self.name_entry.winfo_exists():
+            self.name_entry.focus_set()
+
+    def _add_field_to_listbox(self, field):
+        """Add a field representation to the listbox."""
+        field_type = field.get("type", "text")
+        label = field.get("label", field.get("key", ""))
+        required = " (req)" if field.get("required") else ""
+
+        if field_type == "choice":
+            options = ", ".join(field.get("options", []))
+            display = f"{label}: choice [{options}]{required}"
+        elif field_type == "multiline":
+            display = f"{label}: multiline{required}"
+        elif field_type == "number":
+            display = f"{label}: number{required}"
+        else:  # text
+            display = f"{label}: text{required}"
+
+        self.fields_listbox.insert(tk.END, display)
+
+    def _on_field_select(self):
+        """Handle field selection in listbox."""
+        pass  # Enable/disable buttons based on selection
+
+    def _add_field_dialog(self):
+        """Show dialog to add a new field."""
+        dialog = tk.Toplevel(self.dialog)
+        dialog.title("Add Field")
+        apply_window_icon(dialog)
+        dialog.configure(bg=BG)
+        apply_custom_chrome(dialog, "Add Field", resizable=False)
+        dialog.transient(self.dialog)
+        dialog.geometry("400x300")
+        dialog.resizable(False, False)
+
+        # Form fields
+        tk.Label(dialog, text="Field Key *", bg=BG, fg=CYAN,
+                font=("Consolas", 9, "bold")).pack(anchor="w", padx=10, pady=(10, 2))
+        key_entry = tk.Entry(dialog, bg=PANEL, fg=WHITE, insertbackground=GREEN,
+                            relief="flat", bd=0, font=("Consolas", 10))
+        key_entry.pack(fill="x", padx=10, pady=(0, 10), ipady=5)
+
+        tk.Label(dialog, text="Field Label *", bg=BG, fg=CYAN,
+                font=("Consolas", 9, "bold")).pack(anchor="w", padx=10, pady=(0, 2))
+        label_entry = tk.Entry(dialog, bg=PANEL, fg=WHITE, insertbackground=GREEN,
+                              relief="flat", bd=0, font=("Consolas", 10))
+        label_entry.pack(fill="x", padx=10, pady=(0, 10), ipady=5)
+
+        tk.Label(dialog, text="Field Type *", bg=BG, fg=CYAN,
+                font=("Consolas", 9, "bold")).pack(anchor="w", padx=10, pady=(0, 2))
+        type_var = tk.StringVar(value="text")
+        type_frame = tk.Frame(dialog, bg=BG)
+        type_frame.pack(fill="x", padx=10, pady=(0, 10))
+
+        tk.Radiobutton(type_frame, text="Text", variable=type_var, value="text",
+                      bg=BG, fg=WHITE, selectcolor=BG).pack(side="left", padx=(0, 10))
+        tk.Radiobutton(type_frame, text="Number", variable=type_var, value="number",
+                      bg=BG, fg=WHITE, selectcolor=BG).pack(side="left", padx=(0, 10))
+        tk.Radiobutton(type_frame, text="Multiple Line", variable=type_var, value="multiline",
+                      bg=BG, fg=WHITE, selectcolor=BG).pack(side="left", padx=(0, 10))
+        tk.Radiobutton(type_frame, text="Choice (Options)", variable=type_var, value="choice",
+                      bg=BG, fg=WHITE, selectcolor=BG).pack(side="left", padx=(0, 10))
+
+        # Options frame (initially hidden)
+        options_frame = tk.Frame(dialog, bg=PANEL, highlightbackground=GREEN_DIM, highlightthickness=1)
+
+        tk.Label(options_frame, text="Options (comma-separated)", bg=PANEL_LIGHT, fg=CYAN,
+                font=("Consolas", 9, "bold")).pack(anchor="w", padx=10, pady=(5, 2))
+        options_entry = tk.Entry(options_frame, bg=BG, fg=WHITE, insertbackground=GREEN,
+                                relief="flat", bd=0, font=("Consolas", 10))
+        options_entry.pack(fill="x", padx=10, pady=(0, 10), ipady=5)
+
+        def toggle_options(*args):
+            if type_var.get() == "choice":
+                options_frame.pack(fill="x", padx=10, pady=(0, 10))
+            else:
+                options_frame.pack_forget()
+
+        type_var.trace_add("write", toggle_options)
+
+        tk.Label(dialog, text="Required", bg=BG, fg=CYAN,
+                font=("Consolas", 9, "bold")).pack(anchor="w", padx=10, pady=(10, 2))
+        required_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(dialog, variable=required_var, bg=BG, fg=WHITE,
+                      selectcolor=BG, activebackground=BG).pack(anchor="w", padx=30)
+
+        # Buttons
+        btn_frame = tk.Frame(dialog, bg=BG)
+        btn_frame.pack(fill="x", padx=10, pady=10)
+
+        def add_field():
+            key = key_entry.get().strip()
+            label = label_entry.get().strip()
+            if not key or not label:
+                tk.messagebox.showerror("Error", "Field key and label are required")
+                return
+
+            # Validate key format (letters, numbers, underscore)
+            import re
+            if not re.match(r"^[a-zA-Z][a-zA-Z0-9_]*$", key):
+                tk.messagebox.showerror("Error", "Field key must start with a letter and contain only letters, numbers, and underscores")
+                return
+
+            # Check for duplicate keys
+            if any(f.get("key") == key for f in self.fields):
+                tk.messagebox.showerror("Error", f"A field with key '{key}' already exists")
+                return
+
+            field_type = type_var.get()
+            required = required_var.get()
+
+            field = {"key": key, "label": label, "type": field_type, "required": required}
+
+            if field_type == "choice":
+                options_text = options_entry.get().strip()
+                if not options_text:
+                    tk.messagebox.showerror("Error", "Options are required for choice fields")
+                    return
+                options = [opt.strip() for opt in options_text.split(",") if opt.strip()]
+                if not options:
+                    tk.messagebox.showerror("Error", "At least one option is required")
+                    return
+                field["options"] = options
+
+            self.fields.append(field)
+            self._add_field_to_listbox(field)
+            self._update_preview()
+            dialog.destroy()
+
+        tk.Button(btn_frame, text="Cancel", command=dialog.destroy,
+                 bg=PANEL_LIGHT, fg=WHITE, relief="flat", padx=10, pady=5).pack(side="right", padx=(5, 0))
+        tk.Button(btn_frame, text="Add Field", command=add_field,
+                 bg=GREEN_DIM, fg=WHITE, relief="flat", padx=10, pady=5).pack(side="right")
+
+        key_entry.focus_set()
+        dialog.wait_window()
+
+    def _edit_field(self):
+        """Edit the selected field."""
+        selection = self.fields_listbox.curselection()
+        if not selection:
+            tk.messagebox.showinfo("Info", "Please select a field to edit")
+            return
+
+        index = selection[0]
+        field = self.fields[index]
+
+        # For now, just show a simple message - in a full implementation we'd open an edit dialog
+        tk.messagebox.showinfo("Info", "Field editing - not yet implemented in this version\n" +
+                              f"Current field: {field.get('label')} ({field.get('type')})")
+
+    def _remove_field(self):
+        """Remove the selected field."""
+        selection = self.fields_listbox.curselection()
+        if not selection:
+            tk.messagebox.showinfo("Info", "Please select a field to remove")
+            return
+
+        index = selection[0]
+        field = self.fields[index]
+
+        if tk.messagebox.askyesno("Confirm Remove",
+                                 f"Remove field '{field.get('label')}'?"):
+            self.fields.pop(index)
+            self.fields_listbox.delete(index)
+            self._update_preview()
+
+    def _insert_placeholder_menu(self):
+        """Show menu to insert a placeholder into body pattern."""
+        # Create a simple menu
+        menu = tk.Menu(self.dialog, tearoff=0)
+        menu.add_command(label="Insert {title}",
+                        command=lambda: self._insert_text("{title}"))
+        menu.add_command(label="Insert {body}",
+                        command=lambda: self._insert_text("{body}"))
+        menu.add_separator()
+
+        # Add field placeholders
+        if self.fields:
+            menu.add_separator()
+            menu.add_label("Field Placeholders:", state="disabled")
+            for field in self.fields:
+                placeholder = "{" + field["key"] + "}"
+                menu.add_command(label=placeholder,
+                               command=lambda p=placeholder: self._insert_text(p))
+
+        # Try to show the menu near the cursor
+        try:
+            menu.tk_popup(self.dialog.winfo_pointerx(), self.dialog.winfo_pointery())
+        finally:
+            menu.grab_release()
+
+    def _insert_text(self, text):
+        """Insert text at current cursor position in body text."""
+        try:
+            pos = self.body_text.index(tk.INSERT)
+            self.body_text.insert(pos, text)
+            self.body_text.edit_modified(True)  # Trigger modified event
+            self._update_preview()
+        except tk.TclError:
+            pass
+
+    def _update_preview(self):
+        """Update the preview text with sample data."""
+        try:
+            # Get current body pattern
+            pattern = self.body_text.get("1.0", tk.END).strip()
+            if not pattern:
+                self._set_preview_text("No body pattern defined")
+                return
+
+            # Create sample data
+            sample_data = {}
+            for field in self.fields:
+                key = field["key"]
+                ftype = field.get("type", "text")
+                if ftype == "text":
+                    sample_data[key] = f"Sample {field.get('label', key)}"
+                elif ftype == "multiline":
+                    sample_data[key] = f"Sample multiline text for {field.get('label', key)}\nSecond line of sample."
+                elif ftype == "number":
+                    sample_data[key] = "42"
+                elif ftype == "choice":
+                    opts = field.get("options", [])
+                    sample_data[key] = opts[0] if opts else "Option1"
+                else:
+                    sample_data[key] = f"Sample {key}"
+
+            # Add default samples for common fields if not present
+            if "title" not in sample_data:
+                sample_data["title"] = "Sample Document Title"
+            if "body" not in sample_data:
+                sample_data["body"] = "This is sample body text.\nIt can have multiple lines.\n\nWith a blank line."
+
+            # Simple placeholder replacement (basic implementation)
+            import re
+            preview = pattern
+            # Find all {field} placeholders
+            placeholders = re.findall(r'\{([a-zA-Z][a-zA-Z0-9_]*)\}', pattern)
+            for placeholder in set(placeholders):  # Unique placeholders
+                key = placeholder
+                if key in sample_data:
+                    preview = preview.replace("{" + key + "}", str(sample_data[key]))
+                else:
+                    preview = preview.replace("{" + key + "}", f"[{key}_MISSING]")
+
+            self._set_preview_text(preview)
+        except Exception as e:
+            self._set_preview_text(f"Preview error: {str(e)}")
+
+    def _set_preview_text(self, text):
+        """Set the preview text content."""
+        self.preview_text.config(state="normal")
+        self.preview_text.delete("1.0", tk.END)
+        self.preview_text.insert("1.0", text)
+        self.preview_text.config(state="disabled")
+
+    def save(self):
+        """Save the template."""
+        # Validate name
+        name = self.name_entry.get().strip()
+        if not name:
+            tk.messagebox.showerror("Error", "Template name is required")
+            return
+
+        import re
+        if not re.match(r"^[a-zA-Z][a-zA-Z0-9_]*$", name):
+            tk.messagebox.showerror("Error", "Template name must start with a letter and contain only letters, numbers, and underscores")
+            return
+
+        # Check for duplicates (except self when editing)
+        if self.existing_template:
+            if name != self.existing_template.get("name"):
+                existing = self.db.get_template(name)
+                if existing and existing.get("name").casefold() != name.casefold():
+                    tk.messagebox.showerror("Error", f"A template with name '{name}' already exists")
+                    return
+        else:
+            existing = self.db.get_template(name)
+            if existing:
+                tk.messagebox.showerror("Error", f"A template with name '{name}' already exists")
+                return
+
+        # Validate at least one field
+        if not self.fields:
+            if not tk.messagebox.askyesno("No Fields",
+                                         "Template has no fields. Continue anyway?"):
+                return
+
+        # Get body pattern
+        body_pattern = self.body_text.get("1.0", tk.END).strip()
+        if not body_pattern:
+            if not tk.messagebox.askyesno("No Body Pattern",
+                                         "Template has no body pattern. Continue anyway?"):
+                return
+
+        # Prepare result
+        self.result = {
+            "name": name,
+            "fields": self.fields.copy(),
+            "body_pattern": body_pattern
+        }
+
+        close_modal_dialog(self.dialog, self.parent)
+
+    def cancel(self):
+        """Cancel the template builder."""
+        self.result = None
+        close_modal_dialog(self.dialog, self.parent)
+
+    def show(self):
+        """Show the dialog and return result."""
+        self.parent.wait_window(self.dialog)
+        try:
+            self.parent.after_idle(lambda: self.parent.focus_set() if self.parent.winfo_exists() else None)
+        except tk.TclError:
+            pass
+        return self.result
 
 
 def themed_confirm(parent, title, message):
@@ -965,6 +1499,10 @@ class LSHApplication:
 
         self.setup_fonts()
         self.build_interface()
+
+        # Ensure command entry gets focus when main window gains focus
+        # This helps with Alt+Tab focus restoration issues
+        self.root.bind("<FocusIn>", lambda e: self.command_entry.focus_set() if not self.is_typing else None)
 
         self.root.protocol("WM_DELETE_WINDOW", self.close_application)
         self.root._lsh_close_callback = self.close_application
@@ -1861,14 +2399,6 @@ class LSHApplication:
             {"key": "username", "label": "Username *", "required": True},
             {"key": "password", "label": "Password *", "type": "password", "show_toggle": True, "required": True},
         ], width=500, height=390)
-        # Restore the command line after *any* outcome: success, cancellation,
-        # or invalid credentials. The modal grab must never strand the UI.
-        try:
-            self.root.after_idle(self.restore_command_input)
-            self.root.after(120, self.restore_command_input)
-            self.root.after(300, self.restore_command_input)
-        except tk.TclError:
-            pass
         if not values:
             self.write("[SYSTEM] Login cancelled.\n", "warning")
             return
@@ -1881,11 +2411,6 @@ class LSHApplication:
         self.db.audit(user["id"], "LOGIN", "user", user["id"], "successful login")
         self.write(f"[SECURITY] Authenticated: {user['display_name']} // {user['role']}\n", "success")
         self.write(f"[SECURITY] Rank: {user['rank']} | Division: {user['division'] or 'UNASSIGNED'} | Clearance: {user['clearance']}\n", "info")
-        # Explicitly restore command input after the modal authentication form.
-        try:
-            self.root.after_idle(self.restore_command_input)
-        except tk.TclError:
-            pass
 
     def restore_command_input(self):
         """Restore command entry focus after a modal closes on Windows.
@@ -2024,17 +2549,17 @@ class LSHApplication:
         if action == "EDIT" and not existing:
             self.write("[WARNING] Template not found. Use TEMPLATE LIST.\n", "warning")
             return
-        name = existing["name"] if existing else ""
-        fields_spec = self._template_fields_to_spec(existing["fields"]) if existing else "title | Extra title field | text |\nnotes | Notes | multiline |"
-        body_pattern = existing["body_pattern"] if existing else "{title}\n\n{notes}"
-        values = themed_form(self.root, "Template Builder", "Create reusable fields and a document body pattern. Use {field_key} placeholders in the body.", [
-            {"key": "name", "label": "Template name *", "default": name, "required": True},
-            {"key": "fields_spec", "label": "Fields (one per line: key | label | text/multiline/number/choice:A,B | required/default=...) *", "type": "multiline", "height": 8, "span": 2, "default": fields_spec, "required": True},
-            {"key": "body_pattern", "label": "Document body pattern * (use {field_key})", "type": "multiline", "height": 8, "span": 2, "default": body_pattern, "required": True},
-        ], width=820, height=700)
+
+        # Use the graphical template builder for CREATE and EDIT
+        template_form = TemplateBuilderForm(self.root,
+                                          "Edit Template" if action == "EDIT" else "Create Template",
+                                          existing_template=existing)
+        values = template_form.show()
+
         if not values:
             self.write("[SYSTEM] Template editing cancelled.\n", "warning")
             return
+
         new_name = values["name"].strip()
         # Creating ignores any similarly named built-in document type. When
         # editing, the existing template itself is excluded from duplicate checks.
@@ -2043,8 +2568,7 @@ class LSHApplication:
             self.write("[WARNING] A template with that name already exists. Choose another name.\n", "warning")
             return
         try:
-            parsed_fields = self._parse_template_fields(values["fields_spec"])
-            self.db.save_template(new_name, "CUSTOM", parsed_fields, values["body_pattern"], self.current_user["id"])
+            self.db.save_template(new_name, "CUSTOM", values["fields"], values["body_pattern"], self.current_user["id"])
             if existing and new_name.casefold() != existing["name"].casefold():
                 self.db.delete_template(existing["name"], self.current_user["id"])
             self.write(f"[SUCCESS] Template '{new_name}' saved. Use ADD to create a document from it.\n", "success")
@@ -2384,6 +2908,7 @@ class LSHApplication:
                 "  SEARCH <text>                Search accessible documents\n"
                 "  READ <ID|title|filename>     Open an archive\n"
                 "  ADD [TYPE]                   Create a document using a built-in document type\n"
+                "  TEMPLATE [LIST|CREATE|EDIT <name>|DELETE <name>]  Manage document templates\n"
                 "  EDIT <ID>                    Edit a document (admin)\n"
                 "  DELETE <ID>                  Soft-delete a document (admin)\n"
                 "  HISTORY <ID>                 Show edit history\n"
@@ -2395,11 +2920,31 @@ class LSHApplication:
                 "info",
             )
         elif action == "STATUS":
+            db_path = get_data_dir() / 'lsh_databank.sqlite3'
+            db_size = db_path.stat().st_size if db_path.exists() else 0
+
+            # Format size in human readable format
+            def format_size(size_bytes):
+                if size_bytes == 0:
+                    return "0B"
+                size_names = ["B", "KB", "MB", "GB", "TB"]
+                i = 0
+                while size_bytes >= 1024.0 and i < len(size_names) - 1:
+                    size_bytes /= 1024.0
+                    i += 1
+                if i == 0:
+                    return f"{int(size_bytes)}{size_names[i]}"
+                else:
+                    return f"{size_bytes:.1f}{size_names[i]}"
+
+            formatted_size = format_size(db_size)
+
             self.write(
                 f"\nDATABANK STATUS\n  Divisions:        {len(DIVISIONS)}\n"
                 f"  Storage:          LOCAL SQLITE\n  Navigation:       ONLINE\n"
                 f"  Session:          {self.current_user['username'] if self.current_user else 'LOCKED'}\n"
-                f"  Database:         {get_data_dir() / 'lsh_databank.sqlite3'}\n\n",
+                f"  Database:         {db_path}\n"
+                f"  Storage Usage:    {formatted_size}\n\n",
                 "success",
             )
         elif action == "LOGIN":

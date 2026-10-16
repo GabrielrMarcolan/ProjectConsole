@@ -334,6 +334,13 @@ class LSHDatabase:
                 raise ValueError(f"Field {key} needs a label.")
         if not str(body_pattern).strip():
             raise ValueError("Body pattern is required.")
+        # Check if actor has sufficient clearance to create/edit templates (L4+ required)
+        actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1", (actor_id,)).fetchone()
+        if not actor:
+            raise PermissionError("An active authenticated user is required to create/edit templates.")
+        if int(actor["clearance"]) < 4:
+            raise PermissionError(
+                f"You can create/edit templates only with clearance level 4 or higher (your clearance: L{int(actor['clearance'])}).")
         with self.connect() as con:
             con.execute("""INSERT INTO document_templates(name,doc_type,fields_json,body_pattern,created_by,updated_at)
                 VALUES(?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET doc_type=excluded.doc_type,
@@ -445,6 +452,20 @@ class LSHDatabase:
             doc = con.execute("SELECT * FROM documents WHERE id=? AND deleted_at IS NULL", (doc_id,)).fetchone()
             if not doc:
                 raise ValueError("Document not found.")
+            # Check if actor has sufficient clearance to delete this document
+            actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1", (actor_id,)).fetchone()
+            if not actor:
+                raise PermissionError("An active authenticated user is required to delete documents.")
+            if int(actor["clearance"]) < int(doc["clearance"]):
+                raise PermissionError(
+                    f"You can delete documents up to your own clearance (L{int(actor["clearance"])}).")
+            # Check if actor has sufficient clearance to edit this document
+            actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1", (actor_id,)).fetchone()
+            if not actor:
+                raise PermissionError("An active authenticated user is required to edit documents.")
+            if int(actor["clearance"]) < int(doc["clearance"]):
+                raise PermissionError(
+                    f"You can edit documents up to your own clearance (L{int(actor['clearance'])}).")
             con.execute("INSERT INTO document_versions(document_id,title,body,changed_by,changed_at) VALUES(?,?,?,?,?)",
                         (doc_id, doc["title"], doc["body"], actor_id, now_iso()))
             con.execute("UPDATE documents SET title=?,body=?,updated_by=?,updated_at=? WHERE id=?",
@@ -456,6 +477,13 @@ class LSHDatabase:
             doc = con.execute("SELECT title FROM documents WHERE id=? AND deleted_at IS NULL", (doc_id,)).fetchone()
             if not doc:
                 raise ValueError("Document not found.")
+            # Check if actor has sufficient clearance to delete this document
+            actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1", (actor_id,)).fetchone()
+            if not actor:
+                raise PermissionError("An active authenticated user is required to delete documents.")
+            if int(actor["clearance"]) < int(doc["clearance"]):
+                raise PermissionError(
+                    f"You can delete documents up to your own clearance (L{int(actor["clearance"])}).")
             con.execute("UPDATE documents SET deleted_at=?,updated_by=?,updated_at=? WHERE id=?",
                         (now_iso(), actor_id, now_iso(), doc_id))
             self.audit(con, actor_id, "DOCUMENT_SOFT_DELETE", "document", doc_id, f"title={doc['title']}")
