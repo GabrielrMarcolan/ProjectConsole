@@ -462,8 +462,18 @@ class LSHDatabase:
 
     def history(self, doc_id):
         with self.connect() as con:
-            return con.execute("""SELECT id,title,changed_by,changed_at FROM document_versions
-                                  WHERE document_id=? ORDER BY id DESC""", (doc_id,)).fetchall()
+            # Get historical versions from document_versions
+            historical = con.execute("""SELECT id,title,changed_by,changed_at FROM document_versions
+                                        WHERE document_id=? ORDER BY id DESC""", (doc_id,)).fetchall()
+            # Get current document state to include as the most recent version
+            # Use negative ID to distinguish current state from historical versions
+            current = con.execute("""SELECT ? * -1 as id, title, updated_by as changed_by, updated_at as changed_at
+                                     FROM documents WHERE id=? AND deleted_at IS NULL""", (doc_id, doc_id)).fetchone()
+            # Combine historical versions with current state (current as most recent)
+            if current:
+                return [current] + list(historical)
+            else:
+                return list(historical)
 
     def add_personnel(self, document_id, code, name, division, rank, ability, actor_id,
                       clearance=1, credits=0):

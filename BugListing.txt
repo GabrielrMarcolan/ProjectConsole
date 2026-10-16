@@ -1,0 +1,3 @@
+-no refreshing name on history(edited 7 name, on list its refreshed, but on history its still the first name)
+-identified where the program stops letting input, alttab does not bring second window back if opened, then no input.
+-theres black boxes on the corners of the top bar, making the design weird, probably the visible handles for grabbing.
