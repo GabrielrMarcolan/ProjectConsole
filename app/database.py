@@ -545,3 +545,18 @@ class LSHDatabase:
         con.execute("""INSERT INTO audit_log(actor_id,action,object_type,object_id,details,created_at)
                        VALUES(?,?,?,?,?,?)""",
                     (actor_id, action, object_type, object_id, details, now_iso()))
+
+    def list_all_documents(self, doc_type=None, query=None):
+        """List all documents without access control filtering (for administrative overview)"""
+        sql = "SELECT id,title,doc_type,division,clearance,updated_at FROM documents WHERE deleted_at IS NULL"
+        params = []
+        if doc_type:
+            sql += " AND doc_type=?"
+            params.append(doc_type.upper())
+        if query:
+            sql += " AND (title LIKE ? OR body LIKE ? OR legacy_name LIKE ?)"
+            like = f"%{query}%"
+            params.extend([like, like, like])
+        sql += " ORDER BY id DESC"
+        with self.connect() as con:
+            return con.execute(sql, params).fetchall()

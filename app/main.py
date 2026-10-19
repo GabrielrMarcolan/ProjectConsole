@@ -8,7 +8,7 @@ import ctypes
 import os
 
 APP_NAME = "LSH DATA BANK"
-BUILD = "8.23.0"
+BUILD = "8.30.0"
 
 
 
@@ -273,23 +273,44 @@ def close_modal_dialog(dialog, parent=None):
             try:
                 if not parent.winfo_exists():
                     return
-                # A parent can have been temporarily deactivated by a modal.
-                # Restore it without changing its custom LSH window chrome.
-                parent.lift()
-                parent.focus_set()
+                # Release any stale grab that might be on the parent
+                try:
+                    grabbed = parent.grab_current()
+                    if grabbed is not None and grabbed.winfo_toplevel() is parent:
+                        grabbed.grab_release()
+                except tk.TclError:
+                    pass
                 app = getattr(parent, "_lsh_application", None)
                 if app is not None:
                     try:
-                        if str(app.command_entry.cget("state")) == "disabled" and not app.is_typing:
+                        if str(app.command_entry.cget("state")) == "disabled":
                             app.command_entry.configure(state="normal")
-                        app.command_entry.focus_set()
+                    except tk.TclError:
+                        pass
+                # Lift parent and set focus
+                parent.lift()
+                parent.focus_set()
+                # Focus command entry if appropriate
+                app = getattr(parent, "_lsh_application", None)
+                if app is not None:
+                    try:
+                        if not app.is_typing:
+                            if str(app.command_entry.cget("state")) == "disabled":
+                                app.command_entry.configure(state="normal")
+                            app.command_entry.focus_set()
+                        # If typewriter animation should be running but isn't, restart it
+                        if (app.archive_status.cget("text") == "PLAYBACK ACTIVE"
+                            and not app.is_typing):
+                            # Restart the typewriter animation from the beginning
+                            if hasattr(app, 'pending_text') and app.pending_text:
+                                app.start_typewriter(app.pending_text)
                     except (tk.TclError, AttributeError):
                         pass
-            except tk.TclError:
+            except (tk.TclError, AttributeError):
                 pass
         try:
-            parent.after_idle(restore_parent)
-        except tk.TclError:
+            restore_parent()
+        except (tk.TclError, AttributeError):
             pass
 
 def apply_custom_chrome(window, title, main=False, resizable=True):
@@ -606,7 +627,7 @@ class LSHForm:
         apply_window_icon(self.dialog)
         self.dialog.configure(bg=BG)
         apply_custom_chrome(self.dialog, title, resizable=True)
-        # self.dialog.transient(parent)
+        self.dialog.transient(parent)
         self.dialog.resizable(True, True)
         self.dialog.geometry(f"{width}x{height}")
         self.dialog.minsize(min(width, 560), min(height, 420))
@@ -946,7 +967,7 @@ class TemplateBuilderForm:
         apply_window_icon(self.dialog)
         self.dialog.configure(bg=BG)
         apply_custom_chrome(self.dialog, title, resizable=True)
-        # self.dialog.transient(parent)
+        self.dialog.transient(parent)
         self.dialog.resizable(True, True)
         self.dialog.geometry("900x700")
         self.dialog.minsize(700, 500)
@@ -1072,10 +1093,16 @@ class TemplateBuilderForm:
         button_frame = tk.Frame(main_frame, bg=BG)
         button_frame.pack(fill="x", pady=(10, 0))
 
-        tk.Button(button_frame, text="Cancel", command=self.cancel,
-                 bg=PANEL_LIGHT, fg=WHITE, relief="flat", padx=15, pady=8).pack(side="right", padx=(5, 0))
-        tk.Button(button_frame, text="Save Template", command=self.save,
-                 bg=GREEN_DIM, fg=WHITE, relief="flat", padx=15, pady=8).pack(side="right")
+        # Create a sub-frame to center the buttons
+        button_container = tk.Frame(button_frame, bg=BG)
+        button_container.pack(expand=True)
+
+        tk.Button(button_container, text="Cancel", command=self.cancel,
+                 bg=PANEL_LIGHT, fg=WHITE, relief="flat", font=("Consolas", 9, "bold"),
+                 padx=20, pady=10, width=12).pack(side="right", padx=(10, 5))
+        tk.Button(button_container, text="Save Template", command=self.save,
+                 bg=GREEN_DIM, fg=WHITE, relief="flat", font=("Consolas", 9, "bold"),
+                 padx=20, pady=10, width=12).pack(side="right", padx=(5, 0))
 
         # Bind events
         self.fields_listbox.bind("<<ListboxSelect>>", lambda e: self._on_field_select())
@@ -1132,7 +1159,7 @@ class TemplateBuilderForm:
         apply_window_icon(dialog)
         dialog.configure(bg=BG)
         apply_custom_chrome(dialog, "Add Field", resizable=False)
-        dialog.transient(self.dialog)
+        dialog.transient(self.dialog.master)  # Transient for main window
         dialog.geometry("400x300")
         dialog.resizable(False, False)
 
@@ -1236,6 +1263,7 @@ class TemplateBuilderForm:
                  bg=GREEN_DIM, fg=WHITE, relief="flat", padx=10, pady=5).pack(side="right")
 
         key_entry.focus_set()
+        activate_modal_dialog(dialog, self.dialog)
         dialog.wait_window()
 
     def _edit_field(self):
@@ -1496,13 +1524,14 @@ class LSHApplication:
         self.db = get_database()
         self.db.import_lore(LORE_DIR)
         self.current_user = None
+        self.storage_status_label = None
 
         self.setup_fonts()
         self.build_interface()
 
-        # Ensure command entry gets focus when main window gains focus
+        # Ensure command entry gets focus and is enabled when main window gains focus
         # This helps with Alt+Tab focus restoration issues
-        self.root.bind("<FocusIn>", lambda e: self.command_entry.focus_set() if not self.is_typing else None)
+        self.root.bind("<FocusIn>", lambda e: self._ensure_command_entry_ready())
 
         self.root.protocol("WM_DELETE_WINDOW", self.close_application)
         self.root._lsh_close_callback = self.close_application
@@ -1515,6 +1544,14 @@ class LSHApplication:
             self.root.after(120, self._refresh_native_frame)
             self.root.after(500, self._refresh_native_frame)
         self.root.after(350, self.boot_sequence)
+        # Schedule periodic storage status updates (every 30 seconds)
+        self.root.after(30000, self._update_storage_periodically)
+
+    def _update_storage_periodically(self):
+        """Periodically update the storage status."""
+        self.update_storage_status()
+        # Schedule next update
+        self.root.after(30000, self._update_storage_periodically)
 
     def unlock_window_drag(self):
         try:
@@ -1637,8 +1674,8 @@ class LSHApplication:
         self.create_status_card(
             dashboard, "DIVISIONS", "NOMINAL", GREEN
         )
-        self.create_status_card(
-            dashboard, "STORAGE", "57.2%", CYAN
+        self.storage_status_label = self.create_status_card(
+            dashboard, "STORAGE", "0%", CYAN
         )
         self.create_status_card(
             dashboard, "NAVIGATION", "ONLINE", GREEN
@@ -1881,6 +1918,50 @@ class LSHApplication:
         self.clearance_level_label.configure(text=f"L{clearance}", fg=GREEN if clearance >= 4 else CYAN)
         self.clearance_name_label.configure(text=clearance_name, fg=WHITE)
 
+    def update_storage_status(self):
+        """Update the storage status card with actual database size and usage percentage."""
+        if not self.storage_status_label:
+            return
+
+        try:
+            from pathlib import Path
+            import os
+
+            db_path = get_data_dir() / 'lsh_databank.sqlite3'
+            db_size = db_path.stat().st_size if db_path.exists() else 0
+
+            # Format size in human readable format
+            def format_size(size_bytes):
+                if size_bytes == 0:
+                    return "0B"
+                size_names = ["B", "KB", "MB", "GB", "TB"]
+                i = 0
+                while size_bytes >= 1024.0 and i < len(size_names) - 1:
+                    size_bytes /= 1024.0
+                    i += 1
+                if i == 0:
+                    return f"{int(size_bytes)}{size_names[i]}"
+                else:
+                    return f"{size_bytes:.1f}{size_names[i]}"
+
+            formatted_size = format_size(db_size)
+
+            # Calculate storage percentage (assuming 1GB max for display purposes)
+            # This can be adjusted based on expected maximum database size
+            max_size = 1024 * 1024 * 1024  # 1GB
+            storage_percentage = (db_size / max_size) * 100 if max_size > 0 else 0
+
+            # Format the display text
+            if db_size >= 1024 * 1024:  # If >= 1MB, show in MB
+                size_display = f"{db_size / (1024 * 1024):.1f} MB"
+            else:  # Show in KB
+                size_display = f"{db_size / 1024:.1f} KB"
+
+            self.storage_status_label.configure(text=f"{size_display} ({storage_percentage:.1f}%)")
+        except Exception:
+            # If there's an error, show an error indicator
+            self.storage_status_label.configure(text="ERROR")
+
     # --------------------------------------------------------
     # TEXT STYLES
     # --------------------------------------------------------
@@ -2035,17 +2116,20 @@ class LSHApplication:
             pady=(9, 4),
         )
 
-        tk.Label(
+        value_label = tk.Label(
             card,
             text=value,
             font=("Consolas", 11, "bold"),
             bg=PANEL,
             fg=color,
-        ).pack(
+        )
+        value_label.pack(
             anchor="w",
             padx=10,
             pady=(0, 10),
         )
+
+        return value_label
 
     # --------------------------------------------------------
     # TEXT OUTPUT HELPERS
@@ -2411,6 +2495,8 @@ class LSHApplication:
         self.db.audit(user["id"], "LOGIN", "user", user["id"], "successful login")
         self.write(f"[SECURITY] Authenticated: {user['display_name']} // {user['role']}\n", "success")
         self.write(f"[SECURITY] Rank: {user['rank']} | Division: {user['division'] or 'UNASSIGNED'} | Clearance: {user['clearance']}\n", "info")
+        # Restore command entry focus after login dialog closes
+        self.restore_command_input()
 
     def restore_command_input(self):
         """Restore command entry focus after a modal closes on Windows.
@@ -2431,8 +2517,8 @@ class LSHApplication:
                     grabbed.grab_release()
             except tk.TclError:
                 pass
-            if not self.is_typing:
-                self.command_entry.configure(state="normal")
+            # Ensure command entry is enabled for focus restoration
+            self.command_entry.configure(state="normal")
             self.root.deiconify()
             self.root.lift()
             self.root.update_idletasks()
@@ -2448,18 +2534,56 @@ class LSHApplication:
         except tk.TclError:
             pass
 
+    def _ensure_command_entry_ready(self):
+        """Ensure command entry is enabled and ready for input."""
+        try:
+            self.command_entry.configure(state="normal")
+            self.command_entry.focus_set()
+            # If typewriter animation should be running but isn't, restart it
+            if (self.archive_status.cget("text") == "PLAYBACK ACTIVE"
+                and not self.is_typing):
+                # Restart the typewriter animation from the beginning
+                if hasattr(self, 'pending_text') and self.pending_text:
+                    self.start_typewriter(self.pending_text)
+            # Ensure window styles are correct for taskbar and Alt+Tab behavior
+            if sys.platform == "win32":
+                try:
+                    ensure_main_window_in_taskbar(self.root, True, True)
+                except (tk.TclError, AttributeError, OSError):
+                    pass
+        except (tk.TclError, AttributeError):
+            pass
+
     def list_documents_command(self, argument=""):
         if not self.require_login():
             return
-        dtype = argument.strip().upper() if argument.strip() else None
-        if dtype and dtype not in DOC_TYPES:
-            self.write("[WARNING] LIST accepts GENERAL, PERSONNEL, EXPERIMENT, MISSION, or REPORT.\n", "warning")
-            return
-        rows = self.db.list_documents(self.current_user, doc_type=dtype)
+        argument = argument.strip().upper()
+        show_all = False
+        doc_type = None
+
+        # Parse arguments: can be "ALL", a document type, or empty
+        if argument == "ALL":
+            show_all = True
+        elif argument:
+            # Check if it's a valid document type
+            if argument not in DOC_TYPES:
+                self.write("[WARNING] LIST accepts GENERAL, PERSONNEL, EXPERIMENT, MISSION, or REPORT.\n", "warning")
+                return
+            doc_type = argument
+
+        if show_all:
+            # Show all documents in database (no access controls) - visible to all users
+            rows = self.db.list_all_documents(doc_type=doc_type)
+            title = "ALL DOCUMENTS (DATABASE OVERVIEW)"
+        else:
+            # Show only documents accessible to current user
+            rows = self.db.list_documents(self.current_user, doc_type=doc_type)
+            title = "ACCESSIBLE DOCUMENTS"
+
         if not rows:
-            self.write("[INFO] No accessible documents found.\n", "info")
+            self.write(f"[INFO] No documents found.\n", "info")
             return
-        self.write("\nACCESSIBLE DOCUMENTS\n", "heading")
+        self.write(f"\n{title}\n", "heading")
         for row in rows:
             self.write(f"  #{row['id']:04d}  [{row['doc_type']}] {row['title']} // {row['division']} // L{row['clearance']}\n", "lore")
         self.write(f"\n{len(rows)} document(s).\n", "info")
@@ -2470,11 +2594,31 @@ class LSHApplication:
         if not query:
             self.write("[WARNING] Usage: SEARCH <text>\n", "warning")
             return
-        rows = self.db.list_documents(self.current_user, query=query)
+
+        query_upper = query.strip().upper()
+        show_all = False
+        search_query = None
+
+        # Check if user wants to search all documents (now available to all users)
+        if query_upper == "ALL":
+            show_all = True
+        else:
+            show_all = False
+            search_query = query.strip()
+
+        if show_all:
+            # Search all documents in database (no access controls) - visible to all users
+            rows = self.db.list_all_documents(query=search_query)
+            title = "SEARCH RESULTS (ALL DOCUMENTS)"
+        else:
+            # Search only documents accessible to current user
+            rows = self.db.list_documents(self.current_user, query=search_query)
+            title = "SEARCH RESULTS (ACCESSIBLE DOCUMENTS)"
+
         if not rows:
-            self.write("[INFO] No accessible matches.\n", "info")
+            self.write("[INFO] No matches found.\n", "info")
             return
-        self.write("\nSEARCH RESULTS\n", "heading")
+        self.write(f"\n{title}\n", "heading")
         for row in rows:
             self.write(f"  #{row['id']:04d}  [{row['doc_type']}] {row['title']} // {row['division']} // L{row['clearance']}\n", "lore")
 
@@ -2904,8 +3048,8 @@ class LSHApplication:
                 "  STATUS                       Display system status\n"
                 "  LOGIN / LOGOUT               Authenticate / end session\n"
                 "  WHOAMI                       Show current account\n"
-                "  LIST [TYPE]                  List accessible documents\n"
-                "  SEARCH <text>                Search accessible documents\n"
+                "  LIST [TYPE|ALL]              List documents (TYPE filters, ALL shows all documents in database)\n"
+                "  SEARCH <text|ALL>            Search documents (ALL searches all documents in database)\n"
                 "  READ <ID|title|filename>     Open an archive\n"
                 "  ADD [TYPE]                   Create a document using a built-in document type\n"
                 "  TEMPLATE [LIST|CREATE|EDIT <name>|DELETE <name>]  Manage document templates\n"
@@ -2916,10 +3060,15 @@ class LSHApplication:
                 "  USER ADD                     Create an account (admin)\n"
                 "  CLEAR                        Clear the display\n"
                 "  EXIT                         Close the application\n\n"
-                "TYPES: GENERAL, PERSONNEL, EXPERIMENT, MISSION, REPORT\n",
+                "TYPES: GENERAL, PERSONNEL, EXPERIMENT, MISSION, REPORT\n"
+                "NOTE: LIST ALL and SEARCH ALL show all documents in database (no access controls)\n"
+                "      LIST [TYPE] and SEARCH <text> show only accessible documents\n",
                 "info",
             )
         elif action == "STATUS":
+            # Update storage status label first
+            self.update_storage_status()
+
             db_path = get_data_dir() / 'lsh_databank.sqlite3'
             db_size = db_path.stat().st_size if db_path.exists() else 0
 
@@ -2939,12 +3088,21 @@ class LSHApplication:
 
             formatted_size = format_size(db_size)
 
+            # Calculate storage percentage (assuming 1GB max for display purposes)
+            max_size = 1024 * 1024 * 1024  # 1GB
+            storage_percentage = (db_size / max_size) * 100 if max_size > 0 else 0
+
+            # Create a simple text-based progress bar
+            bar_length = 20
+            filled_length = int(bar_length * storage_percentage / 100)
+            bar = '█' * filled_length + '░' * (bar_length - filled_length)
+
             self.write(
                 f"\nDATABANK STATUS\n  Divisions:        {len(DIVISIONS)}\n"
-                f"  Storage:          LOCAL SQLITE\n  Navigation:       ONLINE\n"
+                f"  Storage:          LOCAL SQLITE ({formatted_size} / ~1.0 GB)\n"
+                f"  Usage:            {storage_percentage:.1f}% [{bar}]\n  Navigation:       ONLINE\n"
                 f"  Session:          {self.current_user['username'] if self.current_user else 'LOCKED'}\n"
-                f"  Database:         {db_path}\n"
-                f"  Storage Usage:    {formatted_size}\n\n",
+                f"  Database:         {db_path}\n\n",
                 "success",
             )
         elif action == "LOGIN":
