@@ -1,4 +1,4 @@
-# LSH DATA BANK v8.21
+# LSH DATA BANK v8.90.0
 
 ## Run from source
 
@@ -11,8 +11,6 @@ Python 3.10+ recommended. Install `requirements.txt` if needed.
 ## Document creation
 
 - `ADD` opens a selector with built-in document forms and custom templates.
-- `ADD GENERAL`, `ADD PERSONNEL`, `ADD EXPERIMENT`, `ADD MISSION`, or `ADD REPORT` opens a built-in form directly.
-- `ADD TEMPLATE NAME` creates a document from a saved custom template.
 
 ## Custom templates
 
@@ -20,6 +18,16 @@ Python 3.10+ recommended. Install `requirements.txt` if needed.
 - `TEMPLATE CREATE`
 - `TEMPLATE EDIT <name>`
 - `TEMPLATE DELETE <name>`
+
+## Listing Documents
+
+- `LIST < /all`> list acessible or all documents in bank.
+
+## Reading Documents
+
+- `OPEN <id/title>` Open document for reading.
+- `READ <id/title>` Open document for reading.
+
 
 The template builder is not restricted to the built-in document categories. Template names are checked only against other saved templates; built-in types like `PERSONNEL` are not treated as template-name conflicts. When creating a new template, no existing template is assumed. Existing templates are stored in the existing SQLite database and are preserved.
 

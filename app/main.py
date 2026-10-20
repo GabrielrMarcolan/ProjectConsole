@@ -113,9 +113,9 @@ def ensure_main_window_in_taskbar(window, main=True, resizable=True):
         user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
         user32.FindWindowW.restype = ctypes.c_void_p
         top_hwnd = user32.FindWindowW(None, target_title)
+        
         if not top_hwnd:
-            top_hwnd = user32.GetAncestor(hwnd, 2) or user32.GetParent(hwnd) or hwnd
-        try:
+            # Fallback: try to find the window by PID and title match
             import os
             from ctypes import wintypes
             target_pid = os.getpid()
@@ -123,7 +123,8 @@ def ensure_main_window_in_taskbar(window, main=True, resizable=True):
             EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
             user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
             user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-            user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+            user32.GetWindowTextW.argtypes = [wintypes.HWND, ctypes.LPWSTR, ctypes.c_int]
+            
             def _find_top_level(candidate, _lparam):
                 pid = wintypes.DWORD()
                 user32.GetWindowThreadProcessId(candidate, ctypes.byref(pid))
@@ -141,8 +142,8 @@ def ensure_main_window_in_taskbar(window, main=True, resizable=True):
             user32.EnumWindows(EnumWindowsProc(_find_top_level), 0)
             if found["hwnd"]:
                 top_hwnd = found["hwnd"]
-        except (AttributeError, OSError, TypeError, ValueError):
-            pass
+            else:
+                top_hwnd = user32.GetAncestor(hwnd, 2) or hwnd
         GWL_STYLE = -16
         GWL_EXSTYLE = -20
         WS_CAPTION = 0x00C00000
@@ -351,25 +352,30 @@ def apply_custom_chrome(window, title, main=False, resizable=True):
         return bool(app is not None and getattr(app, "is_typing", False))
 
     def start_drag(event):
-        if drag_is_locked():
-            return "break"
-        # On Windows, ask the window manager to perform the move instead of
-        # changing Tk geometry on every mouse-motion event. Repeated geometry()
-        # calls caused repaint trails/flicker with the custom captionless frame.
-        if sys.platform == "win32":
-            try:
-                hwnd = int(window.winfo_id())
-                user32 = ctypes.windll.user32
-                user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
-                user32.GetAncestor.restype = ctypes.c_void_p
-                top_hwnd = user32.GetAncestor(hwnd, 2) or hwnd  # GA_ROOT
-                user32.ReleaseCapture()
-                # Send the caption-drag message to the actual top-level HWND,
-                # not Tk's client child HWND (which moves the content instead).
-                user32.SendMessageW(top_hwnd, 0x00A1, 2, 0)  # WM_NCLBUTTONDOWN / HTCAPTION
-                return "break"
-            except (AttributeError, OSError, tk.TclError, ValueError):
-                pass
+        # Check if we're dealing with a main window drag operation that should allow unmaximize
+        is_main_window_main_drag = (
+            hasattr(window, "_lsh_main_window") and
+            getattr(window, "_lsh_main_window", False) and
+            not drag_is_locked()  # Allow unmaximize even when normally locked
+        )
+
+        if not drag_is_locked() or is_main_window_main_drag:
+            # For main window drag operations, we want to allow toggling maximization
+            if is_main_window_main_drag:
+                # Special handling for main window drag operations
+                try:
+                    if state["maximized"]:
+                        window.state('normal')
+                        state["maximized"] = False
+                        state["geometry"] = None
+                except tk.TclError:
+                    pass
+            else:
+                # Normal behavior - don't allow drag if locked
+                if drag_is_locked():
+                    return "break"
+
+        # Record drag start position
         window._lsh_drag_x = event.x_root - window.winfo_x()
         window._lsh_drag_y = event.y_root - window.winfo_y()
 
@@ -415,15 +421,36 @@ def apply_custom_chrome(window, title, main=False, resizable=True):
 
         def toggle_maximize():
             if drag_is_locked():
+                # For main window, allow toggle_maximize to work even when locked
+                # This ensures that clicking/dragging on the topbar can unmaximize
+                if sys.platform == "win32" and getattr(window, "_lsh_main_window", False):
+                    try:
+                        if state["maximized"]:
+                            window.state('normal')
+                            state["maximized"] = False
+                            state["geometry"] = None
+                        else:
+                            try:
+                                window.state('zoomed')
+                            except tk.TclError:
+                                # Fallback for cases where 'zoomed' fails
+                                state["geometry"] = window.geometry()
+                            state["maximized"] = True
+                    except tk.TclError:
+                        pass
                 return
             if not state["maximized"]:
-                state["geometry"] = window.geometry()
-                screen_w = window.winfo_screenwidth()
-                # Leave a little room for the Windows taskbar.
-                screen_h = max(400, window.winfo_screenheight() - 48)
-                window.geometry(f"{screen_w}x{screen_h}+0+0")
                 state["maximized"] = True
+                try:
+                    window.state('zoomed')
+                except tk.TclError:
+                    # Fallback for cases where 'zoomed' fails - preserve geometry for unmaximize
+                    state["geometry"] = window.geometry()
             else:
+                try:
+                    window.state('normal')
+                except tk.TclError:
+                    pass
                 if state["geometry"]:
                     window.geometry(state["geometry"])
                 state["maximized"] = False
@@ -1152,10 +1179,10 @@ class TemplateBuilderForm:
         for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             self._template_scroll_bindings.append((sequence, self.dialog.bind(sequence, scroll_content, add="+")))
 
-        fields_frame = tk.Frame(content, bg=PANEL, height=165,
+        fields_frame = tk.Frame(content, bg=PANEL,
                                 highlightbackground=GREEN_DIM, highlightthickness=1)
         fields_frame.pack(fill="x", pady=(0, 10))
-        fields_frame.pack_propagate(False)
+        # fields_frame.pack_propagate(False)  # Removed to allow natural resizing
         fields_header = tk.Frame(fields_frame, bg=PANEL_LIGHT, height=34)
         fields_header.pack(fill="x")
         fields_header.pack_propagate(False)
@@ -1177,7 +1204,7 @@ class TemplateBuilderForm:
         fields_scrollbar = create_themed_scrollbar(list_frame, self.fields_listbox)
         fields_scrollbar.pack(side="right", fill="y")
 
-        field_btn_frame = tk.Frame(fields_frame, bg=PANEL, height=42)
+        field_btn_frame = tk.Frame(fields_frame, bg=PANEL)
         field_btn_frame.pack(fill="x", padx=5, pady=(0, 4))
         field_btn_frame.pack_propagate(False)
         self.edit_button = tk.Button(field_btn_frame, text="EDIT SELECTED", command=self._edit_field,
@@ -3140,37 +3167,28 @@ class LSHApplication:
         if not doc:
             self.write("[WARNING] Document not found.\n", "warning")
             return
+        
+        # Added Clearance selection to the form
+        clearance_options = [f"{level} - {CLEARANCES[level]}" for level in range(1, 6)]
+        
         values = themed_form(self.root, "Edit Archive Record",
-                             f"Document #{doc['id']:04d} // Previous versions are retained automatically.", [
+                             f"Document #{doc['id']:04d} // Update metadata and content.", [
             {"key": "title", "label": "Document title *", "default": doc["title"], "required": True, "span": 2},
+            {"key": "clearance", "label": "Document Clearance *", "type": "choice", 
+             "options": clearance_options, "default": f"{doc['clearance']} - {CLEARANCES[doc['clearance']]}", "required": True},
             {"key": "body", "label": "Document body *", "type": "multiline", "default": doc["body"], "height": 15, "span": 2, "required": True},
-        ], width=790, height=700)
+        ], width=790, height=750)
+        
         if not values:
             return
+        
         try:
-            self.db.edit_document(doc["id"], values["title"].strip(), values["body"], self.current_user["id"])
-            self.write(f"[SUCCESS] Document #{doc['id']} updated. Previous version retained in history.\n", "success")
+            # Parse clearance back to integer
+            clearance_val = int(values["clearance"].split(" - ", 1)[0])
+            self.db.edit_document(doc["id"], values["title"].strip(), values["body"], clearance_val, self.current_user["id"])
+            self.write(f"[SUCCESS] Document #{doc['id']} updated.\n", "success")
         except Exception as exc:
             self.write(f"[ERROR] Edit failed: {exc}\n", "error")
-
-    def delete_document_command(self, argument):
-        if not self.require_login():
-            return
-        if self.current_user["role"] != "ADMIN":
-            self.write("[SECURITY] Administrator privileges required to delete documents.\n", "error")
-            return
-        if not argument.isdigit():
-            self.write("[WARNING] Usage: DELETE <document ID>\n", "warning")
-            return
-        doc = self.db.get_document(int(argument))
-        if not doc:
-            self.write("[WARNING] Document not found.\n", "warning")
-            return
-        if not themed_confirm(self.root, "Confirm Archive Deletion",
-                              f"Archive #{doc['id']} — {doc['title']} will be hidden from normal listings, not permanently erased. Continue?"):
-            return
-        self.db.delete_document(doc["id"], self.current_user["id"])
-        self.write(f"[SUCCESS] Document #{doc['id']} moved to deleted archive state.\n", "success")
 
     def create_user_command(self):
         if not self.require_login():
@@ -3226,21 +3244,19 @@ class LSHApplication:
                 "  STATUS                       Display system status\n"
                 "  LOGIN / LOGOUT               Authenticate / end session\n"
                 "  WHOAMI                       Show current account\n"
-                "  LIST [TYPE|ALL]              List documents (TYPE filters, ALL shows all documents in database)\n"
-                "  SEARCH <text|ALL>            Search documents (ALL searches all documents in database)\n"
+                "  LIST [TYPE|ALL]              List documents\n"
+                "  SEARCH <text|ALL>            Search documents\n"
                 "  READ <ID|title|filename>     Open an archive\n"
-                "  ADD [TYPE]                   Create a document using a built-in document type\n"
-                "  TEMPLATE [LIST|CREATE|EDIT <name>|DELETE <name>]  Manage document templates\n"
+                "  ADD [TYPE]                   Create a document\n"
+                "  TEMPLATE [LIST|CREATE|EDIT|DELETE] Manage templates\n"
                 "  EDIT <ID>                    Edit a document (admin)\n"
                 "  DELETE <ID>                  Soft-delete a document (admin)\n"
                 "  HISTORY <ID>                 Show edit history\n"
                 "  USERS                        List accounts (admin)\n"
                 "  USER ADD                     Create an account (admin)\n"
+                "  AUDIT_LOG                    View system logs (Clearance 3+)\n" # Added this
                 "  CLEAR                        Clear the display\n"
-                "  EXIT                         Close the application\n\n"
-                "TYPES: GENERAL, PERSONNEL, EXPERIMENT, MISSION, REPORT\n"
-                "NOTE: LIST ALL and SEARCH ALL show all documents in database (no access controls)\n"
-                "      LIST [TYPE] and SEARCH <text> show only accessible documents\n",
+                "  EXIT                         Close the application\n\n",
                 "info",
             )
         elif action == "STATUS":
@@ -3345,6 +3361,36 @@ class LSHApplication:
         elif action == "EXIT":
             self.write("[SYSTEM] Disconnecting from LSH...\n", "warning")
             self.root.after(500, self.close_application)
+        elif action == "AUDIT_LOG":
+            self.output.configure(state="normal")
+            self.output.delete("1.0", tk.END)
+            self.output.insert("1.0", "Audit Log Viewer (Clearance Level 3+):\n\n")
+            self.output.configure(state="disabled")
+
+            if self.current_user and self.current_user["clearance"] >= 3:
+                with self.db.connect() as con:
+                    audit_logs = con.execute("""SELECT actor_id, action, details, created_at
+                                              FROM audit_log
+                                              ORDER BY created_at DESC
+                                              LIMIT 100""").fetchall()
+
+                    if audit_logs:
+                        for log in audit_logs:
+                            actor = con.execute("SELECT username FROM users WHERE id=?", (log[0],)).fetchone()
+                            actor_name = actor["username"] if actor else "Unknown"
+                            self.output.configure(state="normal")
+                            self.output.insert("end", f"[{log[3]}] {actor_name}: {log[1]} - {log[2]}\n")
+                            self.output.configure(state="disabled")
+                    else:
+                        self.output.configure(state="normal")
+                        self.output.insert("end", "No audit logs found.\n")
+                        self.output.configure(state="disabled")
+            else:
+                self.output.configure(state="normal")
+                self.output.insert("end", "Access denied: Requires clearance level 3 or higher.\n")
+                self.output.configure(state="disabled")
+
+            self.write("Audit log view completed.\n", "info")
         else:
             self.write("[WARNING] Unknown command. Type HELP.\n", "warning")
         return "break"

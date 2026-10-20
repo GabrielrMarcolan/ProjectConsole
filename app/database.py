@@ -468,44 +468,46 @@ class LSHDatabase:
             return True
         return bool(user.get("division")) and doc["division"] == user["division"]
 
-    def edit_document(self, doc_id, title, body, actor_id):
+    def edit_document(self, doc_id, title, body, clearance, actor_id): # Added clearance
         with self.connect() as con:
             doc = con.execute("SELECT * FROM documents WHERE id=? AND deleted_at IS NULL", (doc_id,)).fetchone()
             if not doc:
                 raise ValueError("Document not found.")
-            # Check if actor has sufficient clearance to delete this document
-            actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1", (actor_id,)).fetchone()
-            if not actor:
-                raise PermissionError("An active authenticated user is required to delete documents.")
-            if int(actor["clearance"]) < int(doc["clearance"]):
-                raise PermissionError(
-                    f"You can delete documents up to your own clearance (L{int(actor["clearance"])}).")
-            # Check if actor has sufficient clearance to edit this document
+            
             actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1", (actor_id,)).fetchone()
             if not actor:
                 raise PermissionError("An active authenticated user is required to edit documents.")
+            
+            # Check if actor has sufficient clearance to edit this document
             if int(actor["clearance"]) < int(doc["clearance"]):
                 raise PermissionError(
                     f"You can edit documents up to your own clearance (L{int(actor['clearance'])}).")
+            
             con.execute("INSERT INTO document_versions(document_id,title,body,changed_by,changed_at) VALUES(?,?,?,?,?)",
                         (doc_id, doc["title"], doc["body"], actor_id, now_iso()))
-            con.execute("UPDATE documents SET title=?,body=?,updated_by=?,updated_at=? WHERE id=?",
-                        (title.strip(), body, actor_id, now_iso(), doc_id))
-            self.audit(con, actor_id, "DOCUMENT_EDIT", "document", doc_id, f"title={title.strip()}")
+            
+            # Updated SQL to include clearance
+            con.execute("UPDATE documents SET title=?, body=?, clearance=?, updated_by=?, updated_at=? WHERE id=?",
+                        (title.strip(), body, int(clearance), actor_id, now_iso(), doc_id))
+            
+            self.audit(con, actor_id, "DOCUMENT_EDIT", "document", doc_id, f"title={title.strip()}; clearance={clearance}")
 
     def delete_document(self, doc_id, actor_id):
         with self.connect() as con:
-            doc = con.execute("SELECT title FROM documents WHERE id=? AND deleted_at IS NULL", (doc_id,)).fetchone()
+            doc = con.execute("SELECT title, clearance FROM documents WHERE id=? AND deleted_at IS NULL", (doc_id,)).fetchone()
             if not doc:
                 raise ValueError("Document not found.")
-            # Check if actor has sufficient clearance to delete this document
+            
             actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1", (actor_id,)).fetchone()
             if not actor:
                 raise PermissionError("An active authenticated user is required to delete documents.")
+            
+            # FIX: Changed actor[1] to actor["clearance"] and doc[1] to doc["clearance"] to prevent IndexError
             if int(actor["clearance"]) < int(doc["clearance"]):
                 raise PermissionError(
-                    f"You can delete documents up to your own clearance (L{int(actor["clearance"])}).")
-            con.execute("UPDATE documents SET deleted_at=?,updated_by=?,updated_at=? WHERE id=?",
+                    f"You can delete documents up to your own clearance (L{int(actor['clearance'])}).")
+            
+            con.execute("UPDATE documents SET deleted_at=?, updated_by=?, updated_at=? WHERE id=?",
                         (now_iso(), actor_id, now_iso(), doc_id))
             self.audit(con, actor_id, "DOCUMENT_SOFT_DELETE", "document", doc_id, f"title={doc['title']}")
 
