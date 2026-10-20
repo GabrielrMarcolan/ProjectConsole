@@ -12,6 +12,7 @@ import os
 import re
 import secrets
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -52,11 +53,28 @@ class LSHDatabase:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
 
+    @contextmanager
     def connect(self):
+        """Open a transaction-scoped connection and always close it.
+
+        ``sqlite3.Connection.__exit__`` commits or rolls back but leaves the
+        connection open.  Every database operation in this class uses
+        ``with self.connect() as con``; making that helper an explicit context
+        manager prevents those short-lived connections from accumulating and,
+        on Windows, keeping the SQLite file locked after a command returns.
+        """
         con = sqlite3.connect(self.db_path, timeout=15)
-        con.row_factory = sqlite3.Row
-        con.execute("PRAGMA foreign_keys = ON")
-        return con
+        try:
+            con.row_factory = sqlite3.Row
+            con.execute("PRAGMA foreign_keys = ON")
+            yield con
+        except BaseException:
+            con.rollback()
+            raise
+        else:
+            con.commit()
+        finally:
+            con.close()
 
     def _initialize(self):
         with self.connect() as con:
@@ -335,13 +353,16 @@ class LSHDatabase:
         if not str(body_pattern).strip():
             raise ValueError("Body pattern is required.")
         # Check if actor has sufficient clearance to create/edit templates (L4+ required)
-        actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1", (actor_id,)).fetchone()
-        if not actor:
-            raise PermissionError("An active authenticated user is required to create/edit templates.")
-        if int(actor["clearance"]) < 4:
-            raise PermissionError(
-                f"You can create/edit templates only with clearance level 4 or higher (your clearance: L{int(actor['clearance'])}).")
+        # inside the same connection used for the write.  The previous code
+        # referenced ``con`` before entering its context manager, so every
+        # template save failed with an UnboundLocalError.
         with self.connect() as con:
+            actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1", (actor_id,)).fetchone()
+            if not actor:
+                raise PermissionError("An active authenticated user is required to create/edit templates.")
+            if int(actor["clearance"]) < 4:
+                raise PermissionError(
+                    f"You can create/edit templates only with clearance level 4 or higher (your clearance: L{int(actor['clearance'])}).")
             con.execute("""INSERT INTO document_templates(name,doc_type,fields_json,body_pattern,created_by,updated_at)
                 VALUES(?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET doc_type=excluded.doc_type,
                 fields_json=excluded.fields_json,body_pattern=excluded.body_pattern,updated_at=excluded.updated_at""",
@@ -542,9 +563,22 @@ class LSHDatabase:
                        f"report={report_number}; status={status}")
 
     def audit(self, con, actor_id, action, object_type=None, object_id=None, details=None):
+        """Insert an audit row into a caller-owned transaction.
+
+        Database write helpers call this with their active connection so the
+        data mutation and its audit record commit or roll back together. Code
+        without an open transaction must call :meth:`audit_event` instead.
+        """
+        if not isinstance(con, sqlite3.Connection):
+            raise TypeError("audit() requires an open database connection; use audit_event() for standalone events")
         con.execute("""INSERT INTO audit_log(actor_id,action,object_type,object_id,details,created_at)
                        VALUES(?,?,?,?,?,?)""",
                     (actor_id, action, object_type, object_id, details, now_iso()))
+
+    def audit_event(self, actor_id, action, object_type=None, object_id=None, details=None):
+        """Record an event from code that does not already own a connection."""
+        with self.connect() as con:
+            self.audit(con, actor_id, action, object_type, object_id, details)
 
     def list_all_documents(self, doc_type=None, query=None):
         """List all documents without access control filtering (for administrative overview)"""

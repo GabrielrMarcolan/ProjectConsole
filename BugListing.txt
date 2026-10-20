@@ -1,18 +1,4 @@
--clean out template (the list command could just be template, so create and edit can be the params, also add delete)(
-    the template window is kinda outdated, so update the scrolls, the newer methods and and fix when clicking on the add buttons in create
-    Exception in Tkinter callback
-Traceback (most recent call last):
-  File "C:\Users\Atendimento 3\AppData\Local\Python\pythoncore-3.15-64\Lib\tkinter\__init__.py", line 2185, in __call__
-    return self.func(*args)
-           ~~~~~~~~~^^^^^^^
-  File "C:\Users\Atendimento 3\Desktop\ProjectConsole\app\main.py", line 1178, in _add_field_dialog
-    type_var.trace("w", toggle_options)
-    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
-  File "C:\Users\Atendimento 3\AppData\Local\Python\pythoncore-3.15-64\Lib\tkinter\__init__.py", line 518, in trace_variable
-    self._tk.call("trace", "variable", self._name, mode, cbname)
-    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-_tkinter.TclError: bad option "variable": must be add, info, or remove
-)
-
--make list give entire list of docs for any user not depending on clearance and make it to view the acessible docs that the user can mess with(clearance)
-(maybe just separate topic inside same command or entire new command for it, i prefer the same))
+-add a button for the double click edit fields on template create template fields
+-template create remove selected button on template create template fields does not exist
+-add login audit log viewer, for clearance 3 and above
+-hide windows topbar, only designed topbar visible, for aesthetic.
