@@ -81,6 +81,62 @@ class PostgreSQLConnectionTests(unittest.TestCase):
         self.assertEqual(calls[0][1]["sslmode"], "verify-full")
         self.assertEqual(calls[0][1]["connect_timeout"], 5)
 
+    def test_saved_setup_connection_uses_host_credentials_and_verified_tls(self):
+        class FakeConnection:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def execute(self, _query):
+                return self
+
+            def fetchone(self):
+                return ("shared_data", "lsh_app", "17.1")
+
+        calls = []
+
+        def connect(*args, **kwargs):
+            calls.append((args, kwargs))
+            return FakeConnection()
+
+        fake_driver = SimpleNamespace(Error=Exception, connect=connect)
+        config = {
+            "host": "db.example.test",
+            "port": 5432,
+            "database": "shared_data",
+            "username": "lsh_app",
+            "sslmode": "verify-full",
+        }
+        with patch.dict(sys.modules, {"psycopg": fake_driver}):
+            info = check_postgresql_connection(
+                config=config, password="test-password"
+            )
+
+        self.assertEqual(info.database, "shared_data")
+        self.assertEqual(calls[0][0], ())
+        self.assertEqual(calls[0][1]["host"], "db.example.test")
+        self.assertEqual(calls[0][1]["user"], "lsh_app")
+        self.assertEqual(calls[0][1]["password"], "test-password")
+        self.assertEqual(calls[0][1]["sslmode"], "verify-full")
+        self.assertTrue(calls[0][1]["sslrootcert"])
+
+    def test_saved_setup_rejects_missing_password_and_insecure_ssl(self):
+        config = {
+            "host": "db.example.test",
+            "port": 5432,
+            "database": "shared_data",
+            "username": "lsh_app",
+        }
+        with self.assertRaisesRegex(ValueError, "password"):
+            check_postgresql_connection(config=config)
+        with self.assertRaisesRegex(ValueError, "SSL mode"):
+            check_postgresql_connection(
+                config={**config, "sslmode": "disable"},
+                password="test-password",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

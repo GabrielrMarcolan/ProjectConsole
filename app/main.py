@@ -1,17 +1,15 @@
-
 import sys
 import tkinter as tk
 from pathlib import Path
 from tkinter import font, messagebox
 from tkinter.scrolledtext import ScrolledText
 import ctypes
-import os
 import re
 import textwrap
 from datetime import datetime
 
 APP_NAME = "LSH DATA BANK"
-BUILD = "9.50.0"
+BUILD = "10.0.0"
 
 
 
@@ -39,14 +37,6 @@ TYPE_BATCH_SIZE = 3
 # FILE PATHS
 # ============================================================
 
-if getattr(sys, "frozen", False):
-    # PyInstaller: files bundled inside the executable.
-    BASE_DIR = Path(sys._MEIPASS) / "app"
-else:
-    BASE_DIR = Path(__file__).resolve().parent
-
-LORE_DIR = BASE_DIR / "lore"
-
 from database import (
     ADMIN_ROLES, LSHDatabase, DIVISIONS, RANKS, USER_RANKS,
     CREDIT_GRADES, CLEARANCES, DOC_TYPES, is_admin_role,
@@ -54,19 +44,19 @@ from database import (
 from postgres_connection import (
     PostgreSQLConnectionError, check_postgresql_connection, connection_settings,
 )
+from setup_wizard import (
+    launch_setup_wizard, saved_connection_config, saved_connection_password,
+)
 
 
-def get_data_dir():
-    """Writable per-user location; never write data into PyInstaller _MEIPASS."""
-    if sys.platform == "win32":
-        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-    else:
-        base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
-    return base / "LSHDataBank"
-
-
-def get_database():
-    return LSHDatabase(get_data_dir() / "lsh_databank.sqlite3")
+def get_database(config=None, password=None, dsn=None, sslmode="verify-full", sslrootcert=""):
+    return LSHDatabase(
+        postgres_config=config,
+        password=password,
+        dsn=dsn,
+        sslmode=sslmode,
+        sslrootcert=sslrootcert,
+    )
 
 
 def get_icon_path():
@@ -1980,7 +1970,7 @@ def themed_notice(parent, title, message, warning=False):
 
 class LSHApplication:
 
-    def __init__(self, root):
+    def __init__(self, root, database):
         self.root = root
         self.root._lsh_application = self
         self.root.title(f"{APP_NAME} // OPERATIONS TERMINAL")
@@ -1997,8 +1987,7 @@ class LSHApplication:
         self.command_history = []
         self.command_history_index = None
         self.command_history_draft = ""
-        self.db = get_database()
-        self.db.import_lore(LORE_DIR)
+        self.db = database
         self.current_user = None
         self.storage_status_label = None
 
@@ -2383,47 +2372,15 @@ class LSHApplication:
         self.clearance_name_label.configure(text=clearance_name, fg=WHITE)
 
     def update_storage_status(self):
-        """Update the storage status card with actual database size and usage percentage."""
+        """Show that this client can reach the shared PostgreSQL database."""
         if not self.storage_status_label:
             return
 
         try:
-            from pathlib import Path
-            import os
-
-            db_path = get_data_dir() / 'lsh_databank.sqlite3'
-            db_size = db_path.stat().st_size if db_path.exists() else 0
-
-            # Format size in human readable format
-            def format_size(size_bytes):
-                if size_bytes == 0:
-                    return "0B"
-                size_names = ["B", "KB", "MB", "GB", "TB"]
-                i = 0
-                while size_bytes >= 1024.0 and i < len(size_names) - 1:
-                    size_bytes /= 1024.0
-                    i += 1
-                if i == 0:
-                    return f"{int(size_bytes)}{size_names[i]}"
-                else:
-                    return f"{size_bytes:.1f}{size_names[i]}"
-
-            formatted_size = format_size(db_size)
-
-            # Calculate storage percentage (assuming 1GB max for display purposes)
-            # This can be adjusted based on expected maximum database size
-            max_size = 1024 * 1024 * 1024  # 1GB
-            storage_percentage = (db_size / max_size) * 100 if max_size > 0 else 0
-
-            # Format the display text
-            if db_size >= 1024 * 1024:  # If >= 1MB, show in MB
-                size_display = f"{db_size / (1024 * 1024):.1f} MB"
-            else:  # Show in KB
-                size_display = f"{db_size / 1024:.1f} KB"
-
-            self.storage_status_label.configure(text=f"{size_display} ({storage_percentage:.1f}%)")
+            with self.db.connect() as con:
+                con.execute("SELECT 1").fetchone()
+            self.storage_status_label.configure(text="SHARED POSTGRESQL")
         except Exception:
-            # If there's an error, show an error indicator
             self.storage_status_label.configure(text="ERROR")
 
     # --------------------------------------------------------
@@ -2639,26 +2596,73 @@ class LSHApplication:
         self.output.delete("1.0", "end")
         self.output.configure(state="disabled")
 
+    def launch_setup_wizard(self):
+        """Open the per-machine PostgreSQL onboarding wizard."""
+        try:
+            self.setup_wizard = launch_setup_wizard(
+                self.root, on_complete=self.setup_wizard_complete
+            )
+            self.write(
+                "[SETUP] PostgreSQL client setup opened.\n"
+                "  LSH uses this shared database for application records; no local fallback is available.\n",
+                "info",
+            )
+        except Exception as exc:
+            self.write(
+                "[ERROR] Could not open the PostgreSQL setup wizard.\n"
+                f"  {type(exc).__name__}: {exc}\n"
+                "  Install setup dependencies with: python -m pip install -r requirements.txt\n",
+                "error",
+            )
+
+    def setup_wizard_complete(self, config):
+        self.write(
+            "[SUCCESS] PostgreSQL client configuration saved securely.\n"
+            f"  Server: {config.get('host')}:{config.get('port')}\n"
+            f"  Database: {config.get('database')}\n"
+            f"  Account: {config.get('username')}\n"
+            "  TLS: verify-full\n"
+            "  Restart LSH to connect using the saved settings.\n",
+            "success",
+        )
+
     def database_command(self, argument=""):
         action = argument.strip().upper() or "STATUS"
         if action == "STATUS":
             try:
                 dsn, _sslmode, _sslrootcert = connection_settings()
+                saved_config = saved_connection_config()
             except ValueError as exc:
                 self.write(f"[ERROR] {exc}\n", "error")
                 return
-            state = "configured" if dsn else "not configured"
+            state = (
+                "configured from environment"
+                if dsn
+                else "configured by SETUP"
+                if saved_config
+                else "not configured"
+            )
             self.write(
                 "\nDATABASE CONNECTION STATUS\n"
-                f"  Active application storage: LOCAL SQLITE\n"
+                f"  Active application storage: SHARED POSTGRESQL\n"
                 f"  PostgreSQL connection: {state}\n"
-                "  PostgreSQL connection checks do not migrate or switch stored data.\n",
+                "  The app requires PostgreSQL and has no local database fallback.\n",
                 "info",
             )
         elif action == "CONNECT":
             try:
-                info = check_postgresql_connection()
-            except (PostgreSQLConnectionError, ValueError) as exc:
+                dsn, _sslmode, _sslrootcert = connection_settings()
+                if dsn:
+                    info = check_postgresql_connection()
+                else:
+                    saved_config = saved_connection_config()
+                    if not saved_config:
+                        info = check_postgresql_connection()
+                    password = saved_connection_password(saved_config)
+                    info = check_postgresql_connection(
+                        config=saved_config, password=password
+                    )
+            except (PostgreSQLConnectionError, RuntimeError, ValueError) as exc:
                 self.write(f"[ERROR] {exc}\n", "error")
                 return
             self.write(
@@ -2666,7 +2670,7 @@ class LSHApplication:
                 f"  Database: {info.database}\n"
                 f"  Account: {info.username}\n"
                 f"  Server: {info.server_version}\n"
-                "  Application records remain in local SQLite until a backend migration is implemented.\n",
+                "  Application records use the shared PostgreSQL database.\n",
                 "success",
             )
         else:
@@ -3825,6 +3829,7 @@ class LSHApplication:
                 "  HELP                         Show commands\n"
                 "  STATUS                       Display system status\n"
                 "  DATABASE [STATUS|CONNECT]    Check PostgreSQL connection settings\n"
+                "  SETUP                        Configure this computer's PostgreSQL client\n"
                 "  LOGIN / LOGOUT               Authenticate / end session\n"
                 "  WHOAMI                       Show current account\n"
                 "  LIST [TYPE|TEMPLATE|ALL]     List documents, optionally by template\n"
@@ -3846,47 +3851,20 @@ class LSHApplication:
                 "info",
             )
         elif action == "STATUS":
-            # Update storage status label first
             self.update_storage_status()
-
-            db_path = get_data_dir() / 'lsh_databank.sqlite3'
-            db_size = db_path.stat().st_size if db_path.exists() else 0
-
-            # Format size in human readable format
-            def format_size(size_bytes):
-                if size_bytes == 0:
-                    return "0B"
-                size_names = ["B", "KB", "MB", "GB", "TB"]
-                i = 0
-                while size_bytes >= 1024.0 and i < len(size_names) - 1:
-                    size_bytes /= 1024.0
-                    i += 1
-                if i == 0:
-                    return f"{int(size_bytes)}{size_names[i]}"
-                else:
-                    return f"{size_bytes:.1f}{size_names[i]}"
-
-            formatted_size = format_size(db_size)
-
-            # Calculate storage percentage (assuming 1GB max for display purposes)
-            max_size = 1024 * 1024 * 1024  # 1GB
-            storage_percentage = (db_size / max_size) * 100 if max_size > 0 else 0
-
-            # Create a simple text-based progress bar
-            bar_length = 20
-            filled_length = int(bar_length * storage_percentage / 100)
-            bar = '█' * filled_length + '░' * (bar_length - filled_length)
-
             self.write(
                 f"\nDATABANK STATUS\n  Divisions:        {len(DIVISIONS)}\n"
-                f"  Storage:          LOCAL SQLITE ({formatted_size} / ~1.0 GB)\n"
-                f"  Usage:            {storage_percentage:.1f}% [{bar}]\n  Navigation:       ONLINE\n"
+                f"  Storage:          SHARED POSTGRESQL [{self.storage_status_label.cget('text')}]\n"
+                "  Mode:             CONNECTION REQUIRED; NO LOCAL DATABASE FALLBACK\n"
+                f"  Navigation:       ONLINE\n"
                 f"  Session:          {self.current_user['username'] if self.current_user else 'LOCKED'}\n"
-                f"  Database:         {db_path}\n\n",
+                "\n",
                 "success",
             )
         elif action == "DATABASE":
             self.database_command(argument)
+        elif action == "SETUP":
+            self.launch_setup_wizard()
         elif action == "LOGIN":
             self.login()
         elif action == "LOGOUT":
@@ -4039,12 +4017,51 @@ def main():
 
     apply_window_icon(root)
 
-    database = get_database()
-    database.import_lore(LORE_DIR)
-    if database.user_count() == 0:
-        while database.user_count() == 0:
+    try:
+        dsn, sslmode, sslrootcert = connection_settings()
+        if dsn:
+            database = get_database(
+                dsn=dsn, sslmode=sslmode, sslrootcert=sslrootcert
+            )
+        else:
+            config = saved_connection_config()
+            if not config:
+                wizard = launch_setup_wizard(root)
+                root.wait_window(wizard.window)
+                config = saved_connection_config()
+            if not config:
+                root.destroy()
+                return
+            password = saved_connection_password(config)
+            database = get_database(config=config, password=password)
+    except Exception as exc:
+        messagebox.showerror(
+            "PostgreSQL connection required",
+            "LSH cannot start without the shared PostgreSQL database. "
+            "No SQLite database was opened or created.\n\n"
+            f"{type(exc).__name__}: {exc}\n\n"
+            "Check the server/VPN connection or run SETUP after resolving the problem.",
+            parent=root,
+        )
+        root.destroy()
+        return
+
+    try:
+        initial_user_count = database.user_count()
+    except Exception as exc:
+        messagebox.showerror(
+            "PostgreSQL connection required",
+            "LSH could not read the shared database. No local fallback is available.\n\n"
+            f"{type(exc).__name__}: {exc}",
+            parent=root,
+        )
+        root.destroy()
+        return
+
+    if initial_user_count == 0:
+        while True:
             values = themed_form(root, "Initial Administrator Setup",
-                                 "First launch detected. Create the administrator account that controls this local databank.", [
+                                 "The shared database is empty. Create its first administrator account.", [
                 {"key": "username", "label": "Administrator username *", "required": True},
                 {"key": "display", "label": "Display name *", "required": True},
                 {"key": "password", "label": "Password (at least 10 characters) *", "type": "password", "required": True},
@@ -4061,13 +4078,21 @@ def main():
                 continue
             try:
                 database.create_user(values["username"], values["display"], values["password"],
-                                     rank="CAPTAIN", division=None, clearance=5, role="ADMIN",
+                                     rank="CAPITÃO", division=None, clearance=5, role="ADMIN",
                                      credit_grade="SUPERINTENDENTE")
             except Exception as exc:
-                themed_notice(root, "Setup Failed", f"Could not create administrator: {exc}\nPlease try again.", warning=True)
-                continue
+                messagebox.showerror(
+                    "Shared database setup failed",
+                    "Could not create the first administrator in PostgreSQL. "
+                    "No local fallback is available.\n\n"
+                    f"{type(exc).__name__}: {exc}",
+                    parent=root,
+                )
+                root.destroy()
+                return
+            break
 
-    LSHApplication(root)
+    LSHApplication(root, database)
     root.deiconify()
     if sys.platform == "win32":
         root.update()

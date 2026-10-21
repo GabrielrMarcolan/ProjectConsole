@@ -1,2 +1,3 @@
-rich
 psycopg[binary]>=3.2,<4
+certifi
+keyring

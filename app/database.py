@@ -1,17 +1,13 @@
-"""Local-first SQLite storage for LSH DATA BANK.
-
-The database is stored outside PyInstaller's temporary extraction directory.
-This module uses only Python's standard library.
-"""
+"""PostgreSQL storage for the shared LSH DATA BANK."""
 from __future__ import annotations
 
 import hashlib
 import json
 import hmac
+import importlib
 import os
 import re
 import secrets
-import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime, timezone
@@ -73,23 +69,169 @@ def verify_password(password: str, salt: bytes, expected: bytes) -> bool:
     actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 310_000)
     return hmac.compare_digest(actual, expected)
 
+
+class _HybridRow(dict):
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            key = tuple(self.keys())[key]
+        return super().__getitem__(key)
+
+
+def _hybrid_row(cursor):
+    if cursor.description is None:
+        return lambda values: values
+    columns = tuple(column.name for column in cursor.description)
+
+    def build(values):
+        return _HybridRow(zip(columns, values))
+
+    return build
+
+
+class _PostgreSQLCursor:
+    def __init__(self, cursor, lastrowid=None):
+        self._cursor = cursor
+        self.lastrowid = lastrowid
+
+    def fetchone(self):
+        return self._cursor.fetchone()
+
+    def fetchall(self):
+        return self._cursor.fetchall()
+
+    def __iter__(self):
+        return iter(self._cursor)
+
+
+class _PostgreSQLConnection:
+    def __init__(self, connection):
+        self._connection = connection
+
+    @staticmethod
+    def _translate(sql):
+        sql = sql.strip().rstrip(";")
+        sql = re.sub(r"\s+COLLATE\s+NOCASE\b", "", sql, flags=re.IGNORECASE)
+        sql = re.sub(r"\bLIKE\b", "ILIKE", sql, flags=re.IGNORECASE)
+        sql = re.sub(
+            r"\bjulianday\(deleted_at\)\s*<\s*julianday\('now',\s*'-15 days'\)",
+            "deleted_at::timestamptz < NOW() - INTERVAL '15 days'",
+            sql,
+            flags=re.IGNORECASE,
+        )
+        sql = re.sub(
+            r"\b(username|name|template_name)\s*=\s*\?",
+            r"LOWER(\1)=LOWER(?)",
+            sql,
+            flags=re.IGNORECASE,
+        )
+        ignored_insert = bool(re.match(r"INSERT\s+OR\s+IGNORE\s+INTO\b", sql, flags=re.IGNORECASE))
+        sql = re.sub(r"^INSERT\s+OR\s+IGNORE\s+INTO\b", "INSERT INTO", sql, flags=re.IGNORECASE)
+        sql = sql.replace("?", "%s")
+        if ignored_insert:
+            sql += " ON CONFLICT DO NOTHING"
+        return sql
+
+    def execute(self, sql, parameters=()):
+        sql = self._translate(sql)
+        is_insert = bool(re.match(r"INSERT\s+INTO\b", sql, flags=re.IGNORECASE))
+        if is_insert and not re.search(r"\bRETURNING\b", sql, flags=re.IGNORECASE):
+            sql += " RETURNING id"
+        cursor = self._connection.cursor()
+        if parameters:
+            cursor.execute(sql, tuple(parameters))
+        else:
+            cursor.execute(sql)
+        lastrowid = None
+        if is_insert:
+            row = cursor.fetchone()
+            if row:
+                lastrowid = row["id"]
+        return _PostgreSQLCursor(cursor, lastrowid)
+
+    def executescript(self, script):
+        for statement in script.split(";"):
+            if statement.strip():
+                self.execute(self._translate_schema(statement))
+
+    @staticmethod
+    def _translate_schema(sql):
+        sql = re.sub(
+            r"\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b",
+            "BIGSERIAL PRIMARY KEY",
+            sql,
+            flags=re.IGNORECASE,
+        )
+        sql = re.sub(r"\bINTEGER\b", "BIGINT", sql, flags=re.IGNORECASE)
+        return re.sub(r"\bBLOB\b", "BYTEA", sql, flags=re.IGNORECASE)
+
+    def close(self):
+        self._connection.close()
+
+    def commit(self):
+        self._connection.commit()
+
+    def rollback(self):
+        self._connection.rollback()
+
+
 class LSHDatabase:
-    def __init__(self, db_path: Path):
-        self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, db_path: Path | None = None, *, postgres_config=None,
+                 password=None, dsn=None, sslmode="verify-full", sslrootcert=""):
+        self.postgres_config = dict(postgres_config) if postgres_config else None
+        self.postgres_password = password
+        self.postgres_dsn = dsn
+        self.postgres_sslmode = sslmode
+        self.postgres_sslrootcert = sslrootcert
+        self.db_path = Path(db_path) if db_path is not None else None
+        if self.postgres_config is None and not self.postgres_dsn:
+            if self.db_path is None:
+                raise ValueError("PostgreSQL connection settings are required.")
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
         self.purge_expired_deleted_documents()
 
     @contextmanager
     def connect(self):
-        """Open a transaction-scoped connection and always close it.
+        if self.postgres_config is not None or self.postgres_dsn:
+            import certifi
+            import psycopg
 
-        ``sqlite3.Connection.__exit__`` commits or rolls back but leaves the
-        connection open.  Every database operation in this class uses
-        ``with self.connect() as con``; making that helper an explicit context
-        manager prevents those short-lived connections from accumulating and,
-        on Windows, keeping the SQLite file locked after a command returns.
-        """
+            options = {
+                "connect_timeout": 8,
+                "application_name": "LSH Data Bank",
+                "sslmode": self.postgres_sslmode,
+            }
+            if self.postgres_config is not None:
+                config = self.postgres_config
+                options.update(
+                    host=config["host"],
+                    port=int(config["port"]),
+                    dbname=config["database"],
+                    user=config["username"],
+                    password=self.postgres_password,
+                    sslrootcert=certifi.where(),
+                )
+                connection = psycopg.connect(**options, row_factory=_hybrid_row)
+            else:
+                if self.postgres_sslrootcert:
+                    options["sslrootcert"] = self.postgres_sslrootcert
+                else:
+                    options["sslrootcert"] = certifi.where()
+                connection = psycopg.connect(
+                    self.postgres_dsn, **options, row_factory=_hybrid_row
+                )
+            wrapped = _PostgreSQLConnection(connection)
+            try:
+                yield wrapped
+                connection.commit()
+            except BaseException:
+                connection.rollback()
+                raise
+            finally:
+                wrapped.close()
+            return
+
+        sqlite3 = importlib.import_module("sqlite3")
         con = sqlite3.connect(self.db_path, timeout=15)
         try:
             con.row_factory = sqlite3.Row
@@ -231,6 +373,17 @@ class LSHDatabase:
             CREATE INDEX IF NOT EXISTS idx_docs_type_division ON documents(doc_type, division);
             CREATE INDEX IF NOT EXISTS idx_personnel_code ON personnel(personnel_code);
             """)
+            if self.postgres_config is not None or self.postgres_dsn:
+                con.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower "
+                    "ON users (LOWER(username))"
+                )
+                con.execute(
+                    """CREATE UNIQUE INDEX IF NOT EXISTS idx_docs_template_number
+                       ON documents (LOWER(template_name), template_number)
+                       WHERE template_name IS NOT NULL AND template_number IS NOT NULL"""
+                )
+                return
             # Migrate databases created by earlier LSH versions without deleting data.
             user_columns = {row[1] for row in con.execute("PRAGMA table_info(users)").fetchall()}
             document_columns = {row[1] for row in con.execute("PRAGMA table_info(documents)").fetchall()}
@@ -425,67 +578,6 @@ class LSHDatabase:
                 con, actor_id, "USER_DISABLE", "user", user_id,
                 f"username={target['username']}; login disabled; records retained",
             )
-
-    def import_lore(self, lore_dir: Path):
-        """Import .txt lore once, preserving every original character in the body."""
-        if not lore_dir.is_dir():
-            return 0
-        imported = 0
-        with self.connect() as con:
-            for path in sorted(lore_dir.glob("*.txt")):
-                exists = con.execute("SELECT id FROM documents WHERE legacy_name=?", (path.name,)).fetchone()
-                if exists:
-                    continue
-                try:
-                    body = path.read_text(encoding="utf-8")
-                except (OSError, UnicodeError):
-                    continue
-                upper = path.name.upper() + "\n" + body[:500].upper()
-                if "PERSONNEL" in upper:
-                    dtype = "PERSONNEL"
-                elif "EXPERIMENT" in upper or "ASCENTION" in upper or "ASCENSION" in upper:
-                    dtype = "EXPERIMENT"
-                else:
-                    dtype = "GENERAL"
-                division = "GENERAL"
-                for candidate in DIVISIONS:
-                    if candidate in upper:
-                        division = candidate
-                        break
-                clearance = 2 if "RESTRICTED" in upper else 1
-                cur = con.execute("""INSERT INTO documents
-                    (legacy_name,title,doc_type,division,clearance,body,created_at,updated_at)
-                    VALUES(?,?,?,?,?,?,?,?)""",
-                    (path.name, path.stem.replace("_", " "), dtype, division, clearance, body, now_iso(), now_iso()))
-                document_id = cur.lastrowid
-                if dtype == "PERSONNEL":
-                    # Preserve legacy records and populate searchable personnel fields when present.
-                    entries = re.split(r"(?=\[\s*ENTRY\s*#)", body, flags=re.IGNORECASE)
-                    for entry in entries:
-                        code = re.search(r"(?im)^\s*ID:\s*(.+?)\s*$", entry)
-                        name = re.search(r"(?im)^\s*NAME:\s*(.+?)\s*$", entry)
-                        if not code or not name:
-                            continue
-                        def field(pattern):
-                            match = re.search(pattern, entry, flags=re.IGNORECASE | re.MULTILINE)
-                            return match.group(1).strip() if match else ""
-                        legacy_division = field(r"^\s*DIVISION:\s*(.+?)\s*$").upper() or None
-                        legacy_rank = field(r"^\s*CLASSIFICATION:\s*(.+?)\s*$").upper()
-                        if legacy_rank == "RECRUIT":
-                            legacy_rank = "RECRUTA"
-                        if legacy_rank not in RANKS:
-                            legacy_rank = "RECRUTA"
-                        ability = field(r"^\s*ABILITY:\s*(.+?)\s*$")
-                        try:
-                            con.execute("""INSERT OR IGNORE INTO personnel
-                                (document_id,personnel_code,full_name,division,rank,ability,status)
-                                VALUES(?,?,?,?,?,?,?)""",
-                                (document_id, code.group(1).strip(), name.group(1).strip(),
-                                 legacy_division, legacy_rank, ability, "ACTIVE"))
-                        except sqlite3.IntegrityError:
-                            pass
-                imported += 1
-        return imported
 
     def save_template(self, name, doc_type, fields, body_pattern, actor_id):
         name = str(name).strip()
@@ -846,7 +938,7 @@ class LSHDatabase:
         data mutation and its audit record commit or roll back together. Code
         without an open transaction must call :meth:`audit_event` instead.
         """
-        if not isinstance(con, sqlite3.Connection):
+        if not callable(getattr(con, "execute", None)):
             raise TypeError("audit() requires an open database connection; use audit_event() for standalone events")
         con.execute("""INSERT INTO audit_log(actor_id,action,object_type,object_id,details,created_at)
                        VALUES(?,?,?,?,?,?)""",
