@@ -6,9 +6,12 @@ from tkinter import font, messagebox
 from tkinter.scrolledtext import ScrolledText
 import ctypes
 import os
+import re
+import textwrap
+from datetime import datetime
 
 APP_NAME = "LSH DATA BANK"
-BUILD = "8.30.0"
+BUILD = "9.50.0"
 
 
 
@@ -44,7 +47,13 @@ else:
 
 LORE_DIR = BASE_DIR / "lore"
 
-from database import LSHDatabase, DIVISIONS, RANKS, USER_RANKS, CREDIT_GRADES, CLEARANCES, DOC_TYPES
+from database import (
+    ADMIN_ROLES, LSHDatabase, DIVISIONS, RANKS, USER_RANKS,
+    CREDIT_GRADES, CLEARANCES, DOC_TYPES, is_admin_role,
+)
+from postgres_connection import (
+    PostgreSQLConnectionError, check_postgresql_connection, connection_settings,
+)
 
 
 def get_data_dir():
@@ -92,8 +101,6 @@ def ensure_main_window_in_taskbar(window, main=True, resizable=True):
         window.update_idletasks()
         hwnd = int(window.winfo_id())
         user32 = ctypes.windll.user32
-        user32.GetParent.argtypes = [ctypes.c_void_p]
-        user32.GetParent.restype = ctypes.c_void_p
         user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
         user32.GetAncestor.restype = ctypes.c_void_p
         user32.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
@@ -106,44 +113,9 @@ def ensure_main_window_in_taskbar(window, main=True, resizable=True):
         ]
         user32.SetWindowPos.restype = ctypes.c_int
 
-        # Tk's winfo_id() can refer to an inner client HWND. Resolve the
-        # real Win32 top-level HWND by the exact native title first; this is
-        # the HWND whose non-client caption Windows actually paints.
-        target_title = str(window.title())
-        user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
-        user32.FindWindowW.restype = ctypes.c_void_p
-        top_hwnd = user32.FindWindowW(None, target_title)
-        
-        if not top_hwnd:
-            # Fallback: try to find the window by PID and title match
-            import os
-            from ctypes import wintypes
-            target_pid = os.getpid()
-            found = {"hwnd": None}
-            EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
-            user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-            user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-            user32.GetWindowTextW.argtypes = [wintypes.HWND, ctypes.LPWSTR, ctypes.c_int]
-            
-            def _find_top_level(candidate, _lparam):
-                pid = wintypes.DWORD()
-                user32.GetWindowThreadProcessId(candidate, ctypes.byref(pid))
-                if pid.value != target_pid:
-                    return True
-                length = user32.GetWindowTextLengthW(candidate)
-                if length <= 0:
-                    return True
-                buff = ctypes.create_unicode_buffer(length + 1)
-                user32.GetWindowTextW(candidate, buff, length + 1)
-                if buff.value == target_title:
-                    found["hwnd"] = candidate
-                    return False
-                return True
-            user32.EnumWindows(EnumWindowsProc(_find_top_level), 0)
-            if found["hwnd"]:
-                top_hwnd = found["hwnd"]
-            else:
-                top_hwnd = user32.GetAncestor(hwnd, 2) or hwnd
+        # Resolve from this widget's HWND, not the window title: multiple app
+        # instances can have identical dialog titles.
+        top_hwnd = user32.GetAncestor(hwnd, 2) or hwnd
         GWL_STYLE = -16
         GWL_EXSTYLE = -20
         WS_CAPTION = 0x00C00000
@@ -238,7 +210,6 @@ def activate_modal_dialog(dialog, parent=None):
         else:
             dialog.focus_set()
         dialog.grab_set()
-        # Note: Periodic lifting removed to prevent focus interference with input fields
     except tk.TclError:
         pass
 
@@ -340,6 +311,11 @@ def apply_custom_chrome(window, title, main=False, resizable=True):
                      bg=PANEL, fg=GREEN, font=("Consolas", 9, "bold"),
                      anchor="w", padx=12)
     brand.pack(side="left", fill="both", expand=True)
+    if sys.platform == "win32" and not main:
+        try:
+            window.attributes("-alpha", 0.0)
+        except tk.TclError:
+            pass
 
     # The main window starts locked; LSHApplication unlocks it once boot is done.
     window._lsh_drag_locked = bool(main)
@@ -352,6 +328,10 @@ def apply_custom_chrome(window, title, main=False, resizable=True):
         return bool(app is not None and getattr(app, "is_typing", False))
 
     def start_drag(event):
+        if event.widget not in (bar, brand):
+            return "break"
+        if drag_is_locked():
+            return "break"
         # Check if we're dealing with a main window drag operation that should allow unmaximize
         is_main_window_main_drag = (
             hasattr(window, "_lsh_main_window") and
@@ -378,19 +358,37 @@ def apply_custom_chrome(window, title, main=False, resizable=True):
         # Record drag start position
         window._lsh_drag_x = event.x_root - window.winfo_x()
         window._lsh_drag_y = event.y_root - window.winfo_y()
+        if sys.platform == "win32":
+            try:
+                hwnd = int(window.winfo_id())
+                user32 = ctypes.windll.user32
+                from ctypes import wintypes
+                user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+                user32.GetAncestor.restype = ctypes.c_void_p
+                user32.ReleaseCapture.argtypes = []
+                user32.ReleaseCapture.restype = wintypes.BOOL
+                user32.SendMessageW.argtypes = [
+                    wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+                ]
+                user32.SendMessageW.restype = ctypes.c_ssize_t
+                top_hwnd = user32.GetAncestor(hwnd, 2) or hwnd
+                user32.ReleaseCapture()
+                user32.SendMessageW(top_hwnd, 0x00A1, 2, 0)
+                return "break"
+            except (AttributeError, ctypes.ArgumentError, OSError, OverflowError,
+                    TypeError, tk.TclError, ValueError):
+                pass
 
     def drag_window(event):
-        # Geometry-based dragging is retained only for custom-framed dialogs;
-        # the main Windows window uses native moving above for smooth redraw.
         if not drag_is_locked() and getattr(window, "_lsh_drag_x", None) is not None:
+            # Geometry-based movement is retained for non-Windows windows.
             x = event.x_root - window._lsh_drag_x
             y = event.y_root - window._lsh_drag_y
             window.geometry(f"+{x}+{y}")
 
     for item in (bar, brand):
         item.bind("<ButtonPress-1>", start_drag)
-        if sys.platform != "win32":
-            item.bind("<B1-Motion>", drag_window)
+        item.bind("<B1-Motion>", drag_window)
         if main:
             item.bind("<Double-Button-1>",
                       lambda _e: None if drag_is_locked() else toggle_maximize())
@@ -466,6 +464,7 @@ def apply_custom_chrome(window, title, main=False, resizable=True):
             try:
                 if window.winfo_exists():
                     ensure_main_window_in_taskbar(window, main=True, resizable=resizable)
+                    window.attributes("-alpha", 1.0)
             except tk.TclError:
                 pass
 
@@ -484,11 +483,12 @@ def apply_custom_chrome(window, title, main=False, resizable=True):
                 try:
                     if window.winfo_exists():
                         ensure_main_window_in_taskbar(window, main=False, resizable=resizable)
+                        window.attributes("-alpha", 1.0)
                 except tk.TclError:
                     pass
-            # One-time frame application is more stable than mutating HWND
-            # styles again every time a modal window is mapped.
-            window.after_idle(refresh_dialog_frame)
+            # Apply styles after Windows maps the native HWND; applying them
+            # before mapping can leave the OS caption visible above our titlebar.
+            window.bind("<Map>", lambda _event: window.after_idle(refresh_dialog_frame), add="+")
 
     if resizable:
         # Borderless resize targets: broad enough to grab, but kept at the
@@ -500,8 +500,6 @@ def apply_custom_chrome(window, title, main=False, resizable=True):
             ("s", "sb_v_double_arrow", dict(relx=0, rely=1, relwidth=1, height=2, y=-2)),
             ("w", "sb_h_double_arrow", dict(relx=0, rely=0, relheight=1, width=2)),
             ("e", "sb_h_double_arrow", dict(relx=1, rely=0, relheight=1, width=2, x=-2)),
-            ("nw", "size_nw_se", dict(relx=0, rely=0, width=8, height=8)),
-            ("ne", "size_ne_sw", dict(relx=1, rely=0, width=8, height=8, x=-8)),
             ("sw", "size_ne_sw", dict(relx=0, rely=1, width=8, height=8, y=-8)),
             ("se", "size_nw_se", dict(relx=1, rely=1, width=8, height=8, x=-8, y=-8)),
         ]
@@ -539,7 +537,8 @@ def apply_custom_chrome(window, title, main=False, resizable=True):
         def end_resize(_event=None):
             window._lsh_resize_direction = ""
         for direction, cursor, place_args in specs:
-            handle = tk.Frame(window, bg=BG, cursor=cursor, bd=0, highlightthickness=0)
+            handle = tk.Frame(window, bg=window.cget("bg"), cursor=cursor,
+                              bd=0, highlightthickness=0)
             handle.place(**place_args)
             handle.bind("<ButtonPress-1>", lambda e, d=direction: begin_resize(e, d))
             handle.bind("<B1-Motion>", move_resize)
@@ -717,11 +716,15 @@ def create_themed_scrollbar(parent, widget, width=12):
 
 class LSHForm:
     """Compact, themed form matching the LSH terminal palette."""
-    def __init__(self, parent, title, subtitle, fields, width=720, height=620):
+    def __init__(self, parent, title, subtitle, fields, width=720, height=620,
+                 body_pattern=None, body_context=None):
         self.parent = parent
         self.fields = fields
         self.result = None
         self.widgets = {}
+        self.body_pattern = body_pattern
+        self.body_context = body_context or {}
+        self._body_user_edited = False
         self.dialog = tk.Toplevel(parent)
         self.dialog.title(f"LSH // {title}")
         apply_window_icon(self.dialog)
@@ -843,6 +846,8 @@ class LSHForm:
             key = field["key"]
             label = field.get("label", key.replace("_", " ").title())
             kind = field.get("type", "text")
+            if kind == "text" and field.get("large_text"):
+                kind = "multiline"
             span = field.get("span", 1)
             if span == 2:
                 if col == 1:
@@ -860,8 +865,16 @@ class LSHForm:
             cell = tk.Frame(content, bg=PANEL, padx=12, pady=7)
             cell.grid(row=grid_row, column=grid_col, columnspan=2 if span == 2 else 1,
                       sticky="nsew", padx=0, pady=0)
-            tk.Label(cell, text=label.upper(), bg=PANEL, fg=CYAN,
-                     font=("Consolas", 8, "bold"), anchor="w").pack(fill="x", pady=(0, 5))
+            field_header = tk.Frame(cell, bg=PANEL)
+            field_header.pack(fill="x", pady=(0, 5))
+            tk.Label(field_header, text=label.upper(), bg=PANEL, fg=CYAN,
+                     font=("Consolas", 8, "bold"), anchor="w").pack(side="left")
+            if key == "body" and body_pattern is not None:
+                tk.Button(field_header, text="REFRESH BODY",
+                          command=self._refresh_generated_body, bg=PANEL_LIGHT,
+                          fg=WHITE, activebackground=GREEN_DIM, relief="flat",
+                          font=("Consolas", 8, "bold"), padx=8, pady=3,
+                          cursor="hand2").pack(side="right")
             if kind == "multiline":
                 widget = ScrolledText(cell, height=field.get("height", 8), bg=BG, fg=WHITE,
                                       insertbackground=GREEN, selectbackground="#24553D",
@@ -882,7 +895,7 @@ class LSHForm:
                 widget.pack(fill="x")
                 self.widgets[key] = (kind, value)
             else:
-                show = ""
+                show = "*" if kind == "password" else ""
                 widget = tk.Entry(cell, bg=BG, fg=WHITE, insertbackground=GREEN,
                                   selectbackground="#24553D", relief="flat", bd=0,
                                   font=("Consolas", 10), show=show, takefocus=1)
@@ -918,14 +931,20 @@ class LSHForm:
                   activebackground=GREEN, activeforeground=BG, relief="flat",
                   font=("Consolas", 9, "bold"), padx=16, pady=8, cursor="hand2").pack(side="right")
         self.dialog.bind("<Escape>", lambda _e: self.cancel())
-        self.dialog.bind("<Return>", lambda _e: self.accept())
+        self.dialog.bind("<Return>", self._handle_return)
         self.dialog.bind("<Control-Return>", lambda _e: self.accept())
+        self._bind_body_pattern_updates()
+        if body_pattern is not None:
+            self._refresh_generated_body()
         self.dialog.update_idletasks()
         x = parent.winfo_rootx() + max(0, (parent.winfo_width() - self.dialog.winfo_width()) // 2)
         y = parent.winfo_rooty() + max(0, (parent.winfo_height() - self.dialog.winfo_height()) // 2)
+        x = min(max(0, x), max(0, self.dialog.winfo_screenwidth() - self.dialog.winfo_width()))
+        y = min(max(0, y), max(0, self.dialog.winfo_screenheight() - self.dialog.winfo_height()))
         self.dialog.geometry(f"+{x}+{y}")
         activate_modal_dialog(self.dialog, self.parent)
-        first = next((v[1] for k, v in self.widgets.items() if v[0] in ("text", "password", "number")), None)
+        first = next((v[1] for k, v in self.widgets.items()
+                      if v[0] in ("text", "password", "number", "document_number", "multiline")), None)
         if first is not None:
             self.dialog.after(75, lambda w=first: w.focus_set() if w.winfo_exists() else None)
 
@@ -940,11 +959,19 @@ class LSHForm:
             if focused is not None:
                 # Check if the focused widget is one of our input fields
                 for widget_info in self.widgets.values():
-                    if widget_info[0] in ("text", "password", "number") and widget_info[1] == focused:
+                    widget = widget_info[1]
+                    is_same_widget = focused == widget
+                    try:
+                        is_child_widget = str(focused).startswith(str(widget) + ".")
+                    except (AttributeError, tk.TclError):
+                        is_child_widget = False
+                    if (widget_info[0] in ("text", "password", "number", "document_number", "multiline")
+                            and (is_same_widget or is_child_widget)):
                         # Already an input field has focus, do nothing
                         return
             # If not, set focus to the first input field
-            first = next((v[1] for k, v in self.widgets.items() if v[0] in ("text", "password", "number")), None)
+            first = next((v[1] for k, v in self.widgets.items()
+                          if v[0] in ("text", "password", "number", "document_number", "multiline")), None)
             if first is not None and first.winfo_exists():
                 first.focus_set()
         except (tk.TclError, StopIteration):
@@ -964,11 +991,14 @@ class LSHForm:
             if field.get("required") and not str(value).strip():
                 self.show_error(f"{field.get('label', key)} is required.")
                 return
-            if kind == "number" and str(value).strip():
+            if kind in ("number", "document_number") and str(value).strip():
                 try:
                     value = int(value)
                 except ValueError:
                     self.show_error(f"{field.get('label', key)} must be a whole number.")
+                    return
+                if kind == "document_number" and value < 1:
+                    self.show_error(f"{field.get('label', key)} must be a positive document number.")
                     return
                 if field.get("min") is not None and value < field["min"]:
                     self.show_error(f"{field.get('label', key)} must be at least {field['min']}.")
@@ -980,6 +1010,67 @@ class LSHForm:
         self.result = values
         self._unbind_form_mousewheel()
         close_modal_dialog(self.dialog, self.parent)
+
+    def _handle_return(self, _event=None):
+        if isinstance(self.dialog.focus_get(), tk.Text):
+            return "break"
+        self.accept()
+        return "break"
+
+    def _bind_body_pattern_updates(self):
+        if self.body_pattern is None or "body" not in self.widgets:
+            return
+        for key, (kind, widget) in self.widgets.items():
+            if key == "body":
+                widget.bind("<KeyRelease>", self._mark_body_user_edited, add="+")
+                widget.bind("<<Paste>>", self._mark_body_user_edited, add="+")
+                widget.bind("<<Cut>>", self._mark_body_user_edited, add="+")
+            elif kind == "choice":
+                widget.trace_add("write", lambda *_args: self._schedule_body_refresh())
+            elif kind in ("multiline", "text", "password", "number", "document_number"):
+                widget.bind("<KeyRelease>", lambda _event: self._schedule_body_refresh(), add="+")
+                widget.bind("<FocusOut>", lambda _event: self._schedule_body_refresh(), add="+")
+
+    def _mark_body_user_edited(self, _event=None):
+        self._body_user_edited = True
+
+    def _schedule_body_refresh(self):
+        if self.body_pattern is None or self._body_user_edited:
+            return
+        try:
+            self.dialog.after_idle(self._refresh_generated_body)
+        except tk.TclError:
+            pass
+
+    def _refresh_generated_body(self):
+        body_widget = self.widgets.get("body", (None, None))[1]
+        if body_widget is None or self.body_pattern is None:
+            return
+        context = {}
+        for key, (kind, widget) in self.widgets.items():
+            if key == "body":
+                continue
+            if kind == "multiline":
+                context[key] = widget.get("1.0", "end-1c")
+            else:
+                context[key] = widget.get()
+        context.update(self.body_context)
+        if "clearance" in context:
+            try:
+                clearance = int(str(context["clearance"]).split(" - ", 1)[0].strip())
+                context["clearance"] = clearance
+                context["clearance_name"] = CLEARANCES.get(clearance, "")
+            except ValueError:
+                context["clearance_name"] = ""
+        if "template_name" in context and "division" in context:
+            context["database_path"] = (
+                f"{context['division']}/{context['template_name'].upper().replace(' ', '_')}"
+            )
+        rendered = render_body_pattern(self.body_pattern, context, self.fields)
+        self._body_user_edited = False
+        body_widget.delete("1.0", "end")
+        body_widget.insert("1.0", rendered)
+        body_widget.edit_modified(False)
 
     def _unbind_form_mousewheel(self):
         # Avoid leaving this form's scrolling callback active after it closes.
@@ -1030,8 +1121,114 @@ class LSHForm:
         return self.result
 
 
-def themed_form(parent, title, subtitle, fields, width=720, height=620):
-    return LSHForm(parent, title, subtitle, fields, width, height).show()
+def themed_form(parent, title, subtitle, fields, width=720, height=620,
+                body_pattern=None, body_context=None):
+    return LSHForm(parent, title, subtitle, fields, width, height,
+                   body_pattern=body_pattern, body_context=body_context).show()
+
+
+def render_body_pattern(pattern, context, fields=()):
+    context = dict(context)
+    for field in fields:
+        indent = int(field.get("indent", 0) or 0)
+        key = field.get("key")
+        if indent and key in context:
+            prefix = " " * indent
+            context[key] = textwrap.indent(str(context[key]), prefix, lambda line: bool(line.strip()))
+    return re.sub(
+        r"\{([a-zA-Z][a-zA-Z0-9_]*)\}",
+        lambda match: str(context.get(match.group(1), "")),
+        pattern,
+    )
+
+
+def all_fields_test_template():
+    """Return a representative template for exercising every custom field type."""
+    return {
+        "name": "ALLFIELDSTEST",
+        "fields": [
+            {"key": "text_unindented", "label": "Text (0 spaces)", "type": "text",
+             "default": "Single line, no indentation"},
+            {"key": "text_indent_2", "label": "Text (2 spaces)", "type": "text",
+             "default": "Single line, two spaces", "indent": 2},
+            {"key": "text_indent_4", "label": "Text (4 spaces)", "type": "text",
+             "default": "Single line, four spaces", "indent": 4},
+            {"key": "text_indent_8", "label": "Text (8 spaces)", "type": "text",
+             "default": "Single line, eight spaces", "indent": 8},
+            {"key": "large_text_unindented", "label": "Large text (0 spaces)",
+             "type": "multiline", "default": "First line\nSecond line", "height": 5},
+            {"key": "large_text_indent_2", "label": "Large text (2 spaces)",
+             "type": "multiline", "default": "First line\nSecond line", "height": 5, "indent": 2},
+            {"key": "large_text_indent_4", "label": "Large text (4 spaces)",
+             "type": "multiline", "default": "First line\nSecond line", "height": 5, "indent": 4},
+            {"key": "large_text_indent_8", "label": "Large text (8 spaces)",
+             "type": "multiline", "default": "First line\nSecond line", "height": 5, "indent": 8},
+            {"key": "quantity", "label": "Whole number", "type": "number", "default": "42"},
+            {"key": "record_number", "label": "Document number",
+             "type": "document_number", "required": True},
+            {"key": "classification", "label": "Choice",
+             "type": "choice", "options": ["STANDARD", "RESTRICTED", "CONFIDENTIAL",
+                                            "CLASSIFIED", "TOP SECRET"],
+             "default": "RESTRICTED"},
+            {"key": "optional_choice", "label": "Choice (empty default)",
+             "type": "choice", "options": ["Option A", "Option B", "Option C"],
+             "default": ""},
+        ],
+        "body_pattern": (
+            "ALL FIELD TYPES TEST\n"
+            "Text (0): {text_unindented}\n"
+            "Text (2): {text_indent_2}\n"
+            "Text (4): {text_indent_4}\n"
+            "Text (8): {text_indent_8}\n"
+            "Large text (0): {large_text_unindented}\n"
+            "Large text (2): {large_text_indent_2}\n"
+            "Large text (4): {large_text_indent_4}\n"
+            "Large text (8): {large_text_indent_8}\n"
+            "Number: {quantity}\n"
+            "Document number: {record_number}\n"
+            "Choice: {classification}\n"
+            "Choice (empty default): {optional_choice}\n"
+            "Timestamp: {timestamp}\n"
+        ),
+    }
+
+
+def format_document_body(body, width=88):
+    formatted = []
+    for line in body.splitlines():
+        if not line.strip():
+            formatted.append("")
+            continue
+        indentation = line[:len(line) - len(line.lstrip(" "))]
+        content = line[len(indentation):]
+        wrapper = textwrap.TextWrapper(
+            width=max(width, len(indentation) + 1),
+            initial_indent=indentation,
+            subsequent_indent=indentation,
+            break_long_words=False,
+            break_on_hyphens=False,
+        )
+        formatted.append(wrapper.fill(content))
+    return "\n".join(formatted)
+
+
+def audit_display_identity(username, role, details, viewer_role):
+    """Hide the MOON role and actor identity from other audit-log viewers."""
+    details = details or ""
+    if str(role).upper() == "MOON" and str(viewer_role).upper() != "MOON":
+        return "CLASSIFIED", details.replace("role=MOON", "role=CLASSIFIED")
+    if str(viewer_role).upper() != "MOON":
+        details = details.replace("role=MOON", "role=CLASSIFIED")
+    return username or ("SYSTEM" if role is None else "Unknown"), details
+
+
+def find_duplicate_field_key(fields, key, editing_index=None):
+    key_folded = key.casefold()
+    return next(
+        (index for index, field in enumerate(fields)
+         if index != editing_index and str(field.get("key", "")).casefold() == key_folded),
+        None,
+    )
 
 
 class TemplateBuilderForm:
@@ -1046,7 +1243,15 @@ class TemplateBuilderForm:
 
         # Load existing template if editing
         if existing_template:
-            self.fields = existing_template.get("fields", []).copy()
+            self.fields = []
+            for saved_field in existing_template.get("fields", []):
+                if str(saved_field.get("key", "")).casefold() == "body":
+                    continue
+                field = dict(saved_field)
+                if field.get("large_text"):
+                    field["type"] = "multiline"
+                field.pop("large_text", None)
+                self.fields.append(field)
             self.body_pattern = existing_template.get("body_pattern", "")
 
         self.dialog = tk.Toplevel(parent)
@@ -1068,6 +1273,8 @@ class TemplateBuilderForm:
         self.dialog.update_idletasks()
         x = parent.winfo_rootx() + max(0, (parent.winfo_width() - self.dialog.winfo_width()) // 2)
         y = parent.winfo_rooty() + max(0, (parent.winfo_height() - self.dialog.winfo_height()) // 2)
+        x = min(max(0, x), max(0, self.dialog.winfo_screenwidth() - self.dialog.winfo_width()))
+        y = min(max(0, y), max(0, self.dialog.winfo_screenheight() - self.dialog.winfo_height()))
         self.dialog.geometry(f"+{x}+{y}")
         activate_modal_dialog(self.dialog, self.parent)
 
@@ -1182,7 +1389,6 @@ class TemplateBuilderForm:
         fields_frame = tk.Frame(content, bg=PANEL,
                                 highlightbackground=GREEN_DIM, highlightthickness=1)
         fields_frame.pack(fill="x", pady=(0, 10))
-        # fields_frame.pack_propagate(False)  # Removed to allow natural resizing
         fields_header = tk.Frame(fields_frame, bg=PANEL_LIGHT, height=34)
         fields_header.pack(fill="x")
         fields_header.pack_propagate(False)
@@ -1204,18 +1410,18 @@ class TemplateBuilderForm:
         fields_scrollbar = create_themed_scrollbar(list_frame, self.fields_listbox)
         fields_scrollbar.pack(side="right", fill="y")
 
-        field_btn_frame = tk.Frame(fields_frame, bg=PANEL)
+        field_btn_frame = tk.Frame(fields_frame, bg=PANEL, height=42)
         field_btn_frame.pack(fill="x", padx=5, pady=(0, 4))
         field_btn_frame.pack_propagate(False)
         self.edit_button = tk.Button(field_btn_frame, text="EDIT SELECTED", command=self._edit_field,
                                      bg=PANEL_LIGHT, fg=WHITE, activebackground=GREEN_DIM,
-                                     relief="flat", font=("Consolas", 8, "bold"),
-                                     padx=12, pady=4, cursor="hand2", state="disabled")
+                                     relief="flat", font=("Consolas", 9, "bold"),
+                                     padx=14, pady=6, cursor="hand2", state="disabled")
         self.edit_button.pack(side="left", padx=(0, 5))
         self.remove_button = tk.Button(field_btn_frame, text="REMOVE SELECTED", command=self._remove_field,
                                        bg=PANEL_LIGHT, fg=WHITE, activebackground="#7B2929",
-                                       relief="flat", font=("Consolas", 8, "bold"),
-                                       padx=12, pady=4, cursor="hand2", state="disabled")
+                                       relief="flat", font=("Consolas", 9, "bold"),
+                                       padx=14, pady=6, cursor="hand2", state="disabled")
         self.remove_button.pack(side="left", padx=5)
 
         body_frame = tk.Frame(content, bg=PANEL, height=190,
@@ -1229,6 +1435,8 @@ class TemplateBuilderForm:
                  font=("Consolas", 10, "bold"), anchor="w").pack(side="left", padx=10)
         tk.Button(body_header, text="INSERT PLACEHOLDER", command=self._insert_placeholder_menu,
                   bg=GREEN_DIM, fg=WHITE, activebackground=GREEN,
+                  activeforeground=BG, highlightthickness=1,
+                  highlightbackground=GREEN_DIM,
                   relief="flat", font=("Consolas", 8, "bold"),
                   padx=10, pady=5, cursor="hand2").pack(side="right", padx=10, pady=3)
         body_text_frame = tk.Frame(body_frame, bg=PANEL)
@@ -1321,9 +1529,7 @@ class TemplateBuilderForm:
         apply_custom_chrome(dialog, title, resizable=False)
         dialog.transient(self.dialog)
         dialog.resizable(False, False)
-        # The old 400x300 dialog put its action row below the client area,
-        # especially after selecting Choice.  Leave a real footer hit area.
-        dialog.geometry("540x500")
+        dialog.geometry("560x560")
 
         form = tk.Frame(dialog, bg=BG, padx=16, pady=12)
         form.pack(fill="both", expand=True)
@@ -1352,14 +1558,17 @@ class TemplateBuilderForm:
         type_var = tk.StringVar(value=original.get("type", "text"))
         type_frame = tk.Frame(form, bg=BG)
         type_frame.grid(row=5, column=0, sticky="ew", pady=(0, 5))
-        for text, value in (("Text", "text"), ("Number", "number"),
-                            ("Multiple Line", "multiline"),
-                            ("Choice (Options)", "choice")):
+        field_types = (("Text", "text"), ("Large Text", "multiline"),
+                       ("Number", "number"),
+                       ("Document Number", "document_number"),
+                       ("Choice (Options)", "choice"))
+        for radio_index, (text, value) in enumerate(field_types):
             tk.Radiobutton(type_frame, text=text, variable=type_var, value=value,
                            bg=BG, fg=WHITE, activebackground=BG,
                            activeforeground=GREEN, selectcolor=BG,
-                           font=("Consolas", 9), takefocus=1).pack(
-                               side="left", padx=(0, 14))
+                           font=("Consolas", 9), takefocus=1).grid(
+                               row=radio_index // 2, column=radio_index % 2, sticky="w",
+                               padx=(0, 14), pady=2)
 
         options_frame = tk.Frame(form, bg=PANEL,
                                  highlightbackground=GREEN_DIM, highlightthickness=1)
@@ -1382,20 +1591,95 @@ class TemplateBuilderForm:
         toggle_options()
 
         add_label("Default value", 7)
-        default_entry = tk.Entry(form, bg=PANEL, fg=WHITE, insertbackground=GREEN,
-                                 relief="flat", bd=0, font=("Consolas", 10),
-                                 takefocus=1, cursor="xterm")
-        default_entry.grid(row=8, column=0, sticky="ew", ipady=6, pady=(0, 5))
+        default_frame = tk.Frame(form, bg=BG)
+        default_frame.grid(row=8, column=0, sticky="ew", pady=(0, 5))
+        default_entry = tk.Entry(default_frame, bg=PANEL, fg=WHITE,
+                                 insertbackground=GREEN, relief="flat", bd=0,
+                                 font=("Consolas", 10), takefocus=1, cursor="xterm")
+        default_entry.pack(fill="x", ipady=6)
         default_entry.insert(0, str(original.get("default", "")))
+        default_choice = tk.StringVar(value=str(original.get("default", "")))
+        default_menu = tk.OptionMenu(default_frame, default_choice, "")
+        default_menu.configure(
+            bg=PANEL_LIGHT, fg=WHITE, activebackground=GREEN_DIM,
+            activeforeground=WHITE, relief="flat", bd=0,
+            highlightthickness=1, highlightbackground=GREEN_DIM,
+            font=("Consolas", 9), cursor="hand2",
+        )
+        default_menu["menu"].configure(
+            bg=PANEL_LIGHT, fg=WHITE, activebackground=GREEN_DIM,
+            activeforeground=WHITE, font=("Consolas", 9), relief="flat", bd=0,
+        )
+
+        def update_choice_defaults(*_args):
+            choices = list(dict.fromkeys(
+                item.strip() for item in options_entry.get().split(",") if item.strip()
+            ))
+            menu = default_menu["menu"]
+            menu.delete(0, "end")
+            menu.add_command(label="(leave empty)", command=lambda: default_choice.set(""))
+            for choice in choices:
+                menu.add_command(label=choice, command=lambda value=choice: default_choice.set(value))
+            if default_choice.get() not in choices:
+                default_choice.set("")
+            if type_var.get() == "choice":
+                default_entry.pack_forget()
+                default_menu.pack(fill="x")
+            else:
+                default_menu.pack_forget()
+                default_entry.pack(fill="x", ipady=6)
+
+        type_var.trace_add("write", update_choice_defaults)
+        options_entry.bind("<KeyRelease>", update_choice_defaults, add="+")
+        update_choice_defaults()
+
+        indent_var = tk.BooleanVar(value=bool(original.get("indent", 0)))
+        indent_width = tk.StringVar(value=str(original.get("indent", 4) or 4))
+
+        text_options = tk.Frame(form, bg=BG)
+        text_options.grid(row=9, column=0, sticky="ew", pady=(4, 2))
+        indent_check = tk.Checkbutton(
+            text_options, text="Indent field in document", variable=indent_var,
+            bg=BG, fg=WHITE, activebackground=BG, activeforeground=GREEN,
+            selectcolor=BG, font=("Consolas", 9), takefocus=1,
+        )
+        indent_check.pack(side="left")
+        indent_width_label = tk.Label(
+            text_options, text="Spaces", bg=BG, fg=MUTED,
+            font=("Consolas", 8),
+        )
+        indent_width_label.pack(side="left", padx=(10, 4))
+        indent_menu = tk.OptionMenu(text_options, indent_width, "2", "4", "8")
+        indent_menu.configure(
+            bg=PANEL_LIGHT, fg=WHITE, activebackground=GREEN_DIM,
+            activeforeground=WHITE, relief="flat", bd=0,
+            highlightthickness=1, highlightbackground=GREEN_DIM,
+            font=("Consolas", 9), cursor="hand2",
+        )
+        indent_menu["menu"].configure(
+            bg=PANEL_LIGHT, fg=WHITE, activebackground=GREEN_DIM,
+            activeforeground=WHITE, font=("Consolas", 9),
+            relief="flat", bd=0,
+        )
+        indent_menu.pack(side="left")
+
+        def update_text_options(*_args):
+            if type_var.get() in ("text", "multiline"):
+                text_options.grid()
+            else:
+                text_options.grid_remove()
+
+        type_var.trace_add("write", update_text_options)
+        update_text_options()
 
         required_var = tk.BooleanVar(value=bool(original.get("required", False)))
         tk.Checkbutton(form, text="Required", variable=required_var, bg=BG,
                        fg=WHITE, activebackground=BG, activeforeground=GREEN,
                        selectcolor=BG, font=("Consolas", 9), takefocus=1).grid(
-                           row=9, column=0, sticky="w", pady=(5, 8))
+                           row=11, column=0, sticky="w", pady=(5, 8))
 
         buttons = tk.Frame(form, bg=BG)
-        buttons.grid(row=10, column=0, sticky="ew", pady=(8, 0))
+        buttons.grid(row=12, column=0, sticky="ew", pady=(8, 0))
         buttons.columnconfigure(0, weight=1)
 
         def finish():
@@ -1412,14 +1696,18 @@ class TemplateBuilderForm:
                     parent=dialog,
                 )
                 return
-            key_folded = key.casefold()
-            if any(i != index and str(field.get("key", "")).casefold() == key_folded
-                   for i, field in enumerate(self.fields)):
+            if key.casefold() == "body":
+                messagebox.showerror("Error", "'body' is reserved; use the Body Pattern editor instead.", parent=dialog)
+                return
+            if find_duplicate_field_key(self.fields, key, index) is not None:
                 messagebox.showerror("Error", f"A field with key '{key}' already exists", parent=dialog)
                 return
             field = {"key": key, "label": label, "type": type_var.get(),
                      "required": bool(required_var.get())}
-            default = default_entry.get().strip()
+            if type_var.get() in ("text", "multiline") and indent_var.get():
+                field["indent"] = int(indent_width.get())
+            default = (default_choice.get().strip() if field["type"] == "choice"
+                       else default_entry.get().strip())
             if default:
                 field["default"] = default
             if field["type"] == "choice":
@@ -1479,6 +1767,8 @@ class TemplateBuilderForm:
         required = " (req)" if field.get("required") else ""
         if field_type == "choice":
             return f"{label}: choice [{', '.join(field.get('options', []))}]{required}"
+        if field_type == "document_number":
+            return f"{label}: document number{required}"
         return f"{label}: {field_type}{required}"
 
     def _remove_field(self):
@@ -1503,31 +1793,22 @@ class TemplateBuilderForm:
         self._update_preview()
 
     def _insert_placeholder_menu(self):
-        """Show menu to insert a placeholder into body pattern."""
-        # Create a simple menu
-        menu = tk.Menu(self.dialog, tearoff=0)
-        menu.add_command(label="Insert {title}",
-                        command=lambda: self._insert_text("{title}"))
-        menu.add_command(label="Insert {body}",
-                        command=lambda: self._insert_text("{body}"))
-        menu.add_separator()
-
-        # Add field placeholders
-        if self.fields:
-            menu.add_separator()
-            # Tk menus do not provide add_label; use a disabled command as a
-            # non-interactive section heading instead.
-            menu.add_command(label="Field Placeholders:", state="disabled")
-            for field in self.fields:
-                placeholder = "{" + field["key"] + "}"
-                menu.add_command(label=placeholder,
-                               command=lambda p=placeholder: self._insert_text(p))
-
-        # Try to show the menu near the cursor
-        try:
-            menu.tk_popup(self.dialog.winfo_pointerx(), self.dialog.winfo_pointery())
-        finally:
-            menu.grab_release()
+        """Open a themed menu of body-pattern placeholders."""
+        menu = tk.Menu(
+            self.dialog, tearoff=0, bg=PANEL_LIGHT, fg=WHITE,
+            activebackground=GREEN_DIM, activeforeground=WHITE,
+            font=("Consolas", 9), relief="flat", bd=0,
+        )
+        options = [("title", "DOCUMENT TITLE")]
+        options.extend((field["key"], field.get("label", field["key"]).upper())
+                       for field in self.fields)
+        options.append(("timestamp", "CURRENT TIMESTAMP"))
+        for key, label in options:
+            menu.add_command(
+                label=f"{{{key}}}  {label}",
+                command=lambda value=key: self._insert_text("{" + value + "}"),
+            )
+        menu.tk_popup(self.dialog.winfo_pointerx(), self.dialog.winfo_pointery())
 
     def _insert_text(self, text):
         """Insert text at current cursor position in body text."""
@@ -1561,9 +1842,11 @@ class TemplateBuilderForm:
                     sample_data[key] = "42"
                 elif ftype == "choice":
                     opts = field.get("options", [])
-                    sample_data[key] = opts[0] if opts else "Option1"
+                    default = field.get("default")
+                    sample_data[key] = default if default in opts else (opts[0] if opts else "Option1")
                 else:
                     sample_data[key] = f"Sample {key}"
+            sample_data["timestamp"] = datetime.now().strftime("%d/%m/%Y %I:%M %p")
 
             # Add default samples for common fields if not present
             if "title" not in sample_data:
@@ -1571,12 +1854,10 @@ class TemplateBuilderForm:
             if "body" not in sample_data:
                 sample_data["body"] = "This is sample body text.\nIt can have multiple lines.\n\nWith a blank line."
 
-            # Simple placeholder replacement (basic implementation)
             import re
             preview = pattern
-            # Find all {field} placeholders
             placeholders = re.findall(r'\{([a-zA-Z][a-zA-Z0-9_]*)\}', pattern)
-            for placeholder in set(placeholders):  # Unique placeholders
+            for placeholder in set(placeholders):
                 key = placeholder
                 if key in sample_data:
                     preview = preview.replace("{" + key + "}", str(sample_data[key]))
@@ -1607,9 +1888,7 @@ class TemplateBuilderForm:
             messagebox.showerror("Error", "Template name must start with a letter and contain only letters, numbers, and underscores", parent=self.dialog)
             return
 
-        # Duplicate checks belong to template_command, which owns the database
-        # session and can also handle a rename during EDIT.  Keeping database
-        # access out of this view avoids the old undefined self.db failure.
+        # The command handler owns database writes and rename duplicate checks.
         if not self.fields:
             messagebox.showerror("Error", "Add at least one field to the template", parent=self.dialog)
             return
@@ -1715,6 +1994,9 @@ class LSHApplication:
         self.pending_text = ""
         self.pending_tags = []
         self.pending_index = 0
+        self.command_history = []
+        self.command_history_index = None
+        self.command_history_draft = ""
         self.db = get_database()
         self.db.import_lore(LORE_DIR)
         self.current_user = None
@@ -1729,12 +2011,6 @@ class LSHApplication:
 
         self.root.protocol("WM_DELETE_WINDOW", self.close_application)
         self.root._lsh_close_callback = self.close_application
-        # One delayed pass covers Windows builds that expose the final HWND
-        # only after the first map.  Reapplying Win32 styles at several timers
-        # made restore/maximize races possible while the user was moving the
-        # window; apply_custom_chrome already schedules the initial idle pass.
-        if sys.platform == "win32":
-            self.root.after(120, self._refresh_native_frame)
         self.root.after(350, self.boot_sequence)
         # Schedule periodic storage status updates (every 30 seconds)
         self.root.after(30000, self._update_storage_periodically)
@@ -1742,20 +2018,16 @@ class LSHApplication:
     def _update_storage_periodically(self):
         """Periodically update the storage status."""
         self.update_storage_status()
+        try:
+            self.db.purge_expired_deleted_documents()
+        except Exception as exc:
+            self.write(f"[ERROR] Trash retention cleanup failed: {exc}\n", "error")
         # Schedule next update
         self.root.after(30000, self._update_storage_periodically)
 
     def unlock_window_drag(self):
         try:
             self.root._lsh_drag_locked = False
-        except tk.TclError:
-            pass
-
-    def _refresh_native_frame(self):
-        """Reapply the Windows frame style after the main window is mapped."""
-        try:
-            if self.root.winfo_exists():
-                ensure_main_window_in_taskbar(self.root, main=True, resizable=True)
         except tk.TclError:
             pass
 
@@ -1903,8 +2175,6 @@ class LSHApplication:
             sticky="ew",
         )
 
-        # The old "CLASSIFIED ARCHIVE VIEWER" placeholder is replaced with
-        # a compact operator identity panel that updates on login/logout.
         session_panel = tk.Frame(archive_header, bg=PANEL_LIGHT)
         session_panel.pack(side="left", fill="x", expand=True, padx=(14, 8), pady=8)
 
@@ -2061,6 +2331,8 @@ class LSHApplication:
             "<Return>",
             self.handle_command,
         )
+        self.command_entry.bind("<Up>", self._recall_command)
+        self.command_entry.bind("<Down>", self._recall_command)
 
         # ================= FOOTER =================
 
@@ -2338,10 +2610,67 @@ class LSHApplication:
         self.output.see("end")
         self.output.configure(state="disabled")
 
+    def _recall_command(self, event):
+        if not self.command_history:
+            return "break"
+        if event.keysym == "Up":
+            if self.command_history_index is None:
+                self.command_history_draft = self.command_entry.get()
+                self.command_history_index = len(self.command_history)
+            if self.command_history_index > 0:
+                self.command_history_index -= 1
+            recalled = self.command_history[self.command_history_index]
+        else:
+            if self.command_history_index is None:
+                return "break"
+            self.command_history_index += 1
+            if self.command_history_index >= len(self.command_history):
+                self.command_history_index = None
+                recalled = self.command_history_draft
+            else:
+                recalled = self.command_history[self.command_history_index]
+        self.command_entry.delete(0, tk.END)
+        self.command_entry.insert(0, recalled)
+        self.command_entry.icursor(tk.END)
+        return "break"
+
     def clear_output(self):
         self.output.configure(state="normal")
         self.output.delete("1.0", "end")
         self.output.configure(state="disabled")
+
+    def database_command(self, argument=""):
+        action = argument.strip().upper() or "STATUS"
+        if action == "STATUS":
+            try:
+                dsn, _sslmode, _sslrootcert = connection_settings()
+            except ValueError as exc:
+                self.write(f"[ERROR] {exc}\n", "error")
+                return
+            state = "configured" if dsn else "not configured"
+            self.write(
+                "\nDATABASE CONNECTION STATUS\n"
+                f"  Active application storage: LOCAL SQLITE\n"
+                f"  PostgreSQL connection: {state}\n"
+                "  PostgreSQL connection checks do not migrate or switch stored data.\n",
+                "info",
+            )
+        elif action == "CONNECT":
+            try:
+                info = check_postgresql_connection()
+            except (PostgreSQLConnectionError, ValueError) as exc:
+                self.write(f"[ERROR] {exc}\n", "error")
+                return
+            self.write(
+                "[SUCCESS] PostgreSQL connection verified.\n"
+                f"  Database: {info.database}\n"
+                f"  Account: {info.username}\n"
+                f"  Server: {info.server_version}\n"
+                "  Application records remain in local SQLite until a backend migration is implemented.\n",
+                "success",
+            )
+        else:
+            self.write("[INFO] DATABASE STATUS | DATABASE CONNECT\n", "info")
 
     # --------------------------------------------------------
     # BOOT SEQUENCE
@@ -2628,13 +2957,27 @@ class LSHApplication:
         if self.current_user is None:
             self.write("[SECURITY] Login required. Type LOGIN first.\n", "warning")
             return False
+        account = self.db.get_user(self.current_user["id"])
+        if account is None or not account["active"]:
+            self.current_user = None
+            self.update_session_display()
+            self.write("[SECURITY] This account is disabled. The session has been locked.\n", "error")
+            return False
+        updated_account = dict(account)
+        changed = any(
+            self.current_user.get(key) != updated_account[key]
+            for key in ("display_name", "rank", "credit_grade", "division", "clearance", "role")
+        )
+        self.current_user.update(updated_account)
+        if changed:
+            self.update_session_display()
         return True
 
     def read_lore(self, identifier):
         if not self.require_login():
             return
         if not identifier:
-            self.write("[WARNING] Usage: READ <document ID, title, or legacy filename>\n", "warning")
+            self.write("[WARNING] Usage: READ <document ID, title, filename, or template:number>\n", "warning")
             return
         query = identifier.strip()
         if query.lower().endswith(".txt"):
@@ -2644,6 +2987,10 @@ class LSHApplication:
         doc = None
         if query.isdigit():
             doc = self.db.get_document(int(query))
+        if doc is None and ":" in query:
+            template_name, separator, number_text = query.rpartition(":")
+            if separator and template_name.strip() and number_text.strip().isdigit():
+                doc = self.db.get_template_document(template_name.strip(), int(number_text))
         if doc is None:
             candidates = self.db.list_documents(self.current_user, query=query)
             exact = [row for row in candidates if row["title"].casefold() == query.casefold()
@@ -2666,8 +3013,13 @@ class LSHApplication:
         self.write(doc["title"].upper() + "\n", "heading")
         self.write("=" * 58 + "\n\n", "metadata")
         self.write(f"DOCUMENT ID: {doc['id']}\n", "metadata")
+        if doc["template_number"] is not None:
+            self.write(
+                f"TEMPLATE: {doc['template_name']} // DOCUMENT NUMBER: {doc['template_number']}\n",
+                "metadata",
+            )
         self.write(f"TYPE: {doc['doc_type']} // CLEARANCE: {doc['clearance']} ({CLEARANCES[doc['clearance']]})\n\n", "warning")
-        self.start_typewriter(doc["body"])
+        self.start_typewriter(format_document_body(doc["body"]))
 
     def login(self):
         values = themed_form(self.root, "Operator Authentication",
@@ -2765,6 +3117,7 @@ class LSHApplication:
         argument = argument.strip().upper()
         show_all = False
         doc_type = None
+        template_name = None
 
         # Parse arguments: can be "ALL", a document type, or empty
         if argument == "ALL":
@@ -2772,26 +3125,39 @@ class LSHApplication:
         elif argument:
             # Check if it's a valid document type
             if argument not in DOC_TYPES:
-                self.write("[WARNING] LIST accepts GENERAL, PERSONNEL, EXPERIMENT, MISSION, or REPORT.\n", "warning")
-                return
-            doc_type = argument
+                template = self.db.get_template(argument)
+                if not template:
+                    self.write("[WARNING] LIST accepts a document type, ALL, or saved template name.\n", "warning")
+                    return
+                template_name = template["name"]
+            else:
+                doc_type = argument
 
         if show_all:
             # Show all documents in database (no access controls) - visible to all users
-            rows = self.db.list_all_documents(doc_type=doc_type)
+            rows = self.db.list_all_documents(doc_type=doc_type, template_name=template_name)
             title = "ALL DOCUMENTS (DATABASE OVERVIEW)"
         else:
             # Show only documents accessible to current user
-            rows = self.db.list_documents(self.current_user, doc_type=doc_type)
-            title = "ACCESSIBLE DOCUMENTS"
+            rows = self.db.list_documents(self.current_user, doc_type=doc_type,
+                                          template_name=template_name)
+            title = f"ACCESSIBLE DOCUMENTS // TEMPLATE: {template_name}" if template_name else "ACCESSIBLE DOCUMENTS"
 
         if not rows:
             self.write(f"[INFO] No documents found.\n", "info")
             return
         self.write(f"\n{title}\n", "heading")
         for row in rows:
-            self.write(f"  #{row['id']:04d}  [{row['doc_type']}] {row['title']} // {row['division']} // L{row['clearance']}\n", "lore")
+            self.write(self._document_listing_line(row), "lore")
         self.write(f"\n{len(rows)} document(s).\n", "info")
+
+    @staticmethod
+    def _document_listing_line(row):
+        category = row["template_name"] or row["doc_type"]
+        line = f"  #{row['id']:04d}  [{category}]"
+        if row["template_number"] is not None:
+            line += f" #{row['template_number']}"
+        return f"{line} {row['title']} // {row['division']} // L{row['clearance']}\n"
 
     def search_documents_command(self, query):
         if not self.require_login():
@@ -2804,7 +3170,6 @@ class LSHApplication:
         show_all = False
         search_query = None
 
-        # Check if user wants to search all documents (now available to all users)
         if query_upper == "ALL":
             show_all = True
         else:
@@ -2825,7 +3190,7 @@ class LSHApplication:
             return
         self.write(f"\n{title}\n", "heading")
         for row in rows:
-            self.write(f"  #{row['id']:04d}  [{row['doc_type']}] {row['title']} // {row['division']} // L{row['clearance']}\n", "lore")
+            self.write(self._document_listing_line(row), "lore")
 
     def ask_multiline(self, title, prompt, initialvalue=""):
         """A small multiline editor for long lore bodies."""
@@ -2865,7 +3230,7 @@ class LSHApplication:
     def template_command(self, argument=""):
         """Create reusable, user-defined document patterns independently of built-in types.
 
-        Commands: TEMPLATE LIST | TEMPLATE CREATE | TEMPLATE EDIT <name> |
+        Commands: TEMPLATE LIST | TEMPLATE CREATE/ADD | TEMPLATE EDIT <name> |
         TEMPLATE DELETE <name>. A template being created is not considered a
         duplicate; only an existing name is excluded from duplicate validation
         while editing that same template.
@@ -2875,6 +3240,21 @@ class LSHApplication:
         parts = argument.strip().split(maxsplit=1)
         action = parts[0].upper() if parts else "LIST"
         name_arg = parts[1].strip() if len(parts) > 1 else ""
+        if action == "ALLFIELDSTEST":
+            sample = all_fields_test_template()
+            try:
+                self.db.save_template(
+                    sample["name"], "CUSTOM", sample["fields"],
+                    sample["body_pattern"], self.current_user["id"],
+                )
+                self.write(
+                    "[SUCCESS] ALLFIELDSTEST template created or refreshed. "
+                    "Run ADD TEMPLATE ALLFIELDSTEST to exercise each field type.\n",
+                    "success",
+                )
+            except Exception as exc:
+                self.write(f"[ERROR] Could not prepare all-fields test: {exc}\n", "error")
+            return
         if action == "LIST":
             items = self.db.list_templates()
             if not items:
@@ -2891,8 +3271,10 @@ class LSHApplication:
             else:
                 self.write("[WARNING] Template not found.\n", "warning")
             return
+        if action == "ADD":
+            action = "CREATE"
         if action not in ("CREATE", "EDIT"):
-            self.write("[INFO] TEMPLATE LIST | TEMPLATE CREATE | TEMPLATE EDIT <name> | TEMPLATE DELETE <name>\n", "info")
+            self.write("[INFO] TEMPLATE LIST | TEMPLATE CREATE/ADD | TEMPLATE EDIT <name> | TEMPLATE DELETE <name> | TEMPLATE ALLFIELDSTEST\n", "info")
             return
         existing = self.db.get_template(name_arg) if action == "EDIT" and name_arg else None
         if action == "EDIT" and not existing:
@@ -2947,8 +3329,8 @@ class LSHApplication:
                 field = {"key": key, "label": label, "type": kind, "options": options, "default": default, "required": required}
             else:
                 kind = type_spec.lower()
-                if kind not in ("text", "multiline", "number"):
-                    raise ValueError(f"Line {line_no}: type must be text, multiline, number, or choice:Option1,Option2.")
+                if kind not in ("text", "multiline", "number", "document_number"):
+                    raise ValueError(f"Line {line_no}: type must be text, multiline, number, document_number, or choice:Option1,Option2.")
                 if "default=" in rule:
                     default = rule.split("default=", 1)[1].strip()
                 field = {"key": key, "label": label, "type": kind, "default": default, "required": required}
@@ -2978,7 +3360,7 @@ class LSHApplication:
         dtype = template["doc_type"] if template["doc_type"] in DOC_TYPES else "GENERAL"
         division = user.get("division") if user.get("division") in DIVISIONS else "GENERAL"
         division_options = ([division] if dtype == "PERSONNEL" and division in DIVISIONS else
-                            ([*DIVISIONS, "GENERAL"] if user.get("role") == "ADMIN" else [division, "GENERAL"]))
+                            ([*DIVISIONS, "GENERAL"] if is_admin_role(user.get("role")) else [division, "GENERAL"]))
         if dtype == "PERSONNEL" and division not in DIVISIONS:
             self.write("[SECURITY] Assign this account to a division before creating personnel records.\n", "error")
             return
@@ -2987,18 +3369,32 @@ class LSHApplication:
             {"key": "title", "label": "Document title *", "required": True, "span": 2},
             {"key": "division", "label": "Division *", "type": "choice", "options": division_options, "default": division, "required": True},
             {"key": "clearance", "label": "Document clearance *", "type": "choice", "options": clearance_options, "default": clearance_options[-1], "required": True},
+            {"key": "timestamp", "label": "Timestamp *",
+             "default": datetime.now().strftime("%d/%m/%Y %I:%M %p"), "required": True},
         ]
         for item in template["fields"]:
             # Reserve metadata names so a template cannot override access controls.
-            if item["key"] in {"title", "division", "clearance", "created_by", "timestamp", "clearance_name", "database_path"}:
+            if item["key"] in {"title", "division", "clearance", "body", "created_by", "timestamp", "clearance_name", "database_path"}:
                 continue
             field = dict(item)
             if field.get("key") == "operator" and not field.get("default"):
                 field["default"] = user["display_name"]
             fields.append(field)
+        fields.append({"key": "body", "label": "Document body *", "type": "multiline",
+                       "height": 12, "span": 2, "required": True})
+        number_field = next(
+            (field for field in template["fields"] if field.get("type") == "document_number"),
+            None,
+        )
+        number_key = number_field["key"] if number_field else None
         values = themed_form(self.root, f"Add // {template['name']}",
                              f"Template: {template['name']} // Type: {dtype} // Clearance is limited to your own authorization.",
-                             fields, width=900, height=820)
+                             fields, width=900, height=820,
+                             body_pattern=template["body_pattern"],
+                             body_context={
+                                 "created_by": user["display_name"],
+                                 "template_name": template["name"],
+                             })
         if not values:
             self.write("[SYSTEM] Document creation cancelled.\n", "warning")
             return
@@ -3006,16 +3402,15 @@ class LSHApplication:
         if level > int(user["clearance"]):
             self.write("[SECURITY] Document clearance exceeds your authorization.\n", "error")
             return
-        context = dict(values)
-        context.update({"division": values["division"], "clearance": level,
-                        "clearance_name": CLEARANCES[level], "timestamp": __import__("datetime").datetime.now().strftime("%d/%m/%Y %I:%M %p"),
-                        "database_path": f"{values['division']}/{template['name'].upper().replace(' ', '_')}",
-                        "created_by": user["display_name"]})
-        import re
-        pattern = template["body_pattern"]
-        body = re.sub(r"\{([a-zA-Z][a-zA-Z0-9_]*)\}", lambda m: str(context.get(m.group(1), "")), pattern)
         try:
-            did = self.db.create_document(values["title"], dtype, values["division"], level, body, user["id"])
+            template_number = values.get(number_key) if number_key else None
+            if template_number == "":
+                template_number = None
+            did = self.db.create_document(values["title"], dtype, values["division"], level,
+                                          values["body"], user["id"],
+                                          template_name=template["name"],
+                                          template_number=template_number,
+                                          created_at=values["timestamp"])
             # Populate structured tables where the template supplies compatible fields.
             v = values
             if dtype == "EXPERIMENT":
@@ -3064,7 +3459,7 @@ class LSHApplication:
             self.write("[WARNING] Usage: ADD <GENERAL|PERSONNEL|EXPERIMENT|MISSION|REPORT>\n", "warning")
             return
 
-        user_is_admin = self.current_user["role"] == "ADMIN"
+        user_is_admin = is_admin_role(self.current_user["role"])
         user_division = self.current_user.get("division")
         if user_is_admin:
             division_options = list(DIVISIONS) if dtype == "PERSONNEL" else [*DIVISIONS, "GENERAL"]
@@ -3120,10 +3515,25 @@ class LSHApplication:
                 {"key": "subject", "label": "Subject"},
                 {"key": "status", "label": "Status *", "default": "DRAFT", "required": True},
             ]
-        fields.append({"key": "body", "label": "Document body *", "type": "multiline", "height": 9, "span": 2, "required": True})
+        fields.append({
+            "key": "timestamp",
+            "label": "Timestamp *",
+            "default": datetime.now().strftime("%d/%m/%Y %I:%M %p"),
+            "required": True,
+        })
+        body_patterns = {
+            "GENERAL": "GENERAL RECORD\nTitle: {title}\nTimestamp: {timestamp}\nDivision: {division}\nClearance: {clearance} - {clearance_name}\n\n",
+            "PERSONNEL": "PERSONNEL RECORD\nTitle: {title}\nTimestamp: {timestamp}\nCode: {code}\nName: {name}\nDivision: {division}\nRank: {rank}\nAbility: {ability}\nClearance: {clearance} - {clearance_name}\n\n",
+            "EXPERIMENT": "EXPERIMENT RECORD\nTitle: {title}\nTimestamp: {timestamp}\nProject: {project}\nReport: {report_no}\nSubject: {subject}\nAbility classification: {ability}\nStatus: {status}\nDivision: {division}\nClearance: {clearance} - {clearance_name}\n\n",
+            "MISSION": "MISSION RECORD\nTitle: {title}\nTimestamp: {timestamp}\nMission code: {mission_code}\nStatus: {status}\nAllocation: {allocation}\nDivision: {division}\nClearance: {clearance} - {clearance_name}\n\n",
+            "REPORT": "REPORT RECORD\nTitle: {title}\nTimestamp: {timestamp}\nReport number: {report_no}\nOperator: {operator}\nSubject: {subject}\nStatus: {status}\nDivision: {division}\nClearance: {clearance} - {clearance_name}\n\n",
+        }
+        fields.append({"key": "body", "label": "Document body *", "type": "multiline",
+                       "height": 9, "span": 2, "required": True})
         values = themed_form(self.root, f"Create {dtype.title()} Record",
                              f"New archive entry // TYPE: {dtype} // Complete the metadata and document body below.",
-                             fields, width=790, height=760)
+                             fields, width=790, height=760,
+                             body_pattern=body_patterns[dtype])
         if not values:
             self.write("[SYSTEM] Document creation cancelled.\n", "warning")
             return
@@ -3134,7 +3544,8 @@ class LSHApplication:
         try:
             clearance = int(values["clearance"].split(" - ", 1)[0])
             did = self.db.create_document(values["title"].strip(), dtype, division, clearance,
-                                          values["body"], self.current_user["id"])
+                                          values["body"], self.current_user["id"],
+                                          created_at=values["timestamp"])
             if dtype == "PERSONNEL":
                 self.db.add_personnel(did, values["code"], values["name"], division,
                                       values["rank"], values.get("ability", ""), self.current_user["id"])
@@ -3157,7 +3568,7 @@ class LSHApplication:
     def edit_document_command(self, argument):
         if not self.require_login():
             return
-        if self.current_user["role"] != "ADMIN":
+        if not is_admin_role(self.current_user["role"]):
             self.write("[SECURITY] Administrator privileges required to edit documents.\n", "error")
             return
         if not argument.isdigit():
@@ -3168,14 +3579,20 @@ class LSHApplication:
             self.write("[WARNING] Document not found.\n", "warning")
             return
         
-        # Added Clearance selection to the form
         clearance_options = [f"{level} - {CLEARANCES[level]}" for level in range(1, 6)]
+        try:
+            initial_timestamp = datetime.fromisoformat(doc["created_at"]).astimezone().strftime(
+                "%d/%m/%Y %I:%M %p"
+            )
+        except (TypeError, ValueError):
+            initial_timestamp = datetime.now().strftime("%d/%m/%Y %I:%M %p")
         
         values = themed_form(self.root, "Edit Archive Record",
                              f"Document #{doc['id']:04d} // Update metadata and content.", [
             {"key": "title", "label": "Document title *", "default": doc["title"], "required": True, "span": 2},
             {"key": "clearance", "label": "Document Clearance *", "type": "choice", 
              "options": clearance_options, "default": f"{doc['clearance']} - {CLEARANCES[doc['clearance']]}", "required": True},
+            {"key": "timestamp", "label": "Timestamp *", "default": initial_timestamp, "required": True},
             {"key": "body", "label": "Document body *", "type": "multiline", "default": doc["body"], "height": 15, "span": 2, "required": True},
         ], width=790, height=750)
         
@@ -3185,17 +3602,44 @@ class LSHApplication:
         try:
             # Parse clearance back to integer
             clearance_val = int(values["clearance"].split(" - ", 1)[0])
-            self.db.edit_document(doc["id"], values["title"].strip(), values["body"], clearance_val, self.current_user["id"])
+            self.db.edit_document(
+                doc["id"], values["title"].strip(), values["body"], clearance_val,
+                self.current_user["id"], created_at=values["timestamp"],
+            )
             self.write(f"[SUCCESS] Document #{doc['id']} updated.\n", "success")
         except Exception as exc:
             self.write(f"[ERROR] Edit failed: {exc}\n", "error")
 
+    def delete_document_command(self, argument):
+        if not self.require_login():
+            return
+        if not is_admin_role(self.current_user["role"]):
+            self.write("[SECURITY] Administrator privileges required to delete documents.\n", "error")
+            return
+        if not argument.isdigit():
+            self.write("[WARNING] Usage: DELETE <document ID>\n", "warning")
+            return
+        doc_id = int(argument)
+        if not self.db.get_document(doc_id):
+            self.write("[WARNING] Document not found.\n", "warning")
+            return
+        try:
+            self.db.delete_document(doc_id, self.current_user["id"])
+            self.write(f"[SUCCESS] Document #{doc_id} moved to trash. It will be permanently deleted after 15 days.\n",
+                       "success")
+        except Exception as exc:
+            self.write(f"[ERROR] Delete failed: {exc}\n", "error")
+
     def create_user_command(self):
         if not self.require_login():
             return
-        if self.current_user["role"] != "ADMIN":
-            self.write("[SECURITY] Administrator privileges required.\n", "error")
+        is_admin = is_admin_role(self.current_user["role"])
+        actor_clearance = int(self.current_user["clearance"])
+        if not is_admin and actor_clearance < 4:
+            self.write("[SECURITY] Account creation requires administrator privileges or clearance level 4 or higher.\n", "error")
             return
+        clearance_max = 5 if is_admin else actor_clearance
+        role_options = ["AGENT", *ADMIN_ROLES] if is_admin else ["AGENT"]
         values = themed_form(self.root, "Create Operator Account",
                              "Set the operator's command position, credit grade, and information clearance independently.", [
             {"key": "username", "label": "Username *", "required": True},
@@ -3204,8 +3648,8 @@ class LSHApplication:
             {"key": "division", "label": "Division", "type": "choice", "options": ["UNASSIGNED", *DIVISIONS], "default": "UNASSIGNED"},
             {"key": "rank", "label": "Rank *", "type": "choice", "options": list(USER_RANKS), "default": "AGENTE", "required": True},
             {"key": "credit_grade", "label": "Credit score / grade *", "type": "choice", "options": list(CREDIT_GRADES), "default": "RECRUTA", "required": True},
-            {"key": "clearance", "label": "Access level *", "type": "choice", "options": ["1 - STANDARD", "2 - RESTRICTED", "3 - CONFIDENTIAL", "4 - CLASSIFIED", "5 - TOP SECRET"], "default": "1 - STANDARD", "required": True},
-            {"key": "role", "label": "Role *", "type": "choice", "options": ["AGENT", "ADMIN"], "default": "AGENT", "required": True},
+            {"key": "clearance", "label": "Access level *", "type": "choice", "options": [f"{level} - {CLEARANCES[level]}" for level in range(1, clearance_max + 1)], "default": "1 - STANDARD", "required": True},
+            {"key": "role", "label": "Role *", "type": "choice", "options": role_options, "default": "AGENT", "required": True},
         ], width=650, height=680)
         if not values:
             return
@@ -3222,6 +3666,137 @@ class LSHApplication:
         except Exception as exc:
             self.write(f"[ERROR] Could not create user: {exc}\n", "error")
 
+    def users_command(self, argument=""):
+        if not self.require_login():
+            return
+        parts = argument.strip().split(maxsplit=1)
+        action = parts[0].upper() if parts else "LIST"
+        target = parts[1].strip() if len(parts) > 1 else ""
+        if action in ("LIST", ""):
+            if not is_admin_role(self.current_user["role"]) and int(self.current_user["clearance"]) < 4:
+                self.write("[SECURITY] User listing requires administrator privileges or clearance level 4 or higher.\n", "error")
+                return
+            self.write("\nREGISTERED USERS\n", "heading")
+            for user in self.db.list_users():
+                self.write(
+                    f"  #{user['id']:04d} {user['username']} // {user['rank']} // "
+                    f"GRADE:{user['credit_grade']} // {user['division'] or 'UNASSIGNED'} // "
+                    f"L{user['clearance']} // {user['role']} // "
+                    f"{'ACTIVE' if user['active'] else 'DISABLED'}\n",
+                    "lore",
+                )
+        elif action == "ADD":
+            self.create_user_command()
+        elif action == "EDIT":
+            self.edit_user_command(target)
+        elif action in ("DELETE", "DISABLE"):
+            self.deactivate_user_command(target)
+        else:
+            self.write(
+                "[INFO] USERS [LIST|ADD|EDIT <id>|DELETE <id>] "
+                "(USER is an alias).\n",
+                "info",
+            )
+
+    def edit_user_command(self, argument):
+        if not self.require_login():
+            return
+        if not argument.isdigit():
+            self.write("[WARNING] Usage: USERS EDIT <user ID>\n", "warning")
+            return
+        user = self.db.get_user(int(argument))
+        if not user:
+            self.write("[WARNING] User not found.\n", "warning")
+            return
+        is_admin = is_admin_role(self.current_user["role"])
+        actor_clearance = int(self.current_user["clearance"])
+        if not is_admin and actor_clearance < 4:
+            self.write("[SECURITY] User editing requires administrator privileges or clearance level 4 or higher.\n", "error")
+            return
+        if not is_admin and (
+            is_admin_role(user["role"]) or int(user["clearance"]) > actor_clearance
+        ):
+            self.write("[SECURITY] You may only edit non-administrator users up to your own clearance.\n", "error")
+            return
+
+        clearance_max = 5 if is_admin else actor_clearance
+        fields = [
+            {"key": "display", "label": "Display name *", "default": user["display_name"], "required": True},
+            {"key": "password", "label": "New password (leave blank to keep current)", "type": "password"},
+            {"key": "division", "label": "Division", "type": "choice",
+             "options": ["UNASSIGNED", *DIVISIONS], "default": user["division"] or "UNASSIGNED"},
+            {"key": "rank", "label": "Rank *", "type": "choice",
+             "options": list(USER_RANKS), "default": user["rank"], "required": True},
+            {"key": "credit_grade", "label": "Credit score / grade *", "type": "choice",
+             "options": list(CREDIT_GRADES), "default": user["credit_grade"], "required": True},
+            {"key": "clearance", "label": "Access level *", "type": "choice",
+             "options": [f"{level} - {CLEARANCES[level]}" for level in range(1, clearance_max + 1)],
+             "default": f"{user['clearance']} - {CLEARANCES[user['clearance']]}", "required": True},
+        ]
+        if is_admin:
+            fields.append({
+                "key": "role", "label": "Role *", "type": "choice",
+                "options": ["AGENT", *ADMIN_ROLES], "default": user["role"], "required": True,
+            })
+        values = themed_form(
+            self.root, f"Edit User // {user['username']}",
+            f"Account #{user['id']:04d} // Clearance changes cannot exceed your authority.",
+            fields, width=640, height=700,
+        )
+        if not values:
+            return
+        password = values["password"]
+        if password and len(password) < 10:
+            self.write("[ERROR] Password must contain at least 10 characters. User was not updated.\n", "error")
+            return
+        try:
+            self.db.update_user(
+                user["id"], values["display"], values["rank"], values["credit_grade"],
+                None if values["division"] == "UNASSIGNED" else values["division"],
+                int(values["clearance"].split(" - ", 1)[0]), self.current_user["id"],
+                password=password or None, role=values.get("role"),
+            )
+            self.write(f"[SUCCESS] User #{user['id']} updated.\n", "success")
+        except Exception as exc:
+            self.write(f"[ERROR] Could not update user: {exc}\n", "error")
+
+    def deactivate_user_command(self, argument):
+        if not self.require_login():
+            return
+        if not argument.isdigit():
+            self.write("[WARNING] Usage: USERS DELETE <user ID>\n", "warning")
+            return
+        user = self.db.get_user(int(argument))
+        if not user:
+            self.write("[WARNING] User not found.\n", "warning")
+            return
+        is_admin = is_admin_role(self.current_user["role"])
+        actor_clearance = int(self.current_user["clearance"])
+        if not is_admin and actor_clearance < 4:
+            self.write("[SECURITY] User deletion requires administrator privileges or clearance level 4 or higher.\n", "error")
+            return
+        if not is_admin and (
+            is_admin_role(user["role"]) or int(user["clearance"]) > actor_clearance
+        ):
+            self.write("[SECURITY] You may only disable non-administrator users up to your own clearance.\n", "error")
+            return
+        if user["id"] == self.current_user["id"]:
+            self.write("[SECURITY] You cannot disable your own account.\n", "error")
+            return
+        if not themed_confirm(
+            self.root, "Disable User",
+            f"Disable login for '{user['username']}'? Documents and audit history will be retained.",
+        ):
+            return
+        try:
+            self.db.deactivate_user(user["id"], self.current_user["id"])
+            self.write(
+                f"[SUCCESS] User '{user['username']}' disabled. Documents and audit history were retained.\n",
+                "success",
+            )
+        except Exception as exc:
+            self.write(f"[ERROR] Could not disable user: {exc}\n", "error")
+
     # COMMAND PROCESSING
     # --------------------------------------------------------
 
@@ -3232,6 +3807,13 @@ class LSHApplication:
         self.command_entry.delete(0, "end")
         if not command:
             return "break"
+        # LOGIN commands may contain credentials in older invocation formats.
+        if command.split(maxsplit=1)[0].upper() != "LOGIN":
+            self.command_history.append(command)
+            if len(self.command_history) > 500:
+                del self.command_history[:-500]
+        self.command_history_index = None
+        self.command_history_draft = ""
         self.write(f"\nLSH > {command}\n", "system")
         parts = command.split(maxsplit=1)
         action = parts[0].upper()
@@ -3242,19 +3824,23 @@ class LSHApplication:
                 "\nAVAILABLE COMMANDS\n"
                 "  HELP                         Show commands\n"
                 "  STATUS                       Display system status\n"
+                "  DATABASE [STATUS|CONNECT]    Check PostgreSQL connection settings\n"
                 "  LOGIN / LOGOUT               Authenticate / end session\n"
                 "  WHOAMI                       Show current account\n"
-                "  LIST [TYPE|ALL]              List documents\n"
+                "  LIST [TYPE|TEMPLATE|ALL]     List documents, optionally by template\n"
                 "  SEARCH <text|ALL>            Search documents\n"
-                "  READ <ID|title|filename>     Open an archive\n"
+                "  READ <ID|title|filename|template:number> Open an archive\n"
                 "  ADD [TYPE]                   Create a document\n"
                 "  TEMPLATE [LIST|CREATE|EDIT|DELETE] Manage templates\n"
                 "  EDIT <ID>                    Edit a document (admin)\n"
-                "  DELETE <ID>                  Soft-delete a document (admin)\n"
+                "  DELETE <ID>                  Move a document to 15-day trash (admin)\n"
+                "  TRASH                        List recoverable deleted documents (admin)\n"
+                "  RESTORE <ID>                 Restore a document from trash (admin)\n"
                 "  HISTORY <ID>                 Show edit history\n"
-                "  USERS                        List accounts (admin)\n"
-                "  USER ADD                     Create an account (admin)\n"
-                "  AUDIT_LOG                    View system logs (Clearance 3+)\n" # Added this
+                "  USERS [LIST|ADD|EDIT <id>|DELETE <id>] Manage accounts\n"
+                "  USER  [LIST|ADD|EDIT <id>|DELETE <id>] Alias for USERS\n"
+                "  User management requires admin or clearance level 4+\n"
+                "  AUDIT_LOG                    View system logs (admin or clearance 3+)\n"
                 "  CLEAR                        Clear the display\n"
                 "  EXIT                         Close the application\n\n",
                 "info",
@@ -3299,6 +3885,8 @@ class LSHApplication:
                 f"  Database:         {db_path}\n\n",
                 "success",
             )
+        elif action == "DATABASE":
+            self.database_command(argument)
         elif action == "LOGIN":
             self.login()
         elif action == "LOGOUT":
@@ -3327,10 +3915,43 @@ class LSHApplication:
             self.edit_document_command(argument)
         elif action == "DELETE":
             self.delete_document_command(argument)
+        elif action == "TRASH":
+            if not self.require_login():
+                pass
+            elif not is_admin_role(self.current_user["role"]):
+                self.write("[SECURITY] Administrator privileges required.\n", "error")
+            else:
+                try:
+                    self.db.purge_expired_deleted_documents()
+                    items = self.db.list_deleted_documents()
+                    if not items:
+                        self.write("[INFO] Trash is empty.\n", "info")
+                    else:
+                        self.write("\nTRASH // Documents are permanently removed after 15 days\n", "heading")
+                        for item in items:
+                            self.write(f"  #{item['id']:04d} [{item['doc_type']}] {item['title']} // deleted {item['deleted_at']}\n",
+                                       "lore")
+                except Exception as exc:
+                    self.write(f"[ERROR] Could not read trash: {exc}\n", "error")
+        elif action == "RESTORE":
+            if not self.require_login():
+                pass
+            elif not is_admin_role(self.current_user["role"]):
+                self.write("[SECURITY] Administrator privileges required.\n", "error")
+            elif not argument.isdigit():
+                self.write("[WARNING] Usage: RESTORE <document ID>\n", "warning")
+            else:
+                try:
+                    if self.db.restore_document(int(argument), self.current_user["id"]):
+                        self.write(f"[SUCCESS] Document #{argument} restored from trash.\n", "success")
+                    else:
+                        self.write("[WARNING] Document not found in trash.\n", "warning")
+                except Exception as exc:
+                    self.write(f"[ERROR] Restore failed: {exc}\n", "error")
         elif action == "HISTORY":
             if not self.require_login():
                 pass
-            elif self.current_user["role"] != "ADMIN":
+            elif not is_admin_role(self.current_user["role"]):
                 self.write("[SECURITY] Administrator privileges required.\n", "error")
             elif not argument.isdigit():
                 self.write("[WARNING] Usage: HISTORY <document ID>\n", "warning")
@@ -3341,17 +3962,8 @@ class LSHApplication:
                     self.write(f"  Version #{row['id']} // {row['changed_at']} // {row['title']}\n", "lore")
                 if not rows:
                     self.write("  No previous versions.\n", "info")
-        elif action == "USERS":
-            if not self.require_login():
-                pass
-            elif self.current_user["role"] != "ADMIN":
-                self.write("[SECURITY] Administrator privileges required.\n", "error")
-            else:
-                self.write("\nREGISTERED USERS\n", "heading")
-                for user in self.db.list_users():
-                    self.write(f"  #{user['id']:04d} {user['username']} // {user['rank']} // GRADE:{user['credit_grade']} // {user['division'] or 'UNASSIGNED'} // L{user['clearance']} // {user['role']} // {'ACTIVE' if user['active'] else 'DISABLED'}\n", "lore")
-        elif action == "USER" and argument.upper() == "ADD":
-            self.create_user_command()
+        elif action in ("USER", "USERS"):
+            self.users_command(argument)
         elif action == "CLEAR":
             self.stop_typewriter()
             self.clear_output()
@@ -3362,33 +3974,38 @@ class LSHApplication:
             self.write("[SYSTEM] Disconnecting from LSH...\n", "warning")
             self.root.after(500, self.close_application)
         elif action == "AUDIT_LOG":
+            if not self.require_login():
+                return "break"
+            if not is_admin_role(self.current_user["role"]) and self.current_user["clearance"] < 3:
+                self.write("[SECURITY] Access denied: Requires administrator role or clearance level 3 or higher.\n",
+                           "error")
+                return "break"
             self.output.configure(state="normal")
             self.output.delete("1.0", tk.END)
-            self.output.insert("1.0", "Audit Log Viewer (Clearance Level 3+):\n\n")
+            self.output.insert("1.0", "Audit Log Viewer:\n\n")
             self.output.configure(state="disabled")
 
-            if self.current_user and self.current_user["clearance"] >= 3:
-                with self.db.connect() as con:
-                    audit_logs = con.execute("""SELECT actor_id, action, details, created_at
-                                              FROM audit_log
-                                              ORDER BY created_at DESC
-                                              LIMIT 100""").fetchall()
-
-                    if audit_logs:
-                        for log in audit_logs:
-                            actor = con.execute("SELECT username FROM users WHERE id=?", (log[0],)).fetchone()
-                            actor_name = actor["username"] if actor else "Unknown"
-                            self.output.configure(state="normal")
-                            self.output.insert("end", f"[{log[3]}] {actor_name}: {log[1]} - {log[2]}\n")
-                            self.output.configure(state="disabled")
-                    else:
+            with self.db.connect() as con:
+                audit_logs = con.execute("""SELECT u.username, u.role, audit_log.actor_id,
+                                                  audit_log.action, audit_log.details,
+                                                  audit_log.created_at
+                                           FROM audit_log
+                                           LEFT JOIN users u ON u.id = audit_log.actor_id
+                                           ORDER BY audit_log.created_at DESC
+                                           LIMIT 100""").fetchall()
+                if audit_logs:
+                    for log in audit_logs:
+                        actor_name, details = audit_display_identity(
+                            log["username"], log["role"], log["details"],
+                            self.current_user["role"],
+                        )
                         self.output.configure(state="normal")
-                        self.output.insert("end", "No audit logs found.\n")
+                        self.output.insert("end", f"[{log['created_at']}] {actor_name}: {log['action']} - {details}\n")
                         self.output.configure(state="disabled")
-            else:
-                self.output.configure(state="normal")
-                self.output.insert("end", "Access denied: Requires clearance level 3 or higher.\n")
-                self.output.configure(state="disabled")
+                else:
+                    self.output.configure(state="normal")
+                    self.output.insert("end", "No audit logs found.\n")
+                    self.output.configure(state="disabled")
 
             self.write("Audit log view completed.\n", "info")
         else:
@@ -3413,6 +4030,12 @@ class LSHApplication:
 
 def main():
     root = tk.Tk()
+    root.withdraw()
+    if sys.platform == "win32":
+        try:
+            root.attributes("-alpha", 0.0)
+        except tk.TclError:
+            pass
 
     apply_window_icon(root)
 
@@ -3445,6 +4068,9 @@ def main():
                 continue
 
     LSHApplication(root)
+    root.deiconify()
+    if sys.platform == "win32":
+        root.update()
     root.mainloop()
 
 
