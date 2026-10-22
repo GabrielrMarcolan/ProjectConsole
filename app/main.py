@@ -5,13 +5,12 @@ from pathlib import Path
 from tkinter import font, messagebox
 from tkinter.scrolledtext import ScrolledText
 import ctypes
-import os
 import re
 import textwrap
 from datetime import datetime
 
 APP_NAME = "LSH DATA BANK"
-BUILD = "9.50.0"
+BUILD = "10.0.0"
 
 
 
@@ -53,20 +52,22 @@ from database import (
 )
 from postgres_connection import (
     PostgreSQLConnectionError, check_postgresql_connection, connection_settings,
+    is_allowed_without_database,
 )
+from setup_wizard import show_database_setup
 
 
-def get_data_dir():
-    """Writable per-user location; never write data into PyInstaller _MEIPASS."""
-    if sys.platform == "win32":
-        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-    else:
-        base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
-    return base / "LSHDataBank"
-
-
-def get_database():
-    return LSHDatabase(get_data_dir() / "lsh_databank.sqlite3")
+def get_database(connection_state_callback=None, initialize=False):
+    dsn, sslmode, sslrootcert = connection_settings()
+    if not dsn:
+        return None
+    return LSHDatabase(
+        dsn=dsn,
+        sslmode=sslmode,
+        sslrootcert=sslrootcert,
+        initialize=initialize,
+        connection_state_callback=connection_state_callback,
+    )
 
 
 def get_icon_path():
@@ -1997,13 +1998,15 @@ class LSHApplication:
         self.command_history = []
         self.command_history_index = None
         self.command_history_draft = ""
-        self.db = get_database()
-        self.db.import_lore(LORE_DIR)
+        self.db = None
+        self.database_connected = False
         self.current_user = None
         self.storage_status_label = None
+        self.external_signal_label = None
 
         self.setup_fonts()
         self.build_interface()
+        self.update_storage_status()
 
         # Ensure command entry gets focus and is enabled when main window gains focus
         # This helps with Alt+Tab focus restoration issues
@@ -2016,14 +2019,33 @@ class LSHApplication:
         self.root.after(30000, self._update_storage_periodically)
 
     def _update_storage_periodically(self):
-        """Periodically update the storage status."""
+        if self.database_connected:
+            try:
+                check_postgresql_connection()
+                self.db.purge_expired_deleted_documents()
+            except (PostgreSQLConnectionError, ValueError) as exc:
+                self.write(f"[WARNING] PostgreSQL is unavailable: {exc}\n", "warning")
+                self.set_database_connection_state(False)
+            except Exception as exc:
+                self.write(
+                    f"[ERROR] Shared database maintenance failed ({type(exc).__name__}).\n",
+                    "error",
+                )
         self.update_storage_status()
-        try:
-            self.db.purge_expired_deleted_documents()
-        except Exception as exc:
-            self.write(f"[ERROR] Trash retention cleanup failed: {exc}\n", "error")
-        # Schedule next update
         self.root.after(30000, self._update_storage_periodically)
+
+    def set_database_connection_state(self, connected):
+        self.database_connected = bool(connected)
+        if not self.database_connected:
+            self.current_user = None
+            self.update_session_display()
+        if self.external_signal_label:
+            self.external_signal_label.configure(
+                text="ONLINE" if self.database_connected else "NO CONTACT",
+                fg=GREEN if self.database_connected else RED,
+            )
+        if not self.database_connected and self.storage_status_label:
+            self.storage_status_label.configure(text="NO CONTACT", fg=RED)
 
     def unlock_window_drag(self):
         try:
@@ -2144,7 +2166,7 @@ class LSHApplication:
         self.create_status_card(
             dashboard, "NAVIGATION", "ONLINE", GREEN
         )
-        self.create_status_card(
+        self.external_signal_label = self.create_status_card(
             dashboard, "EXTERNAL SIGNAL", "NO CONTACT", RED
         )
 
@@ -2383,48 +2405,31 @@ class LSHApplication:
         self.clearance_name_label.configure(text=clearance_name, fg=WHITE)
 
     def update_storage_status(self):
-        """Update the storage status card with actual database size and usage percentage."""
         if not self.storage_status_label:
             return
 
+        if not self.database_connected or not self.db:
+            self.storage_status_label.configure(text="NO CONTACT", fg=RED)
+            return
+
         try:
-            from pathlib import Path
-            import os
-
-            db_path = get_data_dir() / 'lsh_databank.sqlite3'
-            db_size = db_path.stat().st_size if db_path.exists() else 0
-
-            # Format size in human readable format
-            def format_size(size_bytes):
-                if size_bytes == 0:
-                    return "0B"
-                size_names = ["B", "KB", "MB", "GB", "TB"]
-                i = 0
-                while size_bytes >= 1024.0 and i < len(size_names) - 1:
-                    size_bytes /= 1024.0
-                    i += 1
-                if i == 0:
-                    return f"{int(size_bytes)}{size_names[i]}"
-                else:
-                    return f"{size_bytes:.1f}{size_names[i]}"
-
-            formatted_size = format_size(db_size)
-
-            # Calculate storage percentage (assuming 1GB max for display purposes)
-            # This can be adjusted based on expected maximum database size
-            max_size = 1024 * 1024 * 1024  # 1GB
-            storage_percentage = (db_size / max_size) * 100 if max_size > 0 else 0
-
-            # Format the display text
-            if db_size >= 1024 * 1024:  # If >= 1MB, show in MB
-                size_display = f"{db_size / (1024 * 1024):.1f} MB"
-            else:  # Show in KB
-                size_display = f"{db_size / 1024:.1f} KB"
-
-            self.storage_status_label.configure(text=f"{size_display} ({storage_percentage:.1f}%)")
-        except Exception:
-            # If there's an error, show an error indicator
-            self.storage_status_label.configure(text="ERROR")
+            db_size = self.db.storage_size()
+        except Exception as exc:
+            self.set_database_connection_state(False)
+            self.write(
+                f"[ERROR] Could not read shared database storage ({type(exc).__name__}).\n",
+                "error",
+            )
+            return
+        storage_percentage = db_size / (1024 ** 3) * 100
+        if db_size >= 1024 * 1024:
+            size_display = f"{db_size / (1024 * 1024):.1f} MB"
+        else:
+            size_display = f"{db_size / 1024:.1f} KB"
+        self.storage_status_label.configure(
+            text=f"{size_display} ({storage_percentage:.1f}%)",
+            fg=CYAN,
+        )
 
     # --------------------------------------------------------
     # TEXT STYLES
@@ -2639,34 +2644,134 @@ class LSHApplication:
         self.output.delete("1.0", "end")
         self.output.configure(state="disabled")
 
+    def _activate_database(self):
+        database = get_database(
+            connection_state_callback=self.set_database_connection_state,
+            initialize=False,
+        )
+        if database is None:
+            raise ValueError("PostgreSQL is not configured. Run DATABASE CONNECT to set it up.")
+        database.initialize()
+        database.import_lore(LORE_DIR)
+        self.db = database
+        self.set_database_connection_state(True)
+        self._ensure_initial_administrator()
+        self.update_storage_status()
+
+    def _ensure_initial_administrator(self):
+        while self.db.user_count() == 0:
+            values = themed_form(
+                self.root,
+                "Initial Administrator Setup",
+                "Create the first administrator for the shared PostgreSQL database.",
+                [
+                    {"key": "username", "label": "Administrator username *", "required": True},
+                    {"key": "display", "label": "Display name *", "required": True},
+                    {"key": "password", "label": "Password (at least 10 characters) *", "type": "password", "required": True},
+                    {"key": "confirm", "label": "Confirm password *", "type": "password", "required": True},
+                ],
+                width=560,
+                height=490,
+            )
+            if values is None:
+                self.write("[WARNING] No shared administrator account exists yet.\n", "warning")
+                return
+            if len(values["password"]) < 10 or values["password"] != values["confirm"]:
+                themed_notice(
+                    self.root,
+                    "Administrator Setup",
+                    "Passwords must match and contain at least 10 characters.",
+                    warning=True,
+                )
+                continue
+            try:
+                self.db.create_user(
+                    values["username"],
+                    values["display"],
+                    values["password"],
+                    rank="CAPITÃO",
+                    division=None,
+                    clearance=5,
+                    role="ADMIN",
+                    credit_grade="SUPERINTENDENTE",
+                )
+                self.write("[SUCCESS] Shared administrator account created.\n", "success")
+            except Exception as exc:
+                self.write(f"[ERROR] Could not create administrator: {exc}\n", "error")
+                return
+
     def database_command(self, argument=""):
         action = argument.strip().upper() or "STATUS"
         if action == "STATUS":
             try:
                 dsn, _sslmode, _sslrootcert = connection_settings()
             except ValueError as exc:
+                self.set_database_connection_state(False)
                 self.write(f"[ERROR] {exc}\n", "error")
                 return
-            state = "configured" if dsn else "not configured"
+            if not dsn:
+                self.set_database_connection_state(False)
+                self.write(
+                    "\nDATABASE CONNECTION STATUS\n"
+                    "  Shared PostgreSQL: NOT CONFIGURED\n"
+                    "  External signal: NO CONTACT\n"
+                    "  Run DATABASE CONNECT to enter connection settings.\n",
+                    "warning",
+                )
+                return
+            try:
+                info = check_postgresql_connection()
+                if not self.database_connected or not self.db:
+                    self._activate_database()
+                else:
+                    self.update_storage_status()
+            except Exception as exc:
+                self.set_database_connection_state(False)
+                self.write(
+                    f"[ERROR] PostgreSQL is unavailable ({type(exc).__name__}). "
+                    "Run DATABASE CONNECT to retry.\n",
+                    "error",
+                )
+                return
             self.write(
                 "\nDATABASE CONNECTION STATUS\n"
-                f"  Active application storage: LOCAL SQLITE\n"
-                f"  PostgreSQL connection: {state}\n"
-                "  PostgreSQL connection checks do not migrate or switch stored data.\n",
-                "info",
+                "  Active application storage: SHARED POSTGRESQL\n"
+                "  External signal: ONLINE\n"
+                f"  Database: {info.database}\n"
+                f"  Account: {info.username}\n"
+                f"  Server: {info.server_version}\n",
+                "success",
             )
         elif action == "CONNECT":
             try:
-                info = check_postgresql_connection()
-            except (PostgreSQLConnectionError, ValueError) as exc:
-                self.write(f"[ERROR] {exc}\n", "error")
+                try:
+                    dsn, _sslmode, _sslrootcert = connection_settings()
+                except ValueError as exc:
+                    if "LSH_DATABASE_SSLMODE" in str(exc):
+                        raise
+                    dsn = ""
+                if not dsn:
+                    info = show_database_setup(self.root)
+                    if info is None:
+                        self.set_database_connection_state(False)
+                        self.write("[WARNING] Setup cancelled; external signal remains NO CONTACT.\n", "warning")
+                        return
+                else:
+                    info = check_postgresql_connection()
+                self._activate_database()
+            except Exception as exc:
+                self.set_database_connection_state(False)
+                self.write(
+                    f"[ERROR] PostgreSQL connection failed ({type(exc).__name__}). "
+                    "Check the host, port, service, firewall, and TLS settings, then retry DATABASE CONNECT.\n",
+                    "error",
+                )
                 return
             self.write(
-                "[SUCCESS] PostgreSQL connection verified.\n"
+                "[SUCCESS] Shared PostgreSQL application storage is connected.\n"
                 f"  Database: {info.database}\n"
                 f"  Account: {info.username}\n"
-                f"  Server: {info.server_version}\n"
-                "  Application records remain in local SQLite until a backend migration is implemented.\n",
+                f"  Server: {info.server_version}\n",
                 "success",
             )
         else:
@@ -2685,19 +2790,19 @@ class LSHApplication:
                 "system",
             ),
             (
-                "[SYSTEM] Loading classified archives...",
+                "[SYSTEM] Preparing shared archive interface...",
                 "info",
             ),
             (
-                "[SYSTEM] Establishing secure connection...",
+                "[SYSTEM] Waiting for shared database connection...",
                 "system",
             ),
             (
-                "[WARNING] External signal unavailable.",
+                "[WARNING] External signal: NO CONTACT.",
                 "warning",
             ),
             (
-                "[SYSTEM] Authentication required before archive access.",
+                "[SYSTEM] Use DATABASE STATUS or DATABASE CONNECT to retry.",
                 "warning",
             ),
             (
@@ -2712,7 +2817,7 @@ class LSHApplication:
     def animate_boot_message(self):
         if self.boot_index >= len(self.boot_messages):
             self.write(
-                "\nType HELP to view available commands.\n",
+                "\nDATABASE STATUS | DATABASE CONNECT | EXIT\n",
                 "info",
             )
 
@@ -3819,12 +3924,20 @@ class LSHApplication:
         action = parts[0].upper()
         argument = parts[1].strip() if len(parts) > 1 else ""
 
+        if not self.database_connected and not is_allowed_without_database(command):
+            self.write(
+                "[NO CONTACT] Shared PostgreSQL is unavailable. Only DATABASE STATUS, "
+                "DATABASE CONNECT, or EXIT can be used.\n",
+                "error",
+            )
+            return "break"
+
         if action == "HELP":
             self.write(
                 "\nAVAILABLE COMMANDS\n"
                 "  HELP                         Show commands\n"
                 "  STATUS                       Display system status\n"
-                "  DATABASE [STATUS|CONNECT]    Check PostgreSQL connection settings\n"
+                "  DATABASE [STATUS|CONNECT]    Check or retry shared PostgreSQL\n"
                 "  LOGIN / LOGOUT               Authenticate / end session\n"
                 "  WHOAMI                       Show current account\n"
                 "  LIST [TYPE|TEMPLATE|ALL]     List documents, optionally by template\n"
@@ -3846,44 +3959,26 @@ class LSHApplication:
                 "info",
             )
         elif action == "STATUS":
-            # Update storage status label first
             self.update_storage_status()
-
-            db_path = get_data_dir() / 'lsh_databank.sqlite3'
-            db_size = db_path.stat().st_size if db_path.exists() else 0
-
-            # Format size in human readable format
-            def format_size(size_bytes):
-                if size_bytes == 0:
-                    return "0B"
-                size_names = ["B", "KB", "MB", "GB", "TB"]
-                i = 0
-                while size_bytes >= 1024.0 and i < len(size_names) - 1:
-                    size_bytes /= 1024.0
-                    i += 1
-                if i == 0:
-                    return f"{int(size_bytes)}{size_names[i]}"
-                else:
-                    return f"{size_bytes:.1f}{size_names[i]}"
-
-            formatted_size = format_size(db_size)
-
-            # Calculate storage percentage (assuming 1GB max for display purposes)
-            max_size = 1024 * 1024 * 1024  # 1GB
-            storage_percentage = (db_size / max_size) * 100 if max_size > 0 else 0
-
-            # Create a simple text-based progress bar
-            bar_length = 20
-            filled_length = int(bar_length * storage_percentage / 100)
-            bar = '█' * filled_length + '░' * (bar_length - filled_length)
-
+            if self.database_connected and self.db:
+                db_size = self.db.storage_size()
+                storage_percentage = db_size / (1024 ** 3) * 100
+                size_display = f"{db_size / 1024:.1f} KB" if db_size < 1024 ** 2 else f"{db_size / 1024 ** 2:.1f} MB"
+                bar_length = 20
+                filled_length = min(bar_length, int(bar_length * storage_percentage / 100))
+                bar = "█" * filled_length + "░" * (bar_length - filled_length)
+                storage_text = f"SHARED POSTGRESQL ({size_display} / ~1.0 GB)"
+                usage_text = f"{storage_percentage:.1f}% [{bar}]"
+            else:
+                storage_text = "NO CONTACT"
+                usage_text = "Unavailable"
             self.write(
                 f"\nDATABANK STATUS\n  Divisions:        {len(DIVISIONS)}\n"
-                f"  Storage:          LOCAL SQLITE ({formatted_size} / ~1.0 GB)\n"
-                f"  Usage:            {storage_percentage:.1f}% [{bar}]\n  Navigation:       ONLINE\n"
+                f"  Storage:          {storage_text}\n"
+                f"  Usage:            {usage_text}\n  Navigation:       ONLINE\n"
                 f"  Session:          {self.current_user['username'] if self.current_user else 'LOCKED'}\n"
-                f"  Database:         {db_path}\n\n",
-                "success",
+                f"  External signal:  {'ONLINE' if self.database_connected else 'NO CONTACT'}\n\n",
+                "success" if self.database_connected else "warning",
             )
         elif action == "DATABASE":
             self.database_command(argument)
@@ -4038,34 +4133,6 @@ def main():
             pass
 
     apply_window_icon(root)
-
-    database = get_database()
-    database.import_lore(LORE_DIR)
-    if database.user_count() == 0:
-        while database.user_count() == 0:
-            values = themed_form(root, "Initial Administrator Setup",
-                                 "First launch detected. Create the administrator account that controls this local databank.", [
-                {"key": "username", "label": "Administrator username *", "required": True},
-                {"key": "display", "label": "Display name *", "required": True},
-                {"key": "password", "label": "Password (at least 10 characters) *", "type": "password", "required": True},
-                {"key": "confirm", "label": "Confirm password *", "type": "password", "required": True},
-            ], width=560, height=490)
-            if values is None:
-                root.destroy()
-                return
-            if len(values["password"]) < 10:
-                themed_notice(root, "Password Too Short", "Choose a password with at least 10 characters. No account was created.", warning=True)
-                continue
-            if values["password"] != values["confirm"]:
-                themed_notice(root, "Passwords Do Not Match", "The two passwords are different. No account was created.", warning=True)
-                continue
-            try:
-                database.create_user(values["username"], values["display"], values["password"],
-                                     rank="CAPTAIN", division=None, clearance=5, role="ADMIN",
-                                     credit_grade="SUPERINTENDENTE")
-            except Exception as exc:
-                themed_notice(root, "Setup Failed", f"Could not create administrator: {exc}\nPlease try again.", warning=True)
-                continue
 
     LSHApplication(root)
     root.deiconify()

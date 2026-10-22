@@ -1,2 +1,2 @@
-rich
 psycopg[binary]>=3.2,<4
+keyring>=25,<27

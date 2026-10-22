@@ -1,4 +1,4 @@
-# LSH DATA BANK v9.50.0
+# LSH DATA BANK
 
 ## Run from source
 
@@ -6,18 +6,28 @@
 python app/main.py
 ```
 
-Python 3.10+ recommended. Install `requirements.txt` if needed.
+Install `requirements.txt` first. Production uses PostgreSQL as its only storage backend. Existing local SQLite files are left untouched and are not imported.
 
 ## Code layout
 
 - `app/main.py` contains the Tkinter forms, application window, and console commands.
-- `app/database.py` contains local SQLite schema and record operations.
-- `app/postgres_connection.py` contains PostgreSQL environment configuration and connectivity checks.
+- `app/database.py` contains PostgreSQL schema and record operations; SQLite is retained only for isolated unit tests.
+- `app/postgres_connection.py` contains PostgreSQL settings and connectivity checks.
+- `app/setup_wizard.py` collects connection details and stores the password in Windows Credential Manager.
 - `tests/` groups regression tests by database, form, and connection behavior.
 
-## PostgreSQL connection preparation
+## Windows builds
 
-Set `LSH_DATABASE_URL` in the process environment to the cloud provider's PostgreSQL connection URL. `LSH_DATABASE_SSLMODE` defaults to `verify-full`; if the provider gives you a CA bundle, set `LSH_DATABASE_SSLROOTCERT` to its local path. `require` and `verify-ca` are supported when the provider's setup requires them; unencrypted modes are rejected.
+The distributable files are generated in `dist\`:
+
+- `LSH.exe` is the portable application.
+- `LSH-Setup.exe` installs the application and creates Start Menu and optional desktop shortcuts.
+
+Build `LSH.exe` with PyInstaller, then compile `LSH-Installer.iss` with Inno Setup 6. The installer bundles the just-built `dist\LSH.exe`; it does not include database passwords or Tailscale.
+
+## PostgreSQL connection
+
+On first launch, run `DATABASE CONNECT` to open the setup dialog. The host, port, database, username, and TLS mode are prefilled with the shared server defaults. Enter the database password once and choose **CONNECT & SAVE**. The wizard tests the connection before saving, stores non-secret settings in the user's app-data folder, and saves the password in Windows Credential Manager on that computer. Passwords are not embedded in either executable. TLS verification defaults to `verify-full`; `verify-ca` and `require` are also supported.
 
 On PowerShell, set the variables for the current process before starting the app:
 
@@ -29,7 +39,9 @@ python app/main.py
 
 If the provider gives you a CA bundle, set `$env:LSH_DATABASE_SSLROOTCERT` to its path before starting the app.
 
-Then run `DATABASE STATUS` or `DATABASE CONNECT`. The connection check does not print the URL, store credentials, or fall back to another server. This is connection groundwork only: application records still use local SQLite, and no cloud schema or data migration is performed until the shared backend is implemented and tested.
+Alternatively, set `LSH_DATABASE_URL` before launch. Optional TLS overrides are `LSH_DATABASE_SSLMODE` (default `verify-full`) and `LSH_DATABASE_SSLROOTCERT` (CA bundle path).
+
+While PostgreSQL is unreachable, the console still opens and displays `NO CONTACT`. Only `DATABASE STATUS`, `DATABASE CONNECT`, and `EXIT` are available; the app does not fall back to SQLite. `DATABASE CONNECT` retries saved settings or opens setup if none are configured. Once connected, the app initializes the shared schema as needed and reports database size in the `STORAGE` card. Its percentage is relative to a 1 GiB reference, not a PostgreSQL quota.
 
 ### Set up a PostgreSQL VM
 
@@ -48,7 +60,7 @@ These steps target a Windows VM and a Windows computer running the app. A Linux 
 4. Configure PostgreSQL to listen only on localhost and the VM's private network interface. In `pg_hba.conf`, allow only the app computer's fixed private IP (a `/32` address) to connect to `lsh_data_bank` as `lsh_app`, using `hostssl` and `scram-sha-256`. Enable TLS on the server with a certificate whose DNS name matches the host name the app will use. Restart the PostgreSQL service after changing server configuration.
 5. In the VM firewall and any cloud/network firewall, allow inbound TCP `5432` **only from the app computer's fixed IP**. Do not expose PostgreSQL to the whole internet (`0.0.0.0/0`). Make sure the app computer trusts the certificate's issuing CA; obtain any private CA certificate through a trusted channel.
 
-### Configure and test the app
+### Configure the app
 
 Install dependencies once from the project directory:
 
@@ -56,7 +68,7 @@ Install dependencies once from the project directory:
 python -m pip install -r requirements.txt
 ```
 
-Set the variables in the same PowerShell window that will launch the app. Use the VM DNS name in the URL so it matches the TLS certificate, and URL-encode any special characters in the username or password:
+For environment-based configuration, set the variables in the same PowerShell window that launches the app. Use the VM DNS name in the URL so it matches the TLS certificate, and URL-encode special characters in the username or password:
 
 ```powershell
 $env:LSH_DATABASE_URL = "postgresql://lsh_app:URL_ENCODED_PASSWORD@postgres-vm.example.local:5432/lsh_data_bank"
@@ -68,7 +80,7 @@ python app/main.py
 
 Omit the `SSLROOTCERT` line if the certificate chains to a CA trusted by Windows. In the app, run `DATABASE STATUS`, then `DATABASE CONNECT`; success reports the database, role, and PostgreSQL version. The URL and password are not displayed. These environment variables last only for that PowerShell window. Do not commit real credentials to the repository.
 
-**Important:** this only tests connectivity. Application records, logins, and documents still use local SQLite; the app does not yet create a PostgreSQL schema or migrate existing data. A successful connection check is not yet a shared-database deployment.
+Existing `lsh_databank.sqlite3` files are intentionally preserved and not migrated. A new PostgreSQL database prompts for the initial administrator. Tailscale must be installed and authorized separately on clients when the server is private behind a tailnet.
 
 ## Document creation
 
