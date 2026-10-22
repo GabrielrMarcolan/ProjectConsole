@@ -5,7 +5,12 @@ import tkinter as tk
 
 from postgres_connection import (
     _settings_path,
+    _is_installed_root_certificate,
+    _is_usable_ca_file,
     check_postgresql_connection,
+    install_root_certificate,
+    postgresql_tcp_diagnostic,
+    saved_password,
     save_connection_settings,
 )
 
@@ -30,6 +35,7 @@ class DatabaseSetupWizard:
     def __init__(self, parent):
         self.parent = parent
         self.result = None
+        self.credential_warning = ""
         self.window = tk.Toplevel(parent)
         self.window.title("LSH // PostgreSQL Setup")
         self.window.configure(bg=BG)
@@ -46,7 +52,7 @@ class DatabaseSetupWizard:
             "username": tk.StringVar(value=DEFAULT_CONNECTION_SETTINGS["username"]),
             "password": tk.StringVar(),
             "sslmode": tk.StringVar(value=DEFAULT_CONNECTION_SETTINGS["sslmode"]),
-            "sslrootcert": tk.StringVar(),
+            "sslrootcert": tk.StringVar(value=install_root_certificate()),
         }
         self._load_saved_profile()
         self._build()
@@ -57,8 +63,20 @@ class DatabaseSetupWizard:
             if path.is_file():
                 saved = json.loads(path.read_text(encoding="utf-8"))
                 for name in ("host", "port", "database", "username", "sslmode", "sslrootcert"):
-                    if name in saved:
+                    if name in saved and (
+                        name != "sslrootcert"
+                        or (
+                            saved[name]
+                            and not _is_installed_root_certificate(saved[name])
+                            and _is_usable_ca_file(saved[name])
+                        )
+                    ):
                         self.values[name].set(str(saved[name]))
+                password = saved_password(self.values["username"].get())
+                if password:
+                    self.values["password"].set(password)
+        except ValueError as exc:
+            self.credential_warning = str(exc)
         except (OSError, json.JSONDecodeError, TypeError):
             return
 
@@ -72,7 +90,11 @@ class DatabaseSetupWizard:
         ).pack(anchor="w", padx=24, pady=(22, 4))
         tk.Label(
             self.window,
-            text="Enter the shared database details. The password is stored in Windows Credential Manager.",
+            text=(
+                "Connection defaults and the root certificate are included. "
+                "For verify-full, use the certificate DNS name. Tailscale must be "
+                "installed, signed in, and authorized on this PC."
+            ),
             wraplength=480,
             justify="left",
             font=("Consolas", 9),
@@ -81,7 +103,7 @@ class DatabaseSetupWizard:
         ).pack(anchor="w", padx=24, pady=(0, 15))
 
         fields = (
-            ("Host name or Tailscale IP", "host"),
+            ("Host name (DNS required for verify-full)", "host"),
             ("Port", "port"),
             ("Database", "database"),
             ("Username", "username"),
@@ -127,7 +149,7 @@ class DatabaseSetupWizard:
 
         self.status = tk.Label(
             self.window,
-            text="Connection settings are tested before saving.",
+            text=self.credential_warning or "Connection settings are tested before saving.",
             font=("Consolas", 9),
             bg=BG,
             fg=MUTED,
@@ -173,6 +195,9 @@ class DatabaseSetupWizard:
             }
             data["port"] = port
             password = self.values["password"].get()
+            network_error = postgresql_tcp_diagnostic(data["host"], port)
+            if network_error:
+                raise ValueError(network_error)
             from urllib.parse import quote
 
             dsn = (

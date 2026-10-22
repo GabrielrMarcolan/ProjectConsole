@@ -22,12 +22,18 @@ The distributable files are generated in `dist\`:
 
 - `LSH.exe` is the portable application.
 - `LSH-Setup.exe` installs the application and creates Start Menu and optional desktop shortcuts.
+- Setup retains the stable LSH installer identity and previous install directory, so upgrades uninstall/replace the existing installation instead of registering a second app.
 
 Build `LSH.exe` with PyInstaller, then compile `LSH-Installer.iss` with Inno Setup 6. The installer bundles the just-built `dist\LSH.exe`; it does not include database passwords or Tailscale.
 
+```powershell
+python -m PyInstaller --noconfirm LSH.spec
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" LSH-Installer.iss
+```
+
 ## PostgreSQL connection
 
-On first launch, run `DATABASE CONNECT` to open the setup dialog. The host, port, database, username, and TLS mode are prefilled with the shared server defaults. Enter the database password once and choose **CONNECT & SAVE**. The wizard tests the connection before saving, stores non-secret settings in the user's app-data folder, and saves the password in Windows Credential Manager on that computer. Passwords are not embedded in either executable. TLS verification defaults to `verify-full`; `verify-ca` and `require` are also supported.
+On first launch, run `DATABASE CONNECT` to open the setup dialog. The host, port, database, username, and TLS mode are prefilled with the shared server defaults. The supplied `root.crt` is bundled with the app and copied into per-user app data; PostgreSQL uses the CA bundled with the running app to avoid stale or inaccessible saved paths. If this Windows account already has the database password in Credential Manager, the wizard retrieves it locally; otherwise enter it once and choose **CONNECT & SAVE**. The wizard tests TCP reachability, TLS/database access, and schema creation permission before saving. Non-secret settings are stored in app data and the password in Windows Credential Manager. Passwords are never embedded in either executable.
 
 On PowerShell, set the variables for the current process before starting the app:
 
@@ -41,7 +47,9 @@ If the provider gives you a CA bundle, set `$env:LSH_DATABASE_SSLROOTCERT` to it
 
 Alternatively, set `LSH_DATABASE_URL` before launch. Optional TLS overrides are `LSH_DATABASE_SSLMODE` (default `verify-full`) and `LSH_DATABASE_SSLROOTCERT` (CA bundle path).
 
-While PostgreSQL is unreachable, the console still opens and displays `NO CONTACT`. Only `DATABASE STATUS`, `DATABASE CONNECT`, and `EXIT` are available; the app does not fall back to SQLite. `DATABASE CONNECT` retries saved settings or opens setup if none are configured. Once connected, the app initializes the shared schema as needed and reports database size in the `STORAGE` card. Its percentage is relative to a 1 GiB reference, not a PostgreSQL quota.
+While PostgreSQL is unreachable, the console still opens and displays `NO CONTACT`. Only `DATABASE STATUS`, `DATABASE CONNECT`, and `EXIT` are available; the app does not fall back to SQLite. `DATABASE CONNECT` retries saved settings or opens setup if none are configured. Its network checks distinguish DNS/Tailscale, port/firewall, TLS, login, and PostgreSQL schema-permission failures. Once connected, the app initializes the shared schema as needed and reports database size in the `STORAGE` card. Its percentage is relative to a 1 GiB reference, not a PostgreSQL quota.
+
+The installer includes the Python runtime, PostgreSQL driver, Windows Credential Manager integration, and places a copy of `root.crt` in the current Windows user's LSH data folder. PostgreSQL TLS verification uses the bundled CA from the running app. The installer does not add a certificate authority to the Windows-wide trust store, install/enroll Tailscale, or change Windows Firewall/PostgreSQL server settings. Each client must have Tailscale installed, signed into the authorized tailnet, and approved. The database host administrator must keep PostgreSQL running, permit the client in `pg_hba.conf`/its firewall on TCP 5432, and grant the app role permission to create objects in the target schema. With `verify-full`, connect using the certificate DNS name `cloudhost.tail138cf8.ts.net`, not its `100.x` Tailscale IP.
 
 ### Set up a PostgreSQL VM
 

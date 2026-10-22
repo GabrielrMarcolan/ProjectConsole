@@ -10,7 +10,7 @@ import textwrap
 from datetime import datetime
 
 APP_NAME = "LSH DATA BANK"
-BUILD = "10.0.0"
+BUILD = "10.0.1"
 
 
 
@@ -68,6 +68,14 @@ def get_database(connection_state_callback=None, initialize=False):
         initialize=initialize,
         connection_state_callback=connection_state_callback,
     )
+
+
+def safe_database_error(exc):
+    if isinstance(exc, (PostgreSQLConnectionError, ValueError)):
+        return str(exc)
+    if getattr(exc, "sqlstate", None) == "42501":
+        return "The PostgreSQL role lacks permission to create or access application tables in its schema."
+    return f"Database operation failed ({type(exc).__name__})."
 
 
 def get_icon_path():
@@ -2728,7 +2736,7 @@ class LSHApplication:
             except Exception as exc:
                 self.set_database_connection_state(False)
                 self.write(
-                    f"[ERROR] PostgreSQL is unavailable ({type(exc).__name__}). "
+                    f"[ERROR] PostgreSQL is unavailable: {safe_database_error(exc)} "
                     "Run DATABASE CONNECT to retry.\n",
                     "error",
                 )
@@ -2762,8 +2770,8 @@ class LSHApplication:
             except Exception as exc:
                 self.set_database_connection_state(False)
                 self.write(
-                    f"[ERROR] PostgreSQL connection failed ({type(exc).__name__}). "
-                    "Check the host, port, service, firewall, and TLS settings, then retry DATABASE CONNECT.\n",
+                    f"[ERROR] PostgreSQL connection failed: {safe_database_error(exc)} "
+                    "Run DATABASE CONNECT to retry.\n",
                     "error",
                 )
                 return

@@ -11,8 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 from postgres_connection import (
     PostgreSQLConnectionError,
+    _connection_error_detail,
     check_postgresql_connection,
     connection_settings,
+    install_root_certificate,
     is_allowed_without_database,
     save_connection_settings,
 )
@@ -54,6 +56,64 @@ class PostgreSQLConnectionTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertFalse(is_allowed_without_database(command))
 
+    def test_tls_errors_explain_hostname_ca_and_missing_file_separately(self):
+        hostname = _connection_error_detail(
+            'server certificate for "cloudhost.tail138cf8.ts.net" does not match host name "100.70.152.76"'
+        )
+        missing_root = _connection_error_detail("could not open root certificate file")
+        untrusted_root = _connection_error_detail("certificate verify failed: unable to get local issuer certificate")
+
+        self.assertIn("Tailscale IP", hostname)
+        self.assertIn("LSH-Setup.exe", missing_root)
+        self.assertIn("matching root certificate", untrusted_root)
+        self.assertIn(
+            r"C:\certs\root.crt",
+            _connection_error_detail("could not open root certificate file", r"C:\certs\root.crt"),
+        )
+
+    def test_missing_saved_certificate_path_falls_back_to_bundled_certificate(self):
+        bundled_path = r"C:\Users\test\AppData\Local\LSHDataBank\root.crt"
+        with (
+            patch(
+                "postgres_connection.saved_connection_settings",
+                return_value=("postgresql://example.invalid/shared", "verify-full", r"C:\old\root.crt"),
+            ),
+            patch("postgres_connection.install_root_certificate", return_value=bundled_path),
+            patch.dict(os.environ, {"LSH_DATABASE_URL": "", "LSH_DATABASE_SSLROOTCERT": ""}),
+        ):
+            settings = connection_settings()
+
+        self.assertEqual(settings, (
+            "postgresql://example.invalid/shared",
+            "verify-full",
+            bundled_path,
+        ))
+
+    def test_installer_placed_certificate_is_used_when_bundle_is_absent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings_path = Path(directory) / "postgresql.json"
+            cert_path = settings_path.parent / "root.crt"
+            cert_path.write_text("installed CA bundle", encoding="ascii")
+            with (
+                patch("postgres_connection.bundled_root_certificate", return_value=None),
+                patch("postgres_connection._settings_path", return_value=settings_path),
+                patch("postgres_connection.ssl.create_default_context"),
+            ):
+                installed = install_root_certificate()
+
+        self.assertEqual(installed, str(cert_path))
+
+    def test_invalid_explicit_certificate_path_fails_with_path_in_diagnostic(self):
+        with tempfile.TemporaryDirectory() as directory:
+            invalid_ca = Path(directory) / "root.crt"
+            invalid_ca.write_text("not a PEM certificate", encoding="ascii")
+            with self.assertRaises(ValueError) as error:
+                check_postgresql_connection({
+                    "LSH_DATABASE_URL": "postgresql://example.invalid/shared",
+                    "LSH_DATABASE_SSLROOTCERT": str(invalid_ca),
+                })
+        self.assertIn(str(invalid_ca), str(error.exception))
+
     def test_connection_failure_does_not_disclose_the_connection_string(self):
         class FakeDriverError(Exception):
             pass
@@ -74,16 +134,21 @@ class PostgreSQLConnectionTests(unittest.TestCase):
 
     def test_successful_check_returns_only_server_identity(self):
         class FakeConnection:
+            last_query = ""
+
             def __enter__(self):
                 return self
 
             def __exit__(self, *_args):
                 return False
 
-            def execute(self, _query):
+            def execute(self, query):
+                self.last_query = query
                 return self
 
             def fetchone(self):
+                if "has_schema_privilege" in self.last_query:
+                    return (True,)
                 return ("shared_data", "lsh_app", "17.1")
 
         calls = []
@@ -132,6 +197,52 @@ class PostgreSQLConnectionTests(unittest.TestCase):
         self.assertEqual(sslmode, "verify-full")
         self.assertIn("lsh%40app:secret-value@", dsn)
         self.assertEqual(stored["database"], "shared")
+
+    def test_root_certificate_is_copied_but_connection_uses_bundled_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundled = root / "bundle" / "root.crt"
+            bundled.parent.mkdir()
+            bundled.write_text("test root certificate", encoding="ascii")
+            destination = root / "data" / "postgresql.json"
+            with (
+                patch("postgres_connection.bundled_root_certificate", return_value=bundled),
+                patch("postgres_connection._settings_path", return_value=destination),
+                patch("postgres_connection.ssl.create_default_context"),
+            ):
+                installed = Path(install_root_certificate())
+                copied_contents = installed.read_text(encoding="ascii")
+
+        self.assertEqual(installed, bundled)
+        self.assertEqual(copied_contents, "test root certificate")
+
+    def test_saved_installer_path_is_replaced_with_current_bundled_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings_path = Path(directory) / "postgresql.json"
+            installed_path = settings_path.parent / "root.crt"
+            bundled_path = Path(directory) / "bundle" / "root.crt"
+            bundled_path.parent.mkdir()
+            bundled_path.write_text("CA bundle", encoding="ascii")
+            installed_path.write_text("CA bundle", encoding="ascii")
+            with (
+                patch(
+                    "postgres_connection.saved_connection_settings",
+                    return_value=(
+                        "postgresql://example.invalid/shared",
+                        "verify-full",
+                        str(installed_path),
+                    ),
+                ),
+                patch("postgres_connection.bundled_root_certificate", return_value=bundled_path),
+                patch("postgres_connection._settings_path", return_value=settings_path),
+                patch("postgres_connection.ssl.create_default_context"),
+                patch.dict(os.environ, {"LSH_DATABASE_URL": "", "LSH_DATABASE_SSLROOTCERT": ""}),
+            ):
+                dsn, sslmode, sslrootcert = connection_settings()
+
+        self.assertEqual(dsn, "postgresql://example.invalid/shared")
+        self.assertEqual(sslmode, "verify-full")
+        self.assertEqual(sslrootcert, str(bundled_path))
 
 
 if __name__ == "__main__":
