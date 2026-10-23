@@ -11,10 +11,23 @@ Install `requirements.txt` first. Production uses PostgreSQL as its only storage
 ## Code layout
 
 - `app/main.py` contains the Tkinter forms, application window, and console commands.
-- `app/database.py` contains PostgreSQL schema and record operations; SQLite is retained only for isolated unit tests.
+- `app/database.py` contains database connections and record operations; SQLite is retained only for isolated unit tests.
+- `app/migrations.py` contains the ordered, versioned database schema upgrades.
 - `app/postgres_connection.py` contains PostgreSQL settings and connectivity checks.
 - `app/setup_wizard.py` collects connection details and stores the password in Windows Credential Manager.
 - `tests/` groups regression tests by database, form, and connection behavior.
+
+## Database schema updates
+
+The app tracks applied changes in the `schema_migrations` table and applies pending migrations during startup. Pending upgrades and their version records are applied in one transaction; concurrent clients serialize their migration checks. If an upgrade fails, the transaction is rolled back and startup reports which migration failed. An app build also refuses to open a database whose schema version is newer than it supports, rather than attempting a downgrade or silently changing data.
+
+For a future release, add a new migration function and append it to `MIGRATIONS` in `app/migrations.py` with the next integer version and a unique name. Do not edit or renumber migrations already released: existing databases use the recorded versions to decide what to run. Keep migrations safe to run on real customer data, preserve existing records, and test both a fresh database and an older-schema database. Back up the production database before deploying a release that contains a migration; rollback protects against partial migration writes but does not replace a backup or reverse a migration that has already committed.
+
+Run the regression suite from the project root with:
+
+```powershell
+python -m unittest discover -s tests
+```
 
 ## Windows builds
 
