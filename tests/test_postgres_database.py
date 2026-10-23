@@ -13,6 +13,10 @@ class PostgreSQLDatabaseTests(unittest.TestCase):
             "SELECT * FROM users WHERE LOWER(username)=LOWER(%s)",
         )
         self.assertEqual(
+            _postgres_sql("UPDATE map_plots SET name=?, custom_color=? WHERE id=?"),
+            "UPDATE map_plots SET name=%s, custom_color=%s WHERE id=%s",
+        )
+        self.assertEqual(
             _postgres_sql("SELECT body FROM documents WHERE title LIKE ?"),
             "SELECT body FROM documents WHERE title ILIKE %s",
         )

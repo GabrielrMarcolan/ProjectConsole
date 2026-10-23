@@ -95,18 +95,23 @@ class _DatabaseRow(dict):
 
 def _postgres_sql(sql):
     ignore_conflicts = bool(re.match(r"\s*INSERT\s+OR\s+IGNORE\s+INTO\b", sql, flags=re.IGNORECASE))
-    sql = re.sub(
-        r"\b(username|name|template_name)\s*=\s*\?\s+COLLATE\s+NOCASE",
-        lambda match: f"LOWER({match.group(1)})=LOWER(?)",
-        sql,
-        flags=re.IGNORECASE,
-    )
-    sql = re.sub(
-        r"\b(username|name|template_name)\s*=\s*\?",
-        lambda match: f"LOWER({match.group(1)})=LOWER(?)",
-        sql,
-        flags=re.IGNORECASE,
-    )
+    if re.search(r"\bWHERE\b", sql, flags=re.IGNORECASE):
+        prefix, where_clause = re.split(
+            r"\bWHERE\b", sql, maxsplit=1, flags=re.IGNORECASE
+        )
+        where_clause = re.sub(
+            r"\b(username|name|template_name)\s*=\s*\?\s+COLLATE\s+NOCASE",
+            lambda match: f"LOWER({match.group(1)})=LOWER(?)",
+            where_clause,
+            flags=re.IGNORECASE,
+        )
+        where_clause = re.sub(
+            r"\b(username|name|template_name)\s*=\s*\?",
+            lambda match: f"LOWER({match.group(1)})=LOWER(?)",
+            where_clause,
+            flags=re.IGNORECASE,
+        )
+        sql = f"{prefix}WHERE{where_clause}"
     sql = re.sub(r"\s+COLLATE\s+NOCASE\b", "", sql, flags=re.IGNORECASE)
     sql = re.sub(r"\bINSERT\s+OR\s+IGNORE\s+INTO\b", "INSERT INTO", sql, flags=re.IGNORECASE)
     if ignore_conflicts:

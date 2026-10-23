@@ -10,7 +10,7 @@ import textwrap
 from datetime import datetime
 
 APP_NAME = "LSH DATA BANK"
-BUILD = "10.0.1"
+BUILD = "10.0.8"
 
 
 
@@ -52,9 +52,14 @@ from database import (
 )
 from postgres_connection import (
     PostgreSQLConnectionError, check_postgresql_connection, connection_settings,
-    is_allowed_without_database,
+    is_allowed_without_database, load_app_preferences, save_app_preferences,
+    remembered_login, save_remembered_login,
 )
 from setup_wizard import show_database_setup
+if __package__:
+    from .map_view import MapWindow
+else:
+    from map_view import MapWindow
 
 
 def get_database(connection_state_callback=None, initialize=False):
@@ -884,7 +889,16 @@ class LSHForm:
                           fg=WHITE, activebackground=GREEN_DIM, relief="flat",
                           font=("Consolas", 8, "bold"), padx=8, pady=3,
                           cursor="hand2").pack(side="right")
-            if kind == "multiline":
+            if kind == "checkbox":
+                variable = tk.BooleanVar(value=bool(field.get("default", False)))
+                widget = tk.Checkbutton(
+                    cell, text=label, variable=variable, bg=PANEL, fg=WHITE,
+                    activebackground=PANEL, activeforeground=GREEN, selectcolor=BG,
+                    font=("Consolas", 9), relief="flat", bd=0, cursor="hand2",
+                )
+                widget.pack(anchor="w")
+                self.widgets[key] = (kind, variable)
+            elif kind == "multiline":
                 widget = ScrolledText(cell, height=field.get("height", 8), bg=BG, fg=WHITE,
                                       insertbackground=GREEN, selectbackground="#24553D",
                                       font=("Consolas", 9), wrap="word", relief="flat", bd=0,
@@ -993,6 +1007,8 @@ class LSHForm:
             kind, widget = self.widgets[key]
             if kind == "multiline":
                 value = widget.get("1.0", "end-1c")
+            elif kind == "checkbox":
+                value = bool(widget.get())
             elif kind == "choice":
                 value = widget.get()
             else:
@@ -2009,6 +2025,7 @@ class LSHApplication:
         self.db = None
         self.database_connected = False
         self.current_user = None
+        self._startup_connection_pending = True
         self.storage_status_label = None
         self.external_signal_label = None
 
@@ -2665,6 +2682,36 @@ class LSHApplication:
         self.set_database_connection_state(True)
         self._ensure_initial_administrator()
         self.update_storage_status()
+        if self._startup_connection_pending:
+            self._startup_connection_pending = False
+            self._auto_login_if_remembered()
+
+    def _auto_login_if_remembered(self):
+        try:
+            saved = remembered_login()
+        except ValueError as exc:
+            self.write(f"[WARNING] Remembered login unavailable: {exc}\n", "warning")
+            return
+        if not saved:
+            return
+        username, password = saved
+        user = self.db.authenticate(username, password)
+        if not user:
+            self.write("[WARNING] Remembered login was rejected; sign in manually.\n", "warning")
+            return
+        self._complete_login(user)
+        self.write("[SECURITY] Remembered operator session restored from Windows Credential Manager.\n", "success")
+
+    def _complete_login(self, user):
+        self.current_user = user
+        self.update_session_display()
+        self.db.audit_event(user["id"], "LOGIN", "user", user["id"], "successful login")
+        self.write(f"[SECURITY] Authenticated: {user['display_name']} // {user['role']}\n", "success")
+        self.write(
+            f"[SECURITY] Rank: {user['rank']} | Division: "
+            f"{user['division'] or 'UNASSIGNED'} | Clearance: {user['clearance']}\n",
+            "info",
+        )
 
     def _ensure_initial_administrator(self):
         while self.db.user_count() == 0:
@@ -2828,6 +2875,11 @@ class LSHApplication:
                 "\nDATABASE STATUS | DATABASE CONNECT | EXIT\n",
                 "info",
             )
+            try:
+                if load_app_preferences()["auto_connect"]:
+                    self.root.after_idle(lambda: self.database_command("CONNECT"))
+            except ValueError as exc:
+                self.write(f"[ERROR] Application preferences unavailable: {exc}\n", "error")
 
             self.connection_label.configure(
                 text="● ONLINE",
@@ -3135,10 +3187,18 @@ class LSHApplication:
         self.start_typewriter(format_document_body(doc["body"]))
 
     def login(self):
+        try:
+            preferences = load_app_preferences()
+        except ValueError as exc:
+            self.write(f"[ERROR] Could not load application preferences: {exc}\n", "error")
+            return
         values = themed_form(self.root, "Operator Authentication",
                              "Authenticate to access clearance-controlled archives.", [
-            {"key": "username", "label": "Username *", "required": True},
+            {"key": "username", "label": "Username *", "required": True,
+             "default": preferences["saved_username"]},
             {"key": "password", "label": "Password *", "type": "password", "show_toggle": True, "required": True},
+            {"key": "remember_login", "label": "Remember this login on this Windows account",
+             "type": "checkbox", "default": preferences["remember_login"]},
         ], width=500, height=390)
         if not values:
             self.write("[SYSTEM] Login cancelled.\n", "warning")
@@ -3147,13 +3207,44 @@ class LSHApplication:
         if not user:
             self.write("[SECURITY] Invalid credentials or inactive account.\n", "error")
             return
-        self.current_user = user
-        self.update_session_display()
-        self.db.audit_event(user["id"], "LOGIN", "user", user["id"], "successful login")
-        self.write(f"[SECURITY] Authenticated: {user['display_name']} // {user['role']}\n", "success")
-        self.write(f"[SECURITY] Rank: {user['rank']} | Division: {user['division'] or 'UNASSIGNED'} | Clearance: {user['clearance']}\n", "info")
+        try:
+            save_remembered_login(
+                values["username"], values["password"], values["remember_login"]
+            )
+        except ValueError as exc:
+            self.write(f"[ERROR] Login succeeded, but remember-login could not be saved: {exc}\n", "error")
+        self._complete_login(user)
         # Restore command entry focus after login dialog closes
         self.restore_command_input()
+
+    def preferences_command(self):
+        try:
+            preferences = load_app_preferences()
+            values = themed_form(
+                self.root,
+                "Application Preferences",
+                "Choose local startup and credential behavior for this Windows account.",
+                [
+                    {"key": "auto_connect", "label": "Connect to the database automatically at startup",
+                     "type": "checkbox", "default": preferences["auto_connect"]},
+                    {"key": "remember_login", "label": "Remember login in Windows Credential Manager",
+                     "type": "checkbox", "default": preferences["remember_login"]},
+                ],
+                width=600,
+                height=390,
+            )
+            if values is None:
+                return
+            save_app_preferences(auto_connect=values["auto_connect"])
+            if not values["remember_login"]:
+                save_remembered_login(
+                    preferences["saved_username"], "", False
+                )
+            else:
+                save_app_preferences(remember_login=True)
+            self.write("[SUCCESS] Application preferences saved for this Windows account.\n", "success")
+        except Exception as exc:
+            self.write(f"[ERROR] Could not save application preferences: {exc}\n", "error")
 
     def restore_command_input(self):
         """Restore command-entry focus after a modal closes on Windows."""
@@ -3910,6 +4001,40 @@ class LSHApplication:
         except Exception as exc:
             self.write(f"[ERROR] Could not disable user: {exc}\n", "error")
 
+    def map_command(self):
+        if not self.require_login():
+            return
+        if not is_admin_role(self.current_user["role"]):
+            self.write("[SECURITY] MAP is available to administrators only. Use OPERATION for the player map.\n", "error")
+            return
+        try:
+            MapWindow(
+                self.root, self.db, self.current_user, admin_map=True,
+                chrome=apply_custom_chrome,
+            )
+        except Exception as exc:
+            self.write(f"[ERROR] Could not open administrator map: {exc}\n", "error")
+
+    def operation_command(self):
+        if not self.require_login():
+            return
+        try:
+            MapWindow(
+                self.root, self.db, self.current_user, chrome=apply_custom_chrome
+            )
+        except Exception as exc:
+            self.write(f"[ERROR] Could not open operations: {exc}\n", "error")
+
+    def messages_command(self):
+        if not self.require_login():
+            return
+        try:
+            MapWindow.open_messages(
+                self.root, self.db, self.current_user, chrome=apply_custom_chrome
+            )
+        except Exception as exc:
+            self.write(f"[ERROR] Could not open messages: {exc}\n", "error")
+
     # COMMAND PROCESSING
     # --------------------------------------------------------
 
@@ -3941,6 +4066,10 @@ class LSHApplication:
             return "break"
 
         if action == "HELP":
+            map_help = (
+                "  MAP                          Open administrator map (work in progress)\n"
+                if self.current_user and is_admin_role(self.current_user["role"]) else ""
+            )
             self.write(
                 "\nAVAILABLE COMMANDS\n"
                 "  HELP                         Show commands\n"
@@ -3948,6 +4077,10 @@ class LSHApplication:
                 "  DATABASE [STATUS|CONNECT]    Check or retry shared PostgreSQL\n"
                 "  LOGIN / LOGOUT               Authenticate / end session\n"
                 "  WHOAMI                       Show current account\n"
+                "  OPERATION                    Open operations map (work in progress)\n"
+                + map_help +
+                "  MESSAGES                     Open direct, group, and squad messages\n"
+                "  PREFERENCES                  Configure startup and remembered login\n"
                 "  LIST [TYPE|TEMPLATE|ALL]     List documents, optionally by template\n"
                 "  SEARCH <text|ALL>            Search documents\n"
                 "  READ <ID|title|filename|template:number> Open an archive\n"
@@ -4004,6 +4137,14 @@ class LSHApplication:
                 self.write(f"\nUSER: {u['username']} // {u['display_name']}\nRANK: {u['rank']}\nCREDIT GRADE: {u['credit_grade']}\nDIVISION: {u['division'] or 'UNASSIGNED'}\nCLEARANCE: {u['clearance']} ({CLEARANCES[u['clearance']]})\nROLE: {u['role']}\n\n", "info")
             else:
                 self.write("[SECURITY] No active session.\n", "warning")
+        elif action == "OPERATION":
+            self.operation_command()
+        elif action == "MAP":
+            self.map_command()
+        elif action == "MESSAGES":
+            self.messages_command()
+        elif action == "PREFERENCES":
+            self.preferences_command()
         elif action == "LIST":
             self.list_documents_command(argument)
         elif action == "SEARCH":

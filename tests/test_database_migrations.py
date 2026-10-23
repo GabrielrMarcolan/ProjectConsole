@@ -25,12 +25,43 @@ class DatabaseMigrationTests(unittest.TestCase):
             rows = connection.execute(
                 "SELECT version, name FROM schema_migrations ORDER BY version"
             ).fetchall()
+            plot_columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(map_plots)")
+            }
+            new_settings = {
+                row["key"]: row["value"]
+                for row in connection.execute(
+                    "SELECT key, value FROM operation_settings "
+                    "WHERE key IN ('relocation_low_chance','relocation_medium_chance',"
+                    "'relocation_high_chance','extraction_cost','conquer_cost')"
+                )
+            }
+            government_setting = connection.execute(
+                "SELECT value FROM operation_settings "
+                "WHERE key='government_interventions_per_operation'"
+            ).fetchone()["value"]
         self.assertEqual(
             [tuple(row) for row in rows],
             [
                 (1, "create_initial_schema"),
                 (2, "upgrade_legacy_columns_and_indexes"),
+                (3, "create_operations_map"),
+                (4, "upgrade_operation_rules_and_admin_tools"),
+                (5, "add_squads_messages_and_interventions"),
+                (6, "add_mission_resolution_and_message_retention"),
             ],
+        )
+        self.assertIn("custom_color", plot_columns)
+        self.assertEqual(government_setting, 5)
+        self.assertEqual(
+            new_settings,
+            {
+                "relocation_low_chance": 10,
+                "relocation_medium_chance": 35,
+                "relocation_high_chance": 75,
+                "extraction_cost": 1,
+                "conquer_cost": 1,
+            },
         )
 
     def test_legacy_schema_is_upgraded_without_losing_records(self):

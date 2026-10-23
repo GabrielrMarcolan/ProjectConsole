@@ -222,6 +222,383 @@ def _upgrade_existing_schema(connection, is_postgres):
         )
 
 
+def _create_operations_schema(connection, _is_postgres):
+    statements = (
+        """CREATE TABLE IF NOT EXISTS map_plots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            polygon_json TEXT NOT NULL,
+            owner TEXT NOT NULL DEFAULT 'NEUTRAL'
+                CHECK(owner IN ('NEUTRAL','LSH','ENEMY','GOVERNMENT')),
+            created_by INTEGER,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(created_by) REFERENCES users(id)
+        )""",
+        """CREATE UNIQUE INDEX IF NOT EXISTS idx_map_plots_name_lower
+           ON map_plots(LOWER(name))""",
+        """CREATE TABLE IF NOT EXISTS map_missions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            plot_id INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL,
+            danger TEXT NOT NULL,
+            threats TEXT NOT NULL DEFAULT '',
+            recommended_team TEXT NOT NULL DEFAULT '',
+            intel TEXT NOT NULL DEFAULT '',
+            rewards TEXT NOT NULL DEFAULT '',
+            relocation_risk TEXT NOT NULL,
+            recon_count INTEGER NOT NULL DEFAULT 0,
+            active INTEGER NOT NULL DEFAULT 1,
+            created_by INTEGER,
+            created_at TEXT NOT NULL,
+            relocated_at TEXT,
+            FOREIGN KEY(plot_id) REFERENCES map_plots(id),
+            FOREIGN KEY(created_by) REFERENCES users(id)
+        )""",
+        """CREATE UNIQUE INDEX IF NOT EXISTS idx_map_missions_one_active_per_plot
+           ON map_missions(plot_id) WHERE active=1""",
+        """CREATE TABLE IF NOT EXISTS operations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'ACTIVE'
+                CHECK(status IN ('ACTIVE','CLOSED')),
+            created_by INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            closed_at TEXT,
+            FOREIGN KEY(created_by) REFERENCES users(id)
+        )""",
+        """CREATE UNIQUE INDEX IF NOT EXISTS idx_operations_one_active
+           ON operations(status) WHERE status='ACTIVE'""",
+        """CREATE TABLE IF NOT EXISTS operation_attendees (
+            operation_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            points_awarded INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY(operation_id, user_id),
+            FOREIGN KEY(operation_id) REFERENCES operations(id),
+            FOREIGN KEY(user_id) REFERENCES users(id)
+        )""",
+        """CREATE TABLE IF NOT EXISTS map_plot_intel (
+            plot_id INTEGER PRIMARY KEY,
+            owner_at_recon TEXT NOT NULL
+                CHECK(owner_at_recon IN ('ENEMY','GOVERNMENT')),
+            discovered_by INTEGER NOT NULL,
+            operation_id INTEGER NOT NULL,
+            discovered_at TEXT NOT NULL,
+            FOREIGN KEY(plot_id) REFERENCES map_plots(id),
+            FOREIGN KEY(discovered_by) REFERENCES users(id),
+            FOREIGN KEY(operation_id) REFERENCES operations(id)
+        )""",
+        """CREATE TABLE IF NOT EXISTS operation_points (
+            user_id INTEGER PRIMARY KEY,
+            balance INTEGER NOT NULL DEFAULT 0 CHECK(balance >= 0),
+            FOREIGN KEY(user_id) REFERENCES users(id)
+        )""",
+        """CREATE TABLE IF NOT EXISTS operation_actions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            operation_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            plot_id INTEGER,
+            mission_id INTEGER,
+            action TEXT NOT NULL,
+            points_spent INTEGER NOT NULL,
+            details TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(operation_id) REFERENCES operations(id),
+            FOREIGN KEY(user_id) REFERENCES users(id),
+            FOREIGN KEY(plot_id) REFERENCES map_plots(id),
+            FOREIGN KEY(mission_id) REFERENCES map_missions(id)
+        )""",
+        """CREATE TABLE IF NOT EXISTS operation_settings (
+            key TEXT PRIMARY KEY,
+            value INTEGER NOT NULL CHECK(value >= 0)
+        )""",
+    )
+    for statement in statements:
+        connection.execute(statement)
+    for key, value in (
+        ("auto_recon_cost", 1),
+        ("manual_recon_cost", 2),
+        ("defend_cost", 1),
+        ("conquer_cost", 2),
+        ("relocation_base_chance", 5),
+        ("relocation_chance_per_recon", 5),
+    ):
+        connection.execute(
+            "INSERT INTO operation_settings(key, value) VALUES(?, ?) "
+            "ON CONFLICT(key) DO NOTHING",
+            (key, value),
+        )
+
+
+def _upgrade_operations_schema(connection, is_postgres):
+    additions = {
+        "map_plots": {
+            "custom_color": "TEXT",
+        },
+        "map_missions": {
+            "last_relocation_operation_id": "INTEGER",
+            "last_auto_recon_operation_id": "INTEGER",
+        },
+        "map_plot_intel": {
+            "visible_from_operation_id": "INTEGER NOT NULL DEFAULT 0",
+        },
+        "operations": {
+            "auto_mission_id": "INTEGER",
+        },
+    }
+    for table, columns in additions.items():
+        if is_postgres:
+            existing = {
+                row["column_name"] for row in connection.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema=current_schema() AND table_name=?",
+                    (table,),
+                ).fetchall()
+            }
+        else:
+            existing = {
+                row[1] for row in connection.execute(
+                    f"PRAGMA table_info({table})"
+                ).fetchall()
+            }
+        for column, declaration in columns.items():
+            if column not in existing:
+                connection.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {column} {declaration}"
+                )
+    connection.execute(
+        "UPDATE map_missions SET relocation_risk='LOW' WHERE active=1"
+    )
+
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS operation_mission_reports (
+            operation_id INTEGER NOT NULL,
+            mission_id INTEGER NOT NULL,
+            recon_type TEXT NOT NULL CHECK(recon_type IN ('SYSTEM','AUTO','MANUAL')),
+            discovered_by INTEGER,
+            PRIMARY KEY(operation_id, mission_id, recon_type),
+            FOREIGN KEY(operation_id) REFERENCES operations(id),
+            FOREIGN KEY(mission_id) REFERENCES map_missions(id),
+            FOREIGN KEY(discovered_by) REFERENCES users(id)
+        )
+    """)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS map_mission_intel (
+            mission_id INTEGER NOT NULL,
+            discovered_operation_id INTEGER NOT NULL,
+            visible_from_operation_id INTEGER NOT NULL,
+            recon_type TEXT NOT NULL CHECK(recon_type IN ('AUTO','MANUAL')),
+            discovered_by INTEGER NOT NULL,
+            PRIMARY KEY(mission_id, discovered_operation_id),
+            FOREIGN KEY(mission_id) REFERENCES map_missions(id),
+            FOREIGN KEY(discovered_operation_id) REFERENCES operations(id),
+            FOREIGN KEY(discovered_by) REFERENCES users(id)
+        )
+    """)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS operation_npcs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            created_by INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(created_by) REFERENCES users(id)
+        )
+    """)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS operation_npc_points (
+            npc_id INTEGER PRIMARY KEY,
+            balance INTEGER NOT NULL DEFAULT 0 CHECK(balance >= 0),
+            FOREIGN KEY(npc_id) REFERENCES operation_npcs(id)
+        )
+    """)
+    connection.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_operation_npcs_name_lower "
+        "ON operation_npcs(LOWER(name))"
+    )
+    for key, value in (
+        ("relocation_low_chance", 10),
+        ("relocation_medium_chance", 35),
+        ("relocation_high_chance", 75),
+    ):
+        connection.execute(
+            "INSERT INTO operation_settings(key, value) VALUES(?, ?) "
+            "ON CONFLICT(key) DO NOTHING",
+            (key, value),
+        )
+
+
+def _add_squads_messaging_and_interventions(connection, _is_postgres):
+    connection.execute(
+        "ALTER TABLE operations ADD COLUMN leader_id INTEGER REFERENCES users(id)"
+    )
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS government_interventions (
+            operation_id INTEGER NOT NULL,
+            plot_id INTEGER NOT NULL,
+            PRIMARY KEY(operation_id, plot_id),
+            FOREIGN KEY(operation_id) REFERENCES operations(id),
+            FOREIGN KEY(plot_id) REFERENCES map_plots(id)
+        )
+    """)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS operation_squads (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            created_by INTEGER NOT NULL,
+            leader_id INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(created_by) REFERENCES users(id),
+            FOREIGN KEY(leader_id) REFERENCES users(id)
+        )
+    """)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS operation_squad_members (
+            squad_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            joined_at TEXT NOT NULL,
+            PRIMARY KEY(squad_id, user_id),
+            FOREIGN KEY(squad_id) REFERENCES operation_squads(id),
+            FOREIGN KEY(user_id) REFERENCES users(id)
+        )
+    """)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS squad_join_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            squad_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            request_text TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'PENDING'
+                CHECK(status IN ('PENDING','APPROVED','REJECTED')),
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(squad_id) REFERENCES operation_squads(id),
+            FOREIGN KEY(user_id) REFERENCES users(id)
+        )
+    """)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS operation_join_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            operation_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            request_text TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'PENDING'
+                CHECK(status IN ('PENDING','APPROVED','REJECTED')),
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(operation_id) REFERENCES operations(id),
+            FOREIGN KEY(user_id) REFERENCES users(id)
+        )
+    """)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS operation_plot_adjacency (
+            plot_id INTEGER NOT NULL,
+            adjacent_plot_id INTEGER NOT NULL,
+            PRIMARY KEY(plot_id, adjacent_plot_id),
+            CHECK(plot_id <> adjacent_plot_id),
+            FOREIGN KEY(plot_id) REFERENCES map_plots(id),
+            FOREIGN KEY(adjacent_plot_id) REFERENCES map_plots(id)
+        )
+    """)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS operation_saved_colors (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            hex_color TEXT NOT NULL,
+            created_by INTEGER NOT NULL,
+            FOREIGN KEY(created_by) REFERENCES users(id)
+        )
+    """)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS operation_mission_bank (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL,
+            danger TEXT NOT NULL,
+            threats TEXT NOT NULL DEFAULT '',
+            recommended_team TEXT NOT NULL DEFAULT '',
+            intel TEXT NOT NULL DEFAULT '',
+            rewards TEXT NOT NULL DEFAULT '',
+            created_by INTEGER,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(created_by) REFERENCES users(id)
+        )
+    """)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS message_conversations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            conversation_type TEXT NOT NULL
+                CHECK(conversation_type IN ('DM','SQUAD','GROUP')),
+            name TEXT,
+            squad_id INTEGER,
+            created_by INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(created_by) REFERENCES users(id),
+            FOREIGN KEY(squad_id) REFERENCES operation_squads(id)
+        )
+    """)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS conversation_members (
+            conversation_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            joined_at TEXT NOT NULL,
+            PRIMARY KEY(conversation_id, user_id),
+            FOREIGN KEY(conversation_id) REFERENCES message_conversations(id),
+            FOREIGN KEY(user_id) REFERENCES users(id)
+        )
+    """)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS user_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            conversation_id INTEGER NOT NULL,
+            sender_id INTEGER NOT NULL,
+            message_text TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(conversation_id) REFERENCES message_conversations(id),
+            FOREIGN KEY(sender_id) REFERENCES users(id)
+        )
+    """)
+    for key, value in (("government_interventions_per_operation", 5),):
+        connection.execute(
+            "INSERT INTO operation_settings(key, value) VALUES(?, ?) "
+            "ON CONFLICT(key) DO NOTHING",
+            (key, value),
+        )
+
+def _add_mission_resolution_and_message_retention(connection, _is_postgres):
+    if _is_postgres:
+        mission_columns = {
+            row["column_name"] for row in connection.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema=current_schema() AND table_name='map_missions'"
+            ).fetchall()
+        }
+    else:
+        mission_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(map_missions)").fetchall()
+        }
+    for column, declaration in (
+        ("completed_at", "TEXT"),
+        ("completed_by", "INTEGER REFERENCES users(id)"),
+        ("extracted_at", "TEXT"),
+        ("extracted_by", "INTEGER REFERENCES users(id)"),
+    ):
+        if column not in mission_columns:
+            connection.execute(
+                f"ALTER TABLE map_missions ADD COLUMN {column} {declaration}"
+            )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_user_messages_created_at ON user_messages(created_at)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_user_messages_conversation_id ON user_messages(conversation_id,id)"
+    )
+    connection.execute(
+        "INSERT INTO operation_settings(key,value) VALUES('extraction_cost',1) "
+        "ON CONFLICT(key) DO NOTHING"
+    )
+    connection.execute(
+        "UPDATE operation_settings SET value=1 WHERE key='conquer_cost' AND value=2"
+    )
+
+
 MIGRATIONS = (
     Migration(1, "create_initial_schema", _create_initial_schema),
     Migration(
@@ -229,6 +606,10 @@ MIGRATIONS = (
         "upgrade_legacy_columns_and_indexes",
         _upgrade_existing_schema,
     ),
+    Migration(3, "create_operations_map", _create_operations_schema),
+    Migration(4, "upgrade_operation_rules_and_admin_tools", _upgrade_operations_schema),
+    Migration(5, "add_squads_messages_and_interventions", _add_squads_messaging_and_interventions),
+    Migration(6, "add_mission_resolution_and_message_retention", _add_mission_resolution_and_message_retention),
 )
 
 

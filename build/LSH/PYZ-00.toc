@@ -1,5 +1,309 @@
 ('C:\\Users\\Atendimento 3\\Desktop\\ProjectConsole\\build\\LSH\\PYZ-00.pyz',
- [('__future__',
+ [('PIL',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\__init__.py',
+   'PYMODULE'),
+  ('PIL.AvifImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\AvifImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.BlpImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\BlpImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.BmpImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\BmpImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.BufrStubImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\BufrStubImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.CurImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\CurImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.DcxImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\DcxImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.DdsImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\DdsImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.EpsImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\EpsImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.ExifTags',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\ExifTags.py',
+   'PYMODULE'),
+  ('PIL.FitsImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\FitsImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.FliImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\FliImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.FpxImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\FpxImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.FtexImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\FtexImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.GbrImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\GbrImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.GifImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\GifImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.GimpGradientFile',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\GimpGradientFile.py',
+   'PYMODULE'),
+  ('PIL.GimpPaletteFile',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\GimpPaletteFile.py',
+   'PYMODULE'),
+  ('PIL.GribStubImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\GribStubImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.Hdf5StubImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\Hdf5StubImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.IcnsImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\IcnsImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.IcoImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\IcoImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.ImImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\ImImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.Image',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\Image.py',
+   'PYMODULE'),
+  ('PIL.ImageChops',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\ImageChops.py',
+   'PYMODULE'),
+  ('PIL.ImageCms',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\ImageCms.py',
+   'PYMODULE'),
+  ('PIL.ImageColor',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\ImageColor.py',
+   'PYMODULE'),
+  ('PIL.ImageFile',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\ImageFile.py',
+   'PYMODULE'),
+  ('PIL.ImageFilter',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\ImageFilter.py',
+   'PYMODULE'),
+  ('PIL.ImageMath',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\ImageMath.py',
+   'PYMODULE'),
+  ('PIL.ImageMode',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\ImageMode.py',
+   'PYMODULE'),
+  ('PIL.ImageOps',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\ImageOps.py',
+   'PYMODULE'),
+  ('PIL.ImagePalette',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\ImagePalette.py',
+   'PYMODULE'),
+  ('PIL.ImageQt',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\ImageQt.py',
+   'PYMODULE'),
+  ('PIL.ImageSequence',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\ImageSequence.py',
+   'PYMODULE'),
+  ('PIL.ImageShow',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\ImageShow.py',
+   'PYMODULE'),
+  ('PIL.ImageTk',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\ImageTk.py',
+   'PYMODULE'),
+  ('PIL.ImageWin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\ImageWin.py',
+   'PYMODULE'),
+  ('PIL.ImtImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\ImtImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.IptcImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\IptcImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.Jpeg2KImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\Jpeg2KImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.JpegImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\JpegImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.JpegPresets',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\JpegPresets.py',
+   'PYMODULE'),
+  ('PIL.McIdasImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\McIdasImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.MicImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\MicImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.MpegImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\MpegImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.MpoImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\MpoImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.MspImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\MspImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.PaletteFile',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\PaletteFile.py',
+   'PYMODULE'),
+  ('PIL.PalmImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\PalmImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.PcdImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\PcdImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.PcxImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\PcxImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.PdfImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\PdfImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.PdfParser',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\PdfParser.py',
+   'PYMODULE'),
+  ('PIL.PixarImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\PixarImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.PngImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\PngImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.PpmImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\PpmImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.PsdImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\PsdImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.QoiImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\QoiImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.SgiImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\SgiImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.SpiderImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\SpiderImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.SunImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\SunImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.TgaImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\TgaImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.TiffImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\TiffImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.TiffTags',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\TiffTags.py',
+   'PYMODULE'),
+  ('PIL.WebPImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\WebPImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.WmfImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\WmfImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.XVThumbImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\XVThumbImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.XbmImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\XbmImagePlugin.py',
+   'PYMODULE'),
+  ('PIL.XpmImagePlugin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\XpmImagePlugin.py',
+   'PYMODULE'),
+  ('PIL._binary',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\_binary.py',
+   'PYMODULE'),
+  ('PIL._deprecate',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\_deprecate.py',
+   'PYMODULE'),
+  ('PIL._typing',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\_typing.py',
+   'PYMODULE'),
+  ('PIL._util',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\_util.py',
+   'PYMODULE'),
+  ('PIL._version',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\_version.py',
+   'PYMODULE'),
+  ('PIL.features',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\PIL\\features.py',
+   'PYMODULE'),
+  ('__future__',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\__future__.py',
    'PYMODULE'),
@@ -19,9 +323,21 @@
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_compat_pickle.py',
    'PYMODULE'),
+  ('_distutils_hack',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\_distutils_hack\\__init__.py',
+   'PYMODULE'),
+  ('_distutils_hack.override',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\_distutils_hack\\override.py',
+   'PYMODULE'),
   ('_opcode_metadata',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_opcode_metadata.py',
+   'PYMODULE'),
+  ('_osx_support',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_osx_support.py',
    'PYMODULE'),
   ('_py_abc',
    'C:\\Users\\Atendimento '
@@ -38,6 +354,122 @@
   ('_pydecimal',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pydecimal.py',
+   'PYMODULE'),
+  ('_pyrepl',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\__init__.py',
+   'PYMODULE'),
+  ('_pyrepl._module_completer',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\_module_completer.py',
+   'PYMODULE'),
+  ('_pyrepl._threading_handler',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\_threading_handler.py',
+   'PYMODULE'),
+  ('_pyrepl.base_eventqueue',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\base_eventqueue.py',
+   'PYMODULE'),
+  ('_pyrepl.commands',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\commands.py',
+   'PYMODULE'),
+  ('_pyrepl.completing_reader',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\completing_reader.py',
+   'PYMODULE'),
+  ('_pyrepl.console',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\console.py',
+   'PYMODULE'),
+  ('_pyrepl.content',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\content.py',
+   'PYMODULE'),
+  ('_pyrepl.fancy_termios',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\fancy_termios.py',
+   'PYMODULE'),
+  ('_pyrepl.fancycompleter',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\fancycompleter.py',
+   'PYMODULE'),
+  ('_pyrepl.historical_reader',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\historical_reader.py',
+   'PYMODULE'),
+  ('_pyrepl.input',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\input.py',
+   'PYMODULE'),
+  ('_pyrepl.keymap',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\keymap.py',
+   'PYMODULE'),
+  ('_pyrepl.layout',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\layout.py',
+   'PYMODULE'),
+  ('_pyrepl.main',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\main.py',
+   'PYMODULE'),
+  ('_pyrepl.pager',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\pager.py',
+   'PYMODULE'),
+  ('_pyrepl.reader',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\reader.py',
+   'PYMODULE'),
+  ('_pyrepl.readline',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\readline.py',
+   'PYMODULE'),
+  ('_pyrepl.render',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\render.py',
+   'PYMODULE'),
+  ('_pyrepl.simple_interact',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\simple_interact.py',
+   'PYMODULE'),
+  ('_pyrepl.terminfo',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\terminfo.py',
+   'PYMODULE'),
+  ('_pyrepl.trace',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\trace.py',
+   'PYMODULE'),
+  ('_pyrepl.types',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\types.py',
+   'PYMODULE'),
+  ('_pyrepl.unix_console',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\unix_console.py',
+   'PYMODULE'),
+  ('_pyrepl.unix_eventqueue',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\unix_eventqueue.py',
+   'PYMODULE'),
+  ('_pyrepl.utils',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\utils.py',
+   'PYMODULE'),
+  ('_pyrepl.windows_console',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\windows_console.py',
+   'PYMODULE'),
+  ('_pyrepl.windows_eventqueue',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_pyrepl\\windows_eventqueue.py',
+   'PYMODULE'),
+  ('_sitebuiltins',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\_sitebuiltins.py',
    'PYMODULE'),
   ('_strptime',
    'C:\\Users\\Atendimento '
@@ -59,6 +491,138 @@
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\ast.py',
    'PYMODULE'),
+  ('asyncio',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\__init__.py',
+   'PYMODULE'),
+  ('asyncio.base_events',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\base_events.py',
+   'PYMODULE'),
+  ('asyncio.base_futures',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\base_futures.py',
+   'PYMODULE'),
+  ('asyncio.base_subprocess',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\base_subprocess.py',
+   'PYMODULE'),
+  ('asyncio.base_tasks',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\base_tasks.py',
+   'PYMODULE'),
+  ('asyncio.constants',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\constants.py',
+   'PYMODULE'),
+  ('asyncio.coroutines',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\coroutines.py',
+   'PYMODULE'),
+  ('asyncio.events',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\events.py',
+   'PYMODULE'),
+  ('asyncio.exceptions',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\exceptions.py',
+   'PYMODULE'),
+  ('asyncio.format_helpers',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\format_helpers.py',
+   'PYMODULE'),
+  ('asyncio.futures',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\futures.py',
+   'PYMODULE'),
+  ('asyncio.graph',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\graph.py',
+   'PYMODULE'),
+  ('asyncio.locks',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\locks.py',
+   'PYMODULE'),
+  ('asyncio.log',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\log.py',
+   'PYMODULE'),
+  ('asyncio.mixins',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\mixins.py',
+   'PYMODULE'),
+  ('asyncio.proactor_events',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\proactor_events.py',
+   'PYMODULE'),
+  ('asyncio.protocols',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\protocols.py',
+   'PYMODULE'),
+  ('asyncio.queues',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\queues.py',
+   'PYMODULE'),
+  ('asyncio.runners',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\runners.py',
+   'PYMODULE'),
+  ('asyncio.selector_events',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\selector_events.py',
+   'PYMODULE'),
+  ('asyncio.sslproto',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\sslproto.py',
+   'PYMODULE'),
+  ('asyncio.staggered',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\staggered.py',
+   'PYMODULE'),
+  ('asyncio.streams',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\streams.py',
+   'PYMODULE'),
+  ('asyncio.subprocess',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\subprocess.py',
+   'PYMODULE'),
+  ('asyncio.taskgroups',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\taskgroups.py',
+   'PYMODULE'),
+  ('asyncio.tasks',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\tasks.py',
+   'PYMODULE'),
+  ('asyncio.threads',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\threads.py',
+   'PYMODULE'),
+  ('asyncio.timeouts',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\timeouts.py',
+   'PYMODULE'),
+  ('asyncio.transports',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\transports.py',
+   'PYMODULE'),
+  ('asyncio.trsock',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\trsock.py',
+   'PYMODULE'),
+  ('asyncio.unix_events',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\unix_events.py',
+   'PYMODULE'),
+  ('asyncio.windows_events',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\windows_events.py',
+   'PYMODULE'),
+  ('asyncio.windows_utils',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\asyncio\\windows_utils.py',
+   'PYMODULE'),
   ('base64',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\base64.py',
@@ -75,9 +639,17 @@
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\calendar.py',
    'PYMODULE'),
+  ('code',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\code.py',
+   'PYMODULE'),
   ('codeop',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\codeop.py',
+   'PYMODULE'),
+  ('colorsys',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\colorsys.py',
    'PYMODULE'),
   ('compression',
    'C:\\Users\\Atendimento '
@@ -99,6 +671,46 @@
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\compression\\zstd\\_zstdfile.py',
    'PYMODULE'),
+  ('concurrent',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\concurrent\\__init__.py',
+   'PYMODULE'),
+  ('concurrent.futures',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\concurrent\\futures\\__init__.py',
+   'PYMODULE'),
+  ('concurrent.futures._base',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\concurrent\\futures\\_base.py',
+   'PYMODULE'),
+  ('concurrent.futures.interpreter',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\concurrent\\futures\\interpreter.py',
+   'PYMODULE'),
+  ('concurrent.futures.process',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\concurrent\\futures\\process.py',
+   'PYMODULE'),
+  ('concurrent.futures.thread',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\concurrent\\futures\\thread.py',
+   'PYMODULE'),
+  ('concurrent.interpreters',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\concurrent\\interpreters\\__init__.py',
+   'PYMODULE'),
+  ('concurrent.interpreters._crossinterp',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\concurrent\\interpreters\\_crossinterp.py',
+   'PYMODULE'),
+  ('concurrent.interpreters._queues',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\concurrent\\interpreters\\_queues.py',
+   'PYMODULE'),
+  ('configparser',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\configparser.py',
+   'PYMODULE'),
   ('contextlib',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\contextlib.py',
@@ -119,6 +731,10 @@
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\ctypes\\__init__.py',
    'PYMODULE'),
+  ('ctypes._aix',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\ctypes\\_aix.py',
+   'PYMODULE'),
   ('ctypes._endian',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\ctypes\\_endian.py',
@@ -126,6 +742,33 @@
   ('ctypes._layout',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\ctypes\\_layout.py',
+   'PYMODULE'),
+  ('ctypes.macholib',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\ctypes\\macholib\\__init__.py',
+   'PYMODULE'),
+  ('ctypes.macholib.dyld',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\ctypes\\macholib\\dyld.py',
+   'PYMODULE'),
+  ('ctypes.macholib.dylib',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\ctypes\\macholib\\dylib.py',
+   'PYMODULE'),
+  ('ctypes.macholib.framework',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\ctypes\\macholib\\framework.py',
+   'PYMODULE'),
+  ('ctypes.util',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\ctypes\\util.py',
+   'PYMODULE'),
+  ('ctypes.wintypes',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\ctypes\\wintypes.py',
+   'PYMODULE'),
+  ('database',
+   'C:\\Users\\Atendimento 3\\Desktop\\ProjectConsole\\app\\database.py',
    'PYMODULE'),
   ('dataclasses',
    'C:\\Users\\Atendimento '
@@ -259,6 +902,18 @@
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\hashlib.py',
    'PYMODULE'),
+  ('hmac',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\hmac.py',
+   'PYMODULE'),
+  ('html',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\html\\__init__.py',
+   'PYMODULE'),
+  ('html.entities',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\html\\entities.py',
+   'PYMODULE'),
   ('http',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\http\\__init__.py',
@@ -270,6 +925,10 @@
   ('http.cookiejar',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\http\\cookiejar.py',
+   'PYMODULE'),
+  ('http.server',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\http\\server.py',
    'PYMODULE'),
   ('importlib',
    'C:\\Users\\Atendimento '
@@ -375,6 +1034,23 @@
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\ipaddress.py',
    'PYMODULE'),
+  ('jaraco', '-', 'PYMODULE'),
+  ('jaraco.classes',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\jaraco\\classes\\__init__.py',
+   'PYMODULE'),
+  ('jaraco.classes.properties',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\jaraco\\classes\\properties.py',
+   'PYMODULE'),
+  ('jaraco.context',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\jaraco\\context\\__init__.py',
+   'PYMODULE'),
+  ('jaraco.functools',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\jaraco\\functools\\__init__.py',
+   'PYMODULE'),
   ('json',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\json\\__init__.py',
@@ -391,6 +1067,86 @@
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\json\\scanner.py',
    'PYMODULE'),
+  ('keyring',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\keyring\\__init__.py',
+   'PYMODULE'),
+  ('keyring.backend',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\keyring\\backend.py',
+   'PYMODULE'),
+  ('keyring.backends',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\keyring\\backends\\__init__.py',
+   'PYMODULE'),
+  ('keyring.backends.SecretService',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\keyring\\backends\\SecretService.py',
+   'PYMODULE'),
+  ('keyring.backends.Windows',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\keyring\\backends\\Windows.py',
+   'PYMODULE'),
+  ('keyring.backends.chainer',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\keyring\\backends\\chainer.py',
+   'PYMODULE'),
+  ('keyring.backends.fail',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\keyring\\backends\\fail.py',
+   'PYMODULE'),
+  ('keyring.backends.kwallet',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\keyring\\backends\\kwallet.py',
+   'PYMODULE'),
+  ('keyring.backends.libsecret',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\keyring\\backends\\libsecret.py',
+   'PYMODULE'),
+  ('keyring.backends.macOS',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\keyring\\backends\\macOS\\__init__.py',
+   'PYMODULE'),
+  ('keyring.backends.macOS.api',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\keyring\\backends\\macOS\\api.py',
+   'PYMODULE'),
+  ('keyring.backends.null',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\keyring\\backends\\null.py',
+   'PYMODULE'),
+  ('keyring.compat',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\keyring\\compat\\__init__.py',
+   'PYMODULE'),
+  ('keyring.compat.properties',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\keyring\\compat\\properties.py',
+   'PYMODULE'),
+  ('keyring.compat.py312',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\keyring\\compat\\py312.py',
+   'PYMODULE'),
+  ('keyring.core',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\keyring\\core.py',
+   'PYMODULE'),
+  ('keyring.credentials',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\keyring\\credentials.py',
+   'PYMODULE'),
+  ('keyring.errors',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\keyring\\errors.py',
+   'PYMODULE'),
+  ('keyring.util',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\keyring\\util\\__init__.py',
+   'PYMODULE'),
+  ('keyring.util.platform_',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\keyring\\util\\platform_.py',
+   'PYMODULE'),
   ('logging',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\logging\\__init__.py',
@@ -399,9 +1155,119 @@
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\lzma.py',
    'PYMODULE'),
+  ('map_view',
+   'C:\\Users\\Atendimento 3\\Desktop\\ProjectConsole\\app\\map_view.py',
+   'PYMODULE'),
+  ('migrations',
+   'C:\\Users\\Atendimento 3\\Desktop\\ProjectConsole\\app\\migrations.py',
+   'PYMODULE'),
   ('mimetypes',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\mimetypes.py',
+   'PYMODULE'),
+  ('more_itertools',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\more_itertools\\__init__.py',
+   'PYMODULE'),
+  ('more_itertools.more',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\more_itertools\\more.py',
+   'PYMODULE'),
+  ('more_itertools.recipes',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\more_itertools\\recipes.py',
+   'PYMODULE'),
+  ('multiprocessing',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\__init__.py',
+   'PYMODULE'),
+  ('multiprocessing.connection',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\connection.py',
+   'PYMODULE'),
+  ('multiprocessing.context',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\context.py',
+   'PYMODULE'),
+  ('multiprocessing.dummy',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\dummy\\__init__.py',
+   'PYMODULE'),
+  ('multiprocessing.dummy.connection',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\dummy\\connection.py',
+   'PYMODULE'),
+  ('multiprocessing.forkserver',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\forkserver.py',
+   'PYMODULE'),
+  ('multiprocessing.heap',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\heap.py',
+   'PYMODULE'),
+  ('multiprocessing.managers',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\managers.py',
+   'PYMODULE'),
+  ('multiprocessing.pool',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\pool.py',
+   'PYMODULE'),
+  ('multiprocessing.popen_fork',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\popen_fork.py',
+   'PYMODULE'),
+  ('multiprocessing.popen_forkserver',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\popen_forkserver.py',
+   'PYMODULE'),
+  ('multiprocessing.popen_spawn_posix',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\popen_spawn_posix.py',
+   'PYMODULE'),
+  ('multiprocessing.popen_spawn_win32',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\popen_spawn_win32.py',
+   'PYMODULE'),
+  ('multiprocessing.process',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\process.py',
+   'PYMODULE'),
+  ('multiprocessing.queues',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\queues.py',
+   'PYMODULE'),
+  ('multiprocessing.reduction',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\reduction.py',
+   'PYMODULE'),
+  ('multiprocessing.resource_sharer',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\resource_sharer.py',
+   'PYMODULE'),
+  ('multiprocessing.resource_tracker',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\resource_tracker.py',
+   'PYMODULE'),
+  ('multiprocessing.shared_memory',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\shared_memory.py',
+   'PYMODULE'),
+  ('multiprocessing.sharedctypes',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\sharedctypes.py',
+   'PYMODULE'),
+  ('multiprocessing.spawn',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\spawn.py',
+   'PYMODULE'),
+  ('multiprocessing.synchronize',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\synchronize.py',
+   'PYMODULE'),
+  ('multiprocessing.util',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\multiprocessing\\util.py',
    'PYMODULE'),
   ('netrc',
    'C:\\Users\\Atendimento '
@@ -415,6 +1281,73 @@
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\opcode.py',
    'PYMODULE'),
+  ('operations',
+   'C:\\Users\\Atendimento 3\\Desktop\\ProjectConsole\\app\\operations.py',
+   'PYMODULE'),
+  ('packaging',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\packaging\\__init__.py',
+   'PYMODULE'),
+  ('packaging._elffile',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\packaging\\_elffile.py',
+   'PYMODULE'),
+  ('packaging._manylinux',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\packaging\\_manylinux.py',
+   'PYMODULE'),
+  ('packaging._musllinux',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\packaging\\_musllinux.py',
+   'PYMODULE'),
+  ('packaging._parser',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\packaging\\_parser.py',
+   'PYMODULE'),
+  ('packaging._ranges',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\packaging\\_ranges.py',
+   'PYMODULE'),
+  ('packaging._tokenizer',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\packaging\\_tokenizer.py',
+   'PYMODULE'),
+  ('packaging.licenses',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\packaging\\licenses\\__init__.py',
+   'PYMODULE'),
+  ('packaging.licenses._spdx',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\packaging\\licenses\\_spdx.py',
+   'PYMODULE'),
+  ('packaging.markers',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\packaging\\markers.py',
+   'PYMODULE'),
+  ('packaging.ranges',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\packaging\\ranges.py',
+   'PYMODULE'),
+  ('packaging.requirements',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\packaging\\requirements.py',
+   'PYMODULE'),
+  ('packaging.specifiers',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\packaging\\specifiers.py',
+   'PYMODULE'),
+  ('packaging.tags',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\packaging\\tags.py',
+   'PYMODULE'),
+  ('packaging.utils',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\packaging\\utils.py',
+   'PYMODULE'),
+  ('packaging.version',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\packaging\\version.py',
+   'PYMODULE'),
   ('pathlib',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\pathlib\\__init__.py',
@@ -427,13 +1360,370 @@
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\pickle.py',
    'PYMODULE'),
+  ('pkgutil',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\pkgutil.py',
+   'PYMODULE'),
+  ('platform',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\platform.py',
+   'PYMODULE'),
+  ('plistlib',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\plistlib.py',
+   'PYMODULE'),
+  ('postgres_connection',
+   'C:\\Users\\Atendimento '
+   '3\\Desktop\\ProjectConsole\\app\\postgres_connection.py',
+   'PYMODULE'),
   ('pprint',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\pprint.py',
    'PYMODULE'),
+  ('psycopg',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\__init__.py',
+   'PYMODULE'),
+  ('psycopg._acompat',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_acompat.py',
+   'PYMODULE'),
+  ('psycopg._adapters_map',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_adapters_map.py',
+   'PYMODULE'),
+  ('psycopg._capabilities',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_capabilities.py',
+   'PYMODULE'),
+  ('psycopg._cmodule',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_cmodule.py',
+   'PYMODULE'),
+  ('psycopg._column',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_column.py',
+   'PYMODULE'),
+  ('psycopg._compat',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_compat.py',
+   'PYMODULE'),
+  ('psycopg._connection_base',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_connection_base.py',
+   'PYMODULE'),
+  ('psycopg._connection_info',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_connection_info.py',
+   'PYMODULE'),
+  ('psycopg._conninfo_attempts',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_conninfo_attempts.py',
+   'PYMODULE'),
+  ('psycopg._conninfo_attempts_async',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_conninfo_attempts_async.py',
+   'PYMODULE'),
+  ('psycopg._conninfo_utils',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_conninfo_utils.py',
+   'PYMODULE'),
+  ('psycopg._copy',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_copy.py',
+   'PYMODULE'),
+  ('psycopg._copy_async',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_copy_async.py',
+   'PYMODULE'),
+  ('psycopg._copy_base',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_copy_base.py',
+   'PYMODULE'),
+  ('psycopg._cursor_base',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_cursor_base.py',
+   'PYMODULE'),
+  ('psycopg._encodings',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_encodings.py',
+   'PYMODULE'),
+  ('psycopg._enums',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_enums.py',
+   'PYMODULE'),
+  ('psycopg._oids',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_oids.py',
+   'PYMODULE'),
+  ('psycopg._pipeline',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_pipeline.py',
+   'PYMODULE'),
+  ('psycopg._pipeline_async',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_pipeline_async.py',
+   'PYMODULE'),
+  ('psycopg._pipeline_base',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_pipeline_base.py',
+   'PYMODULE'),
+  ('psycopg._preparing',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_preparing.py',
+   'PYMODULE'),
+  ('psycopg._py_transformer',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_py_transformer.py',
+   'PYMODULE'),
+  ('psycopg._queries',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_queries.py',
+   'PYMODULE'),
+  ('psycopg._server_cursor',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_server_cursor.py',
+   'PYMODULE'),
+  ('psycopg._server_cursor_async',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_server_cursor_async.py',
+   'PYMODULE'),
+  ('psycopg._server_cursor_base',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_server_cursor_base.py',
+   'PYMODULE'),
+  ('psycopg._struct',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_struct.py',
+   'PYMODULE'),
+  ('psycopg._tpc',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_tpc.py',
+   'PYMODULE'),
+  ('psycopg._transformer',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_transformer.py',
+   'PYMODULE'),
+  ('psycopg._tstrings',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_tstrings.py',
+   'PYMODULE'),
+  ('psycopg._typeinfo',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_typeinfo.py',
+   'PYMODULE'),
+  ('psycopg._typemod',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_typemod.py',
+   'PYMODULE'),
+  ('psycopg._tz',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_tz.py',
+   'PYMODULE'),
+  ('psycopg._wrappers',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\_wrappers.py',
+   'PYMODULE'),
+  ('psycopg.abc',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\abc.py',
+   'PYMODULE'),
+  ('psycopg.adapt',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\adapt.py',
+   'PYMODULE'),
+  ('psycopg.client_cursor',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\client_cursor.py',
+   'PYMODULE'),
+  ('psycopg.connection',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\connection.py',
+   'PYMODULE'),
+  ('psycopg.connection_async',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\connection_async.py',
+   'PYMODULE'),
+  ('psycopg.conninfo',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\conninfo.py',
+   'PYMODULE'),
+  ('psycopg.copy',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\copy.py',
+   'PYMODULE'),
+  ('psycopg.cursor',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\cursor.py',
+   'PYMODULE'),
+  ('psycopg.cursor_async',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\cursor_async.py',
+   'PYMODULE'),
+  ('psycopg.dbapi20',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\dbapi20.py',
+   'PYMODULE'),
+  ('psycopg.errors',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\errors.py',
+   'PYMODULE'),
+  ('psycopg.generators',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\generators.py',
+   'PYMODULE'),
+  ('psycopg.postgres',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\postgres.py',
+   'PYMODULE'),
+  ('psycopg.pq',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\pq\\__init__.py',
+   'PYMODULE'),
+  ('psycopg.pq._enums',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\pq\\_enums.py',
+   'PYMODULE'),
+  ('psycopg.pq._pq_ctypes',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\pq\\_pq_ctypes.py',
+   'PYMODULE'),
+  ('psycopg.pq.abc',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\pq\\abc.py',
+   'PYMODULE'),
+  ('psycopg.pq.misc',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\pq\\misc.py',
+   'PYMODULE'),
+  ('psycopg.pq.pq_ctypes',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\pq\\pq_ctypes.py',
+   'PYMODULE'),
+  ('psycopg.raw_cursor',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\raw_cursor.py',
+   'PYMODULE'),
+  ('psycopg.rows',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\rows.py',
+   'PYMODULE'),
+  ('psycopg.sql',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\sql.py',
+   'PYMODULE'),
+  ('psycopg.transaction',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\transaction.py',
+   'PYMODULE'),
+  ('psycopg.types',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\types\\__init__.py',
+   'PYMODULE'),
+  ('psycopg.types.array',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\types\\array.py',
+   'PYMODULE'),
+  ('psycopg.types.bool',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\types\\bool.py',
+   'PYMODULE'),
+  ('psycopg.types.composite',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\types\\composite.py',
+   'PYMODULE'),
+  ('psycopg.types.datetime',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\types\\datetime.py',
+   'PYMODULE'),
+  ('psycopg.types.enum',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\types\\enum.py',
+   'PYMODULE'),
+  ('psycopg.types.json',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\types\\json.py',
+   'PYMODULE'),
+  ('psycopg.types.multirange',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\types\\multirange.py',
+   'PYMODULE'),
+  ('psycopg.types.net',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\types\\net.py',
+   'PYMODULE'),
+  ('psycopg.types.none',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\types\\none.py',
+   'PYMODULE'),
+  ('psycopg.types.numeric',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\types\\numeric.py',
+   'PYMODULE'),
+  ('psycopg.types.numpy',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\types\\numpy.py',
+   'PYMODULE'),
+  ('psycopg.types.range',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\types\\range.py',
+   'PYMODULE'),
+  ('psycopg.types.string',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\types\\string.py',
+   'PYMODULE'),
+  ('psycopg.types.uuid',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\types\\uuid.py',
+   'PYMODULE'),
+  ('psycopg.version',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\version.py',
+   'PYMODULE'),
+  ('psycopg.waiting',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg\\waiting.py',
+   'PYMODULE'),
+  ('psycopg_binary',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg_binary\\__init__.py',
+   'PYMODULE'),
+  ('psycopg_binary._uuid',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg_binary\\_uuid.py',
+   'PYMODULE'),
+  ('psycopg_binary.version',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\psycopg_binary\\version.py',
+   'PYMODULE'),
   ('py_compile',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\py_compile.py',
+   'PYMODULE'),
+  ('pydoc',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\pydoc.py',
+   'PYMODULE'),
+  ('pydoc_data',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\pydoc_data\\__init__.py',
+   'PYMODULE'),
+  ('pydoc_data.module_docs',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\pydoc_data\\module_docs.py',
+   'PYMODULE'),
+  ('pydoc_data.topics',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\pydoc_data\\topics.py',
+   'PYMODULE'),
+  ('pywin32_system32', '-', 'PYMODULE'),
+  ('pywintypes',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\win32\\lib\\pywintypes.py',
+   'PYMODULE'),
+  ('queue',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\queue.py',
    'PYMODULE'),
   ('quopri',
    'C:\\Users\\Atendimento '
@@ -443,9 +1733,593 @@
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\random.py',
    'PYMODULE'),
+  ('rlcompleter',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\rlcompleter.py',
+   'PYMODULE'),
+  ('runpy',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\runpy.py',
+   'PYMODULE'),
+  ('secrets',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\secrets.py',
+   'PYMODULE'),
   ('selectors',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\selectors.py',
+   'PYMODULE'),
+  ('setup_wizard',
+   'C:\\Users\\Atendimento 3\\Desktop\\ProjectConsole\\app\\setup_wizard.py',
+   'PYMODULE'),
+  ('setuptools',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\__init__.py',
+   'PYMODULE'),
+  ('setuptools._core_metadata',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_core_metadata.py',
+   'PYMODULE'),
+  ('setuptools._discovery',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_discovery.py',
+   'PYMODULE'),
+  ('setuptools._distutils',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\__init__.py',
+   'PYMODULE'),
+  ('setuptools._distutils._dataclass',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\_dataclass.py',
+   'PYMODULE'),
+  ('setuptools._distutils._log',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\_log.py',
+   'PYMODULE'),
+  ('setuptools._distutils._modified',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\_modified.py',
+   'PYMODULE'),
+  ('setuptools._distutils._msvccompiler',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\_msvccompiler.py',
+   'PYMODULE'),
+  ('setuptools._distutils.archive_util',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\archive_util.py',
+   'PYMODULE'),
+  ('setuptools._distutils.ccompiler',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\ccompiler.py',
+   'PYMODULE'),
+  ('setuptools._distutils.cmd',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\cmd.py',
+   'PYMODULE'),
+  ('setuptools._distutils.command',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\command\\__init__.py',
+   'PYMODULE'),
+  ('setuptools._distutils.command.bdist',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\command\\bdist.py',
+   'PYMODULE'),
+  ('setuptools._distutils.command.build',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\command\\build.py',
+   'PYMODULE'),
+  ('setuptools._distutils.command.build_ext',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\command\\build_ext.py',
+   'PYMODULE'),
+  ('setuptools._distutils.command.sdist',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\command\\sdist.py',
+   'PYMODULE'),
+  ('setuptools._distutils.compat',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\compat\\__init__.py',
+   'PYMODULE'),
+  ('setuptools._distutils.compat.numpy',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\compat\\numpy.py',
+   'PYMODULE'),
+  ('setuptools._distutils.compat.py310',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\compat\\py310.py',
+   'PYMODULE'),
+  ('setuptools._distutils.compilers', '-', 'PYMODULE'),
+  ('setuptools._distutils.compilers.C', '-', 'PYMODULE'),
+  ('setuptools._distutils.compilers.C.base',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\compilers\\C\\base.py',
+   'PYMODULE'),
+  ('setuptools._distutils.compilers.C.cygwin',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\compilers\\C\\cygwin.py',
+   'PYMODULE'),
+  ('setuptools._distutils.compilers.C.errors',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\compilers\\C\\errors.py',
+   'PYMODULE'),
+  ('setuptools._distutils.compilers.C.msvc',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\compilers\\C\\msvc.py',
+   'PYMODULE'),
+  ('setuptools._distutils.compilers.C.unix',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\compilers\\C\\unix.py',
+   'PYMODULE'),
+  ('setuptools._distutils.compilers.C.zos',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\compilers\\C\\zos.py',
+   'PYMODULE'),
+  ('setuptools._distutils.compilers._modified',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\compilers\\_modified.py',
+   'PYMODULE'),
+  ('setuptools._distutils.compilers._util',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\compilers\\_util.py',
+   'PYMODULE'),
+  ('setuptools._distutils.compilers.errors',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\compilers\\errors.py',
+   'PYMODULE'),
+  ('setuptools._distutils.compilers.logging',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\compilers\\logging.py',
+   'PYMODULE'),
+  ('setuptools._distutils.compilers.platform', '-', 'PYMODULE'),
+  ('setuptools._distutils.compilers.platform.detect',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\compilers\\platform\\detect.py',
+   'PYMODULE'),
+  ('setuptools._distutils.compilers.platform.macos',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\compilers\\platform\\macos.py',
+   'PYMODULE'),
+  ('setuptools._distutils.core',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\core.py',
+   'PYMODULE'),
+  ('setuptools._distutils.debug',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\debug.py',
+   'PYMODULE'),
+  ('setuptools._distutils.dir_util',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\dir_util.py',
+   'PYMODULE'),
+  ('setuptools._distutils.dist',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\dist.py',
+   'PYMODULE'),
+  ('setuptools._distutils.errors',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\errors.py',
+   'PYMODULE'),
+  ('setuptools._distutils.extension',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\extension.py',
+   'PYMODULE'),
+  ('setuptools._distutils.fancy_getopt',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\fancy_getopt.py',
+   'PYMODULE'),
+  ('setuptools._distutils.file_util',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\file_util.py',
+   'PYMODULE'),
+  ('setuptools._distutils.filelist',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\filelist.py',
+   'PYMODULE'),
+  ('setuptools._distutils.log',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\log.py',
+   'PYMODULE'),
+  ('setuptools._distutils.spawn',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\spawn.py',
+   'PYMODULE'),
+  ('setuptools._distutils.sysconfig',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\sysconfig.py',
+   'PYMODULE'),
+  ('setuptools._distutils.text_file',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\text_file.py',
+   'PYMODULE'),
+  ('setuptools._distutils.util',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\util.py',
+   'PYMODULE'),
+  ('setuptools._distutils.version',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\version.py',
+   'PYMODULE'),
+  ('setuptools._distutils.versionpredicate',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_distutils\\versionpredicate.py',
+   'PYMODULE'),
+  ('setuptools._entry_points',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_entry_points.py',
+   'PYMODULE'),
+  ('setuptools._imp',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_imp.py',
+   'PYMODULE'),
+  ('setuptools._importlib',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_importlib.py',
+   'PYMODULE'),
+  ('setuptools._itertools',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_itertools.py',
+   'PYMODULE'),
+  ('setuptools._normalization',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_normalization.py',
+   'PYMODULE'),
+  ('setuptools._path',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_path.py',
+   'PYMODULE'),
+  ('setuptools._reqs',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_reqs.py',
+   'PYMODULE'),
+  ('setuptools._shutil',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_shutil.py',
+   'PYMODULE'),
+  ('setuptools._static',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_static.py',
+   'PYMODULE'),
+  ('setuptools._vendor', '-', 'PYMODULE'),
+  ('setuptools._vendor.backports',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\backports\\__init__.py',
+   'PYMODULE'),
+  ('setuptools._vendor.backports.tarfile',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\backports\\tarfile\\__init__.py',
+   'PYMODULE'),
+  ('setuptools._vendor.backports.tarfile.compat',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\backports\\tarfile\\compat\\__init__.py',
+   'PYMODULE'),
+  ('setuptools._vendor.backports.tarfile.compat.py38',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\backports\\tarfile\\compat\\py38.py',
+   'PYMODULE'),
+  ('setuptools._vendor.importlib_metadata',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\importlib_metadata\\__init__.py',
+   'PYMODULE'),
+  ('setuptools._vendor.importlib_metadata._adapters',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\importlib_metadata\\_adapters.py',
+   'PYMODULE'),
+  ('setuptools._vendor.importlib_metadata._collections',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\importlib_metadata\\_collections.py',
+   'PYMODULE'),
+  ('setuptools._vendor.importlib_metadata._compat',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\importlib_metadata\\_compat.py',
+   'PYMODULE'),
+  ('setuptools._vendor.importlib_metadata._functools',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\importlib_metadata\\_functools.py',
+   'PYMODULE'),
+  ('setuptools._vendor.importlib_metadata._itertools',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\importlib_metadata\\_itertools.py',
+   'PYMODULE'),
+  ('setuptools._vendor.importlib_metadata._meta',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\importlib_metadata\\_meta.py',
+   'PYMODULE'),
+  ('setuptools._vendor.importlib_metadata._text',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\importlib_metadata\\_text.py',
+   'PYMODULE'),
+  ('setuptools._vendor.importlib_metadata._typing',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\importlib_metadata\\_typing.py',
+   'PYMODULE'),
+  ('setuptools._vendor.importlib_metadata.compat',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\importlib_metadata\\compat\\__init__.py',
+   'PYMODULE'),
+  ('setuptools._vendor.importlib_metadata.compat.py311',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\importlib_metadata\\compat\\py311.py',
+   'PYMODULE'),
+  ('setuptools._vendor.importlib_metadata.compat.py39',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\importlib_metadata\\compat\\py39.py',
+   'PYMODULE'),
+  ('setuptools._vendor.jaraco', '-', 'PYMODULE'),
+  ('setuptools._vendor.jaraco.text',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\jaraco\\text\\__init__.py',
+   'PYMODULE'),
+  ('setuptools._vendor.packaging',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\packaging\\__init__.py',
+   'PYMODULE'),
+  ('setuptools._vendor.packaging._elffile',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\packaging\\_elffile.py',
+   'PYMODULE'),
+  ('setuptools._vendor.packaging._manylinux',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\packaging\\_manylinux.py',
+   'PYMODULE'),
+  ('setuptools._vendor.packaging._musllinux',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\packaging\\_musllinux.py',
+   'PYMODULE'),
+  ('setuptools._vendor.packaging._parser',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\packaging\\_parser.py',
+   'PYMODULE'),
+  ('setuptools._vendor.packaging._ranges',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\packaging\\_ranges.py',
+   'PYMODULE'),
+  ('setuptools._vendor.packaging._tokenizer',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\packaging\\_tokenizer.py',
+   'PYMODULE'),
+  ('setuptools._vendor.packaging.markers',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\packaging\\markers.py',
+   'PYMODULE'),
+  ('setuptools._vendor.packaging.ranges',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\packaging\\ranges.py',
+   'PYMODULE'),
+  ('setuptools._vendor.packaging.requirements',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\packaging\\requirements.py',
+   'PYMODULE'),
+  ('setuptools._vendor.packaging.specifiers',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\packaging\\specifiers.py',
+   'PYMODULE'),
+  ('setuptools._vendor.packaging.tags',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\packaging\\tags.py',
+   'PYMODULE'),
+  ('setuptools._vendor.packaging.utils',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\packaging\\utils.py',
+   'PYMODULE'),
+  ('setuptools._vendor.packaging.version',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\packaging\\version.py',
+   'PYMODULE'),
+  ('setuptools._vendor.tomli',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\tomli\\__init__.py',
+   'PYMODULE'),
+  ('setuptools._vendor.tomli._parser',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\tomli\\_parser.py',
+   'PYMODULE'),
+  ('setuptools._vendor.tomli._re',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\tomli\\_re.py',
+   'PYMODULE'),
+  ('setuptools._vendor.tomli._types',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\tomli\\_types.py',
+   'PYMODULE'),
+  ('setuptools._vendor.wheel',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\wheel\\__init__.py',
+   'PYMODULE'),
+  ('setuptools._vendor.wheel.macosx_libfile',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\wheel\\macosx_libfile.py',
+   'PYMODULE'),
+  ('setuptools._vendor.wheel.wheelfile',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\wheel\\wheelfile.py',
+   'PYMODULE'),
+  ('setuptools._vendor.zipp',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\zipp\\__init__.py',
+   'PYMODULE'),
+  ('setuptools._vendor.zipp._functools',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\zipp\\_functools.py',
+   'PYMODULE'),
+  ('setuptools._vendor.zipp.compat',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\zipp\\compat\\__init__.py',
+   'PYMODULE'),
+  ('setuptools._vendor.zipp.compat.overlay',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\zipp\\compat\\overlay.py',
+   'PYMODULE'),
+  ('setuptools._vendor.zipp.compat.py310',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\zipp\\compat\\py310.py',
+   'PYMODULE'),
+  ('setuptools._vendor.zipp.compat.py313',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\zipp\\compat\\py313.py',
+   'PYMODULE'),
+  ('setuptools._vendor.zipp.glob',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\_vendor\\zipp\\glob.py',
+   'PYMODULE'),
+  ('setuptools.archive_util',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\archive_util.py',
+   'PYMODULE'),
+  ('setuptools.command',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\command\\__init__.py',
+   'PYMODULE'),
+  ('setuptools.command._requirestxt',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\command\\_requirestxt.py',
+   'PYMODULE'),
+  ('setuptools.command.bdist_egg',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\command\\bdist_egg.py',
+   'PYMODULE'),
+  ('setuptools.command.bdist_wheel',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\command\\bdist_wheel.py',
+   'PYMODULE'),
+  ('setuptools.command.build',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\command\\build.py',
+   'PYMODULE'),
+  ('setuptools.command.egg_info',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\command\\egg_info.py',
+   'PYMODULE'),
+  ('setuptools.command.sdist',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\command\\sdist.py',
+   'PYMODULE'),
+  ('setuptools.command.setopt',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\command\\setopt.py',
+   'PYMODULE'),
+  ('setuptools.compat',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\compat\\__init__.py',
+   'PYMODULE'),
+  ('setuptools.compat.py310',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\compat\\py310.py',
+   'PYMODULE'),
+  ('setuptools.compat.py311',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\compat\\py311.py',
+   'PYMODULE'),
+  ('setuptools.compat.py39',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\compat\\py39.py',
+   'PYMODULE'),
+  ('setuptools.config',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\config\\__init__.py',
+   'PYMODULE'),
+  ('setuptools.config._apply_pyprojecttoml',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\config\\_apply_pyprojecttoml.py',
+   'PYMODULE'),
+  ('setuptools.config._validate_pyproject',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\config\\_validate_pyproject\\__init__.py',
+   'PYMODULE'),
+  ('setuptools.config._validate_pyproject.error_reporting',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\config\\_validate_pyproject\\error_reporting.py',
+   'PYMODULE'),
+  ('setuptools.config._validate_pyproject.extra_validations',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\config\\_validate_pyproject\\extra_validations.py',
+   'PYMODULE'),
+  ('setuptools.config._validate_pyproject.fastjsonschema_exceptions',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\config\\_validate_pyproject\\fastjsonschema_exceptions.py',
+   'PYMODULE'),
+  ('setuptools.config._validate_pyproject.fastjsonschema_validations',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\config\\_validate_pyproject\\fastjsonschema_validations.py',
+   'PYMODULE'),
+  ('setuptools.config._validate_pyproject.formats',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\config\\_validate_pyproject\\formats.py',
+   'PYMODULE'),
+  ('setuptools.config.expand',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\config\\expand.py',
+   'PYMODULE'),
+  ('setuptools.config.pyprojecttoml',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\config\\pyprojecttoml.py',
+   'PYMODULE'),
+  ('setuptools.config.setupcfg',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\config\\setupcfg.py',
+   'PYMODULE'),
+  ('setuptools.depends',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\depends.py',
+   'PYMODULE'),
+  ('setuptools.discovery',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\discovery.py',
+   'PYMODULE'),
+  ('setuptools.dist',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\dist.py',
+   'PYMODULE'),
+  ('setuptools.errors',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\errors.py',
+   'PYMODULE'),
+  ('setuptools.extension',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\extension.py',
+   'PYMODULE'),
+  ('setuptools.glob',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\glob.py',
+   'PYMODULE'),
+  ('setuptools.installer',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\installer.py',
+   'PYMODULE'),
+  ('setuptools.logging',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\logging.py',
+   'PYMODULE'),
+  ('setuptools.monkey',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\monkey.py',
+   'PYMODULE'),
+  ('setuptools.msvc',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\msvc.py',
+   'PYMODULE'),
+  ('setuptools.unicode_utils',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\unicode_utils.py',
+   'PYMODULE'),
+  ('setuptools.version',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\version.py',
+   'PYMODULE'),
+  ('setuptools.warnings',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\warnings.py',
+   'PYMODULE'),
+  ('setuptools.wheel',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\wheel.py',
+   'PYMODULE'),
+  ('setuptools.windows_support',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\setuptools\\windows_support.py',
+   'PYMODULE'),
+  ('shlex',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\shlex.py',
    'PYMODULE'),
   ('shutil',
    'C:\\Users\\Atendimento '
@@ -455,9 +2329,17 @@
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\signal.py',
    'PYMODULE'),
+  ('site',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site.py',
+   'PYMODULE'),
   ('socket',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\socket.py',
+   'PYMODULE'),
+  ('socketserver',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\socketserver.py',
    'PYMODULE'),
   ('ssl',
    'C:\\Users\\Atendimento '
@@ -470,6 +2352,10 @@
   ('string',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\string\\__init__.py',
+   'PYMODULE'),
+  ('string.templatelib',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\string\\templatelib.py',
    'PYMODULE'),
   ('stringprep',
    'C:\\Users\\Atendimento '
@@ -503,6 +2389,10 @@
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\tkinter\\__init__.py',
    'PYMODULE'),
+  ('tkinter.commondialog',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\tkinter\\commondialog.py',
+   'PYMODULE'),
   ('tkinter.constants',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\tkinter\\constants.py',
@@ -510,6 +2400,10 @@
   ('tkinter.font',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\tkinter\\font.py',
+   'PYMODULE'),
+  ('tkinter.messagebox',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\tkinter\\messagebox.py',
    'PYMODULE'),
   ('tkinter.scrolledtext',
    'C:\\Users\\Atendimento '
@@ -523,13 +2417,121 @@
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\tokenize.py',
    'PYMODULE'),
+  ('tomllib',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\tomllib\\__init__.py',
+   'PYMODULE'),
+  ('tomllib._parser',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\tomllib\\_parser.py',
+   'PYMODULE'),
+  ('tomllib._re',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\tomllib\\_re.py',
+   'PYMODULE'),
+  ('tomllib._types',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\tomllib\\_types.py',
+   'PYMODULE'),
   ('tracemalloc',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\tracemalloc.py',
    'PYMODULE'),
+  ('tty',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\tty.py',
+   'PYMODULE'),
   ('typing',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\typing.py',
+   'PYMODULE'),
+  ('tzdata',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo.Africa',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\Africa\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo.America',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\America\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo.America.Argentina',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\America\\Argentina\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo.America.Indiana',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\America\\Indiana\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo.America.Kentucky',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\America\\Kentucky\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo.America.North_Dakota',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\America\\North_Dakota\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo.Antarctica',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\Antarctica\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo.Arctic',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\Arctic\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo.Asia',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\Asia\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo.Atlantic',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\Atlantic\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo.Australia',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\Australia\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo.Brazil',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\Brazil\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo.Canada',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\Canada\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo.Chile',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\Chile\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo.Etc',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\Etc\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo.Europe',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\Europe\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo.Indian',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\Indian\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo.Mexico',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\Mexico\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo.Pacific',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\Pacific\\__init__.py',
+   'PYMODULE'),
+  ('tzdata.zoneinfo.US',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\tzdata\\zoneinfo\\US\\__init__.py',
    'PYMODULE'),
   ('urllib',
    'C:\\Users\\Atendimento '
@@ -551,6 +2553,154 @@
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\urllib\\response.py',
    'PYMODULE'),
+  ('uuid',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\uuid.py',
+   'PYMODULE'),
+  ('webbrowser',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\webbrowser.py',
+   'PYMODULE'),
+  ('win32ctypes',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\win32ctypes\\__init__.py',
+   'PYMODULE'),
+  ('win32ctypes.core',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\win32ctypes\\core\\__init__.py',
+   'PYMODULE'),
+  ('win32ctypes.core._winerrors',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\win32ctypes\\core\\_winerrors.py',
+   'PYMODULE'),
+  ('win32ctypes.core.compat',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\win32ctypes\\core\\compat.py',
+   'PYMODULE'),
+  ('win32ctypes.core.ctypes',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\win32ctypes\\core\\ctypes\\__init__.py',
+   'PYMODULE'),
+  ('win32ctypes.core.ctypes._authentication',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\win32ctypes\\core\\ctypes\\_authentication.py',
+   'PYMODULE'),
+  ('win32ctypes.core.ctypes._common',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\win32ctypes\\core\\ctypes\\_common.py',
+   'PYMODULE'),
+  ('win32ctypes.core.ctypes._dll',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\win32ctypes\\core\\ctypes\\_dll.py',
+   'PYMODULE'),
+  ('win32ctypes.core.ctypes._nl_support',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\win32ctypes\\core\\ctypes\\_nl_support.py',
+   'PYMODULE'),
+  ('win32ctypes.core.ctypes._resource',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\win32ctypes\\core\\ctypes\\_resource.py',
+   'PYMODULE'),
+  ('win32ctypes.core.ctypes._system_information',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\win32ctypes\\core\\ctypes\\_system_information.py',
+   'PYMODULE'),
+  ('win32ctypes.core.ctypes._time',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\win32ctypes\\core\\ctypes\\_time.py',
+   'PYMODULE'),
+  ('win32ctypes.core.ctypes._util',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\win32ctypes\\core\\ctypes\\_util.py',
+   'PYMODULE'),
+  ('win32ctypes.pywin32',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\win32ctypes\\pywin32\\__init__.py',
+   'PYMODULE'),
+  ('win32ctypes.pywin32.pywintypes',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\win32ctypes\\pywin32\\pywintypes.py',
+   'PYMODULE'),
+  ('win32ctypes.pywin32.win32api',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\win32ctypes\\pywin32\\win32api.py',
+   'PYMODULE'),
+  ('win32ctypes.pywin32.win32cred',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\win32ctypes\\pywin32\\win32cred.py',
+   'PYMODULE'),
+  ('win32ctypes.version',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\site-packages\\win32ctypes\\version.py',
+   'PYMODULE'),
+  ('xml',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\xml\\__init__.py',
+   'PYMODULE'),
+  ('xml.etree',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\xml\\etree\\__init__.py',
+   'PYMODULE'),
+  ('xml.etree.ElementInclude',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\xml\\etree\\ElementInclude.py',
+   'PYMODULE'),
+  ('xml.etree.ElementPath',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\xml\\etree\\ElementPath.py',
+   'PYMODULE'),
+  ('xml.etree.ElementTree',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\xml\\etree\\ElementTree.py',
+   'PYMODULE'),
+  ('xml.etree.cElementTree',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\xml\\etree\\cElementTree.py',
+   'PYMODULE'),
+  ('xml.parsers',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\xml\\parsers\\__init__.py',
+   'PYMODULE'),
+  ('xml.parsers.expat',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\xml\\parsers\\expat.py',
+   'PYMODULE'),
+  ('xml.sax',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\xml\\sax\\__init__.py',
+   'PYMODULE'),
+  ('xml.sax._exceptions',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\xml\\sax\\_exceptions.py',
+   'PYMODULE'),
+  ('xml.sax.expatreader',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\xml\\sax\\expatreader.py',
+   'PYMODULE'),
+  ('xml.sax.handler',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\xml\\sax\\handler.py',
+   'PYMODULE'),
+  ('xml.sax.saxutils',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\xml\\sax\\saxutils.py',
+   'PYMODULE'),
+  ('xml.sax.xmlreader',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\xml\\sax\\xmlreader.py',
+   'PYMODULE'),
+  ('xml.utils',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\xml\\utils.py',
+   'PYMODULE'),
+  ('xmlrpc',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\xmlrpc\\__init__.py',
+   'PYMODULE'),
+  ('xmlrpc.client',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\xmlrpc\\client.py',
+   'PYMODULE'),
   ('zipfile',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\zipfile\\__init__.py',
@@ -566,4 +2716,24 @@
   ('zipfile._path.glob',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\zipfile\\_path\\glob.py',
+   'PYMODULE'),
+  ('zipimport',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\zipimport.py',
+   'PYMODULE'),
+  ('zoneinfo',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\zoneinfo\\__init__.py',
+   'PYMODULE'),
+  ('zoneinfo._common',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\zoneinfo\\_common.py',
+   'PYMODULE'),
+  ('zoneinfo._tzpath',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\zoneinfo\\_tzpath.py',
+   'PYMODULE'),
+  ('zoneinfo._zoneinfo',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\zoneinfo\\_zoneinfo.py',
    'PYMODULE')])

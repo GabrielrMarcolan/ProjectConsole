@@ -13,6 +13,8 @@ Install `requirements.txt` first. Production uses PostgreSQL as its only storage
 - `app/main.py` contains the Tkinter forms, application window, and console commands.
 - `app/database.py` contains database connections and record operations; SQLite is retained only for isolated unit tests.
 - `app/migrations.py` contains the ordered, versioned database schema upgrades.
+- `app/operations.py` contains shared map, mission, territory, and operation-point rules.
+- `app/map_view.py` contains the interactive plot map and mission/operation screens.
 - `app/postgres_connection.py` contains PostgreSQL settings and connectivity checks.
 - `app/setup_wizard.py` collects connection details and stores the password in Windows Credential Manager.
 - `tests/` groups regression tests by database, form, and connection behavior.
@@ -29,6 +31,20 @@ Run the regression suite from the project root with:
 python -m unittest discover -s tests
 ```
 
+## TTRPG operations map
+
+**The operations/map feature is a work in progress; its rules and interface may change between releases.** Use `OPERATION` to open the map, mission reports, operation controls, squads, and messages. `MESSAGES` opens the same direct/group/squad messenger from the main console. `MAP` is shown in `HELP` only to administrators and opens the separate territory-authoring map. `PREFERENCES` configures startup database connection and remembered login. Only administrators can change plots, mission content, settings, and intervention quantity.
+
+The administrator draws plots over `img\example_map.png`; new plots get sequential number names, and successful conquest renames a plot to its mission title when available. Use the mouse wheel for responsive cursor-centered zoom (including zooming well below the initial fit), drag the map with the left, middle, or right mouse button, mold starter/existing boundaries by dragging vertices, and right-click a boundary to add a vertex. The map uses saved RGB/hex palette colors, with selection highlighted pink; saved colors can be deleted from the palette. Automatic neighbors are inferred from boundaries up to seven image pixels apart; **MANUAL NEIGHBORS** in Admin Map can add or remove explicit adjacency links.
+
+Create one-off missions on plots or add reusable entries to **MISSION BANK**. Each operation selects a random bank mission for an available plot adjacent to LSH territory and system-recons it for the attendees. Mission risk starts at **LOW** (green). At the start of later operations, previously reconned missions roll their relocation chance and advance through **MEDIUM** (yellow) and **HIGH** (red); a relocated mission becomes inactive. Auto recon provides basic mission information; manual recon provides detailed findings and reveals Enemy/Government positions immediately for the current operation. A reconned mission can be completed after the GM rules on it; only a completed mission can be conquered, and extraction is available only after LSH conquers the plot. Conquest and extraction each cost **1 BP** by default.
+
+Each operation randomly places the configured number of temporary Government interventions (default **5**) on plots that are neither LSH nor Enemy territory. Their locations are hidden from players until manual recon; the placements remain fixed for that operation and are selected again when the next operation starts. Administrators can inspect current placements and change the intervention count, point costs, and relocation chances in **POINT SETTINGS**. Neighboring rules constrain recon/conquest to plots adjacent to LSH territory and defense to LSH plots adjacent to Enemy or Government plots; explicit manual links can correct map-boundary inference.
+
+Administrators start an operation by selecting individual players and squads, marking absent squad members, and optionally choosing an operation leader. Non-administrator attendees receive one base point each operation; administrators do not receive player points. The GM can select an NPC in the operations view to spend that NPC's separately managed balance on recon, mission completion, conquest, defense, or extraction. Unused balances carry forward. NPC balances start at zero and are managed in Admin Map. Players can list operation history, request to join, or leave; administrators review join requests. Users with clearance 4+ can create squads; squad creators choose their operations leader. Admin-created squads cannot include the administrator who created them. Direct messages, user-created groups, and squad chats are available from **MESSAGES / SQUADS** or the console's **MESSAGES** command. The messenger uses an MSN-inspired contact sidebar, searchable conversation groups, a contact header, and left/right chat bubbles while retaining the LSH color scheme. Messages are incrementally refreshed and retained for 30 days.
+
+Default costs are 1 point for auto recon, 2 for manual recon, 1 for defense, 1 for conquest, and 1 for extraction. Mission completion is logged without a BP charge. Default relocation chances are 10% at LOW, 35% at MEDIUM, and 75% at HIGH. The GM records action success; successful conquest changes the plot owner to LSH. Only one operation can be active at a time; close it before starting the next. Messages are retained for 30 days. This is not yet a final ruleset; verify game outcomes with the GM.
+
 ## Windows builds
 
 The distributable files are generated in `dist\`:
@@ -37,16 +53,17 @@ The distributable files are generated in `dist\`:
 - `LSH-Setup.exe` installs the application and creates Start Menu and optional desktop shortcuts.
 - Setup retains the stable LSH installer identity and previous install directory, so upgrades uninstall/replace the existing installation instead of registering a second app.
 
-Build `LSH.exe` with PyInstaller, then compile `LSH-Installer.iss` with Inno Setup 6. The installer bundles the just-built `dist\LSH.exe`; it does not include database passwords or Tailscale.
+Install the Python dependencies and Inno Setup 6, then double-click `build.bat` (or run it from a terminal). It runs the tests, builds `LSH.exe` with PyInstaller, then compiles `LSH-Installer.iss` with Inno Setup 6. The installer bundles the just-built `dist\LSH.exe`; it does not include database passwords or Tailscale. The script checks for Inno Setup in its standard per-user install location or on `PATH`.
+
+To install Python dependencies first:
 
 ```powershell
-python -m PyInstaller --noconfirm LSH.spec
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" LSH-Installer.iss
+python -m pip install -r requirements.txt
 ```
 
 ## PostgreSQL connection
 
-On first launch, run `DATABASE CONNECT` to open the setup dialog. The host, port, database, username, and TLS mode are prefilled with the shared server defaults. The supplied `root.crt` is bundled with the app and copied into per-user app data; PostgreSQL uses the CA bundled with the running app to avoid stale or inaccessible saved paths. If this Windows account already has the database password in Credential Manager, the wizard retrieves it locally; otherwise enter it once and choose **CONNECT & SAVE**. The wizard tests TCP reachability, TLS/database access, and schema creation permission before saving. Non-secret settings are stored in app data and the password in Windows Credential Manager. Passwords are never embedded in either executable.
+On first launch, run `DATABASE CONNECT` to open the setup dialog. The host, port, database, username, and TLS mode are prefilled with the shared server defaults. The supplied `root.crt` is bundled with the app and copied into per-user app data; PostgreSQL uses the CA bundled with the running app to avoid stale or inaccessible saved paths. If this Windows account already has the database password in Credential Manager, the wizard retrieves it locally; otherwise enter it once and choose **CONNECT & SAVE**. The wizard tests TCP reachability, TLS/database access, and schema creation permission before saving. Non-secret settings are stored in app data and the password in Windows Credential Manager. `PREFERENCES` can enable automatic database connection at startup and remembered operator login; remembered passwords are stored in Windows Credential Manager, never in the preferences file or either executable.
 
 On PowerShell, set the variables for the current process before starting the app:
 

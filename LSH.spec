@@ -3,6 +3,10 @@
 from pathlib import Path
 
 app_data = [('icon.ico', '.')]
+map_image = Path('img') / 'example_map.png'
+if not map_image.is_file():
+    raise FileNotFoundError(f"Required map image not found: {map_image}")
+app_data.append((str(map_image), 'app/img'))
 root_certificate = Path('root.crt')
 if root_certificate.is_file():
     app_data.append((str(root_certificate), '.'))

@@ -1,0 +1,47 @@
+(dont forget to change all the readme and other things that need to be refreshed each build, like the commands(just warn its in work in progress still.))
+MAP
+{
+
+    -all plots newly created will start with number names, and only when conquered they will be named the mission completed there
+    -make selecting even more dynamic, changing color to pink when selected
+    -auto recon will happen in a random area and when starting an operation, it will automatically get a mission in the bank and put it there. u can only recon plots close to your conquered plots, so maybe
+    add a thing, idk if its possible to perceive automatically witch are close to witch but make a manual one just in case
+    -admins in itself dont need points, just their npcs
+    -add a Squad feature to group up certain users, with the clearance 4+ to make squads, and who made it can choose the Leader of operations, meaning they can choose themselves, except for if the squad is being created by admin, wich then he just chooses one of the users, not himself;
+    -add the feature to add an squad rather than one user per user, then when choosing the squad, the admin can choose those not present and they will not participate the operation.
+    -add a feature to leave, list and request to join operations for users, with a little field when requesting for the user to write the request.
+    -add text messages between the users, with DMs, Squads and groups witch join squads.
+    -map command is gone, now its operation or something(what u think is best), and inside it there will be all the info and the newest map. map cmd is only for admin, and on the help it only shows map for admin
+}
+{
+    -is there a less laggy more dynamic scroll zoom? the ap is laggy. Another thing, it is very slow and uncentered, id like it to zoom to where my mouse is looking, but the map is kinda in a top left of the scroll, and it bothers when its not able to zoom out beyond to make it tiny
+    -right button grab to move map too
+    -msg are kinda slow so maybe speed them up
+    -design all the new windows, and the topbars and shit to have the main design, also remove the scroll bar, but keep the scroll function so we can only see the map, and do the previous fix to remove lag and reposition
+    -i feel msg are going to fill the thing so prepare a history of them to later remove the oldest, but since its text make it like a month or something
+    -remove the lag in general
+    -still not how gov works, the system automatically will chose the base number of RANDOM plots that are not conquered nor enemy to be intervened, they will remain invisible until recon, they stay the same place until the operation is over, next operation it chooses randomly again,
+    later we will do something with it but for now do that.
+    -error when recoloring plot(Could not update plot x
+
+    erro de sintaxe em ou proximo a °(
+    LINE 1; UPDATE map_plots SET LOWER(name}=LOWER(S1),
+    ))
+    -add feature to remove saved colors too
+    -polygon is great, but sometimes adding a vertice double clicking kinda drags the other vertices nearby sometimes, to maybe try to fix that and add another way to add, like right click and something?
+    -operation map needs to not show plot name, unless conquered by lsh, in wich(
+        conquering is not independent, when reconning a mission, u can go complete it, then when its completed, u can conquer the plot, not plots with no missions. after completing mission on plot,
+        u can conquer it, and after conquering it, u can extract it(only after conquering), with later we will implement on loot, conquering and extraction cost 1 bp each, u can only conquer after completing, u can only extract after conquering.
+    )
+    -add operation list to see all operations
+    -when closing new dm button, gives error as i was trying to finish the window, but i was closing it
+    -all those tiny windows extra extra windows need to be designed aswell
+    -when creating group, error(Mais de uma linha retornada por uma subconsulta usada como expressão), perhaps bc i used control + click to choose the users, perhaps remake those design choices to something more dynamic, maybe less extra clicks
+}
+
+general
+{
+    -add the option to automatically use database connect when opening app(user preference or something)
+    -add the option to remember the user login when loggin in the app(user preference or something)
+    -operation msgs are not just operation, so make a feature for them on the main console thats kinda like MSN in design or something, use MSN design choices and place it both places
+}

@@ -12,6 +12,7 @@ from urllib.parse import quote
 
 
 KEYRING_SERVICE = "LSH DATA BANK PostgreSQL"
+LOGIN_KEYRING_SERVICE = "LSH DATA BANK remembered operator"
 
 
 def _settings_path():
@@ -20,6 +21,87 @@ def _settings_path():
     else:
         base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
     return base / "LSHDataBank" / "postgresql.json"
+
+def _preferences_path():
+    return _settings_path().with_name("preferences.json")
+
+
+def load_app_preferences():
+    path = _preferences_path()
+    if not path.is_file():
+        return {"auto_connect": False, "remember_login": False, "saved_username": ""}
+    try:
+        values = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError("Application preferences could not be read.") from exc
+    return {
+        "auto_connect": bool(values.get("auto_connect", False)),
+        "remember_login": bool(values.get("remember_login", False)),
+        "saved_username": str(values.get("saved_username", "")),
+    }
+
+
+def save_app_preferences(**updates):
+    current = load_app_preferences()
+    unknown = set(updates) - set(current)
+    if unknown:
+        raise ValueError("Unknown application preference.")
+    current.update(updates)
+    path = _preferences_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def remembered_login():
+    preferences = load_app_preferences()
+    if not preferences["remember_login"] or not preferences["saved_username"]:
+        return None
+    try:
+        import keyring
+    except ImportError as exc:
+        raise ValueError("Credential Manager support is missing; reinstall the LSH application.") from exc
+    try:
+        password = keyring.get_password(LOGIN_KEYRING_SERVICE, preferences["saved_username"])
+    except keyring.errors.KeyringError as exc:
+        raise ValueError("Windows Credential Manager could not read the remembered login.") from exc
+    if password is None:
+        raise ValueError("The remembered operator password is missing from Windows Credential Manager.")
+    return preferences["saved_username"], password
+
+
+def save_remembered_login(username, password, remember):
+    username = str(username).strip()
+    preferences = load_app_preferences()
+    previous_username = preferences["saved_username"]
+    try:
+        import keyring
+    except ImportError as exc:
+        raise ValueError("Credential Manager support is missing; reinstall the LSH application.") from exc
+    try:
+        if remember:
+            keyring.set_password(LOGIN_KEYRING_SERVICE, username, password)
+            if previous_username and previous_username != username:
+                try:
+                    keyring.delete_password(LOGIN_KEYRING_SERVICE, previous_username)
+                except keyring.errors.PasswordDeleteError:
+                    pass
+        elif username:
+            keyring.delete_password(LOGIN_KEYRING_SERVICE, username)
+        if not remember and previous_username and previous_username != username:
+            try:
+                keyring.delete_password(LOGIN_KEYRING_SERVICE, previous_username)
+            except keyring.errors.PasswordDeleteError:
+                pass
+    except keyring.errors.PasswordDeleteError:
+        pass
+    except keyring.errors.KeyringError as exc:
+        raise ValueError("Windows Credential Manager could not save the remembered login.") from exc
+    save_app_preferences(
+        remember_login=bool(remember),
+        saved_username=username if remember else "",
+    )
 
 
 def bundled_root_certificate():
@@ -202,6 +284,8 @@ def is_allowed_without_database(command):
         return False
     action = parts[0].upper()
     if action == "EXIT":
+        return len(parts) == 1
+    if action == "PREFERENCES":
         return len(parts) == 1
     if action != "DATABASE":
         return False
