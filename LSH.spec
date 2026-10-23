@@ -1,16 +1,26 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+from pathlib import Path
+
+app_data = [('icon.ico', '.')]
+map_image = Path('img') / 'example_map.png'
+if not map_image.is_file():
+    raise FileNotFoundError(f"Required map image not found: {map_image}")
+app_data.append((str(map_image), 'app/img'))
+root_certificate = Path('root.crt')
+if root_certificate.is_file():
+    app_data.append((str(root_certificate), '.'))
 
 a = Analysis(
     ['app/main.py'],
     pathex=[],
     binaries=[],
-    datas=[('icon.ico', '.'), ('app/lore', 'app/lore')],
-    hiddenimports=[],
+    datas=app_data,
+    hiddenimports=['psycopg', 'psycopg_binary', 'keyring.backends.Windows'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['sqlite3'],
     noarchive=False,
     optimize=0,
 )

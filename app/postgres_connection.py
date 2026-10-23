@@ -1,0 +1,390 @@
+"""PostgreSQL connection checks for the future shared database backend."""
+
+import os
+import json
+import shutil
+import socket
+import ssl
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import quote
+
+
+KEYRING_SERVICE = "LSH DATA BANK PostgreSQL"
+LOGIN_KEYRING_SERVICE = "LSH DATA BANK remembered operator"
+
+
+def _settings_path():
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+    return base / "LSHDataBank" / "postgresql.json"
+
+def _preferences_path():
+    return _settings_path().with_name("preferences.json")
+
+
+def load_app_preferences():
+    path = _preferences_path()
+    if not path.is_file():
+        return {"auto_connect": False, "remember_login": False, "saved_username": ""}
+    try:
+        values = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError("Application preferences could not be read.") from exc
+    return {
+        "auto_connect": bool(values.get("auto_connect", False)),
+        "remember_login": bool(values.get("remember_login", False)),
+        "saved_username": str(values.get("saved_username", "")),
+    }
+
+
+def save_app_preferences(**updates):
+    current = load_app_preferences()
+    unknown = set(updates) - set(current)
+    if unknown:
+        raise ValueError("Unknown application preference.")
+    current.update(updates)
+    path = _preferences_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def remembered_login():
+    preferences = load_app_preferences()
+    if not preferences["remember_login"] or not preferences["saved_username"]:
+        return None
+    try:
+        import keyring
+    except ImportError as exc:
+        raise ValueError("Credential Manager support is missing; reinstall the LSH application.") from exc
+    try:
+        password = keyring.get_password(LOGIN_KEYRING_SERVICE, preferences["saved_username"])
+    except keyring.errors.KeyringError as exc:
+        raise ValueError("Windows Credential Manager could not read the remembered login.") from exc
+    if password is None:
+        raise ValueError("The remembered operator password is missing from Windows Credential Manager.")
+    return preferences["saved_username"], password
+
+
+def save_remembered_login(username, password, remember):
+    username = str(username).strip()
+    preferences = load_app_preferences()
+    previous_username = preferences["saved_username"]
+    try:
+        import keyring
+    except ImportError as exc:
+        raise ValueError("Credential Manager support is missing; reinstall the LSH application.") from exc
+    try:
+        if remember:
+            keyring.set_password(LOGIN_KEYRING_SERVICE, username, password)
+            if previous_username and previous_username != username:
+                try:
+                    keyring.delete_password(LOGIN_KEYRING_SERVICE, previous_username)
+                except keyring.errors.PasswordDeleteError:
+                    pass
+        elif username:
+            keyring.delete_password(LOGIN_KEYRING_SERVICE, username)
+        if not remember and previous_username and previous_username != username:
+            try:
+                keyring.delete_password(LOGIN_KEYRING_SERVICE, previous_username)
+            except keyring.errors.PasswordDeleteError:
+                pass
+    except keyring.errors.PasswordDeleteError:
+        pass
+    except keyring.errors.KeyringError as exc:
+        raise ValueError("Windows Credential Manager could not save the remembered login.") from exc
+    save_app_preferences(
+        remember_login=bool(remember),
+        saved_username=username if remember else "",
+    )
+
+
+def bundled_root_certificate():
+    if getattr(sys, "frozen", False):
+        base = Path(sys._MEIPASS)
+    else:
+        base = Path(__file__).resolve().parents[1]
+    path = base / "root.crt"
+    return path if path.is_file() else None
+
+
+def install_root_certificate():
+    source = bundled_root_certificate()
+    destination = _settings_path().parent / "root.crt"
+    if source is not None:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if not destination.is_file() or not _same_file_contents(source, destination):
+            shutil.copyfile(source, destination)
+        if not _is_usable_ca_file(source):
+            raise ValueError(f"The bundled CA certificate at {source} is invalid or unreadable.")
+    elif not destination.exists():
+        return ""
+    if not _is_usable_ca_file(destination):
+        raise ValueError(
+            f"The root certificate at {destination} is invalid or unreadable. "
+            "Reinstall from a valid LSH build."
+        )
+    return str(source or destination)
+
+
+def saved_password(username):
+    try:
+        import keyring
+    except ImportError as exc:
+        raise ValueError("Credential Manager support is missing; reinstall the LSH application.") from exc
+    try:
+        return keyring.get_password(KEYRING_SERVICE, str(username))
+    except keyring.errors.KeyringError as exc:
+        raise ValueError("Windows Credential Manager could not read the saved database password.") from exc
+
+
+def _same_file_contents(first, second):
+    return first.read_bytes() == second.read_bytes()
+
+
+def _is_usable_ca_file(path):
+    try:
+        ssl.create_default_context(cafile=str(path))
+        return True
+    except (OSError, ssl.SSLError, ValueError):
+        return False
+
+
+def _is_installed_root_certificate(path):
+    try:
+        return Path(path).resolve() == (_settings_path().parent / "root.crt").resolve()
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return False
+
+
+def postgresql_tcp_diagnostic(host, port, timeout=3):
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return ""
+    except socket.gaierror:
+        return (
+            f"Cannot resolve {host}. Check the Tailscale DNS name and make sure this PC "
+            "is signed in to the authorized tailnet."
+        )
+    except (TimeoutError, socket.timeout):
+        return (
+            f"No response from {host}:{port}. Check that Tailscale is connected and the "
+            "database host/firewall allows inbound TCP on this port."
+        )
+    except ConnectionRefusedError:
+        return (
+            f"{host} is reachable, but TCP {port} is refusing connections. Check the "
+            "PostgreSQL service and its listening address/port."
+        )
+    except (OSError, ValueError):
+        return f"Could not connect to {host}:{port}. Check the Tailscale route and host firewall."
+
+
+def saved_connection_settings():
+    path = _settings_path()
+    if not path.is_file():
+        return None
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        required = ("host", "port", "database", "username")
+        if any(not str(settings.get(key, "")).strip() for key in required):
+            raise ValueError("Saved PostgreSQL settings are incomplete.")
+        password = saved_password(settings["username"])
+        if password is None:
+            raise ValueError("The saved PostgreSQL password is missing from Windows Credential Manager.")
+        dsn = (
+            f"postgresql://{quote(settings['username'], safe='')}:"
+            f"{quote(password, safe='')}@{settings['host']}:{int(settings['port'])}/"
+            f"{quote(settings['database'], safe='')}"
+        )
+        return dsn, settings.get("sslmode", "verify-full"), settings.get("sslrootcert", "")
+    except ImportError as exc:
+        raise ValueError("Credential Manager support is missing; reinstall the LSH application.") from exc
+    except (OSError, json.JSONDecodeError, KeyError, TypeError) as exc:
+        raise ValueError("Saved PostgreSQL settings could not be read.") from exc
+
+
+def save_connection_settings(host, port, database, username, password, sslmode, sslrootcert=""):
+    host = str(host).strip()
+    database = str(database).strip()
+    username = str(username).strip()
+    port = int(port)
+    if not host or not database or not username or not password:
+        raise ValueError("Host, database, username, and password are required.")
+    if not 1 <= port <= 65535:
+        raise ValueError("Port must be between 1 and 65535.")
+    sslrootcert = str(sslrootcert).strip() or install_root_certificate()
+    path = _settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    settings = {
+        "host": host,
+        "port": port,
+        "database": database,
+        "username": username,
+        "sslmode": sslmode,
+        "sslrootcert": str(sslrootcert).strip(),
+    }
+    import keyring
+
+    try:
+        keyring.set_password(KEYRING_SERVICE, username, password)
+    except keyring.errors.KeyringError as exc:
+        raise RuntimeError("Windows Credential Manager could not save the database password.") from exc
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(settings, ensure_ascii=False), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+class PostgreSQLConnectionError(RuntimeError):
+    """Raised when the configured PostgreSQL connection cannot be checked."""
+
+
+def _connection_error_detail(exc, sslrootcert=""):
+    message = str(exc).lower()
+    if "does not match" in message or "hostname" in message or "host name" in message:
+        return (
+            "The server certificate name does not match the configured host. Use "
+            f"{'cloudhost.tail138cf8.ts.net'!r} as the host, not its Tailscale IP."
+        )
+    if "root certificate file" in message or "root.crt" in message or "no such file" in message:
+        path_detail = f" PostgreSQL was given this path: {sslrootcert}." if sslrootcert else ""
+        return (
+            "PostgreSQL could not open its CA certificate file."
+            f"{path_detail} Reinstall the current LSH-Setup.exe or check that this file is readable."
+        )
+    if "unable to get local issuer" in message or "unknown ca" in message or "self signed" in message:
+        return (
+            "The server certificate chain is not trusted by the bundled root.crt. "
+            "Install the current LSH-Setup.exe containing the matching root certificate."
+        )
+    if "expired" in message or "not yet valid" in message:
+        return "The server certificate is expired or not yet valid. Renew/fix the certificate on the PostgreSQL host."
+    if "certificate" in message or "ssl" in message or "tls" in message:
+        return (
+            "TLS certificate verification failed. Confirm the installed root.crt is current "
+            "and the configured host exactly matches the server certificate name."
+        )
+    if "timeout" in message or "timed out" in message:
+        return "Connection timed out. Verify Tailscale is connected and the host allows TCP 5432."
+    if "password authentication failed" in message:
+        return "PostgreSQL rejected the username or password."
+    if "no pg_hba.conf entry" in message:
+        return "PostgreSQL host access rules do not allow this client."
+    return "Check that PostgreSQL is running and listening on the configured host and port."
+
+
+def is_allowed_without_database(command):
+    parts = command.strip().split(maxsplit=1)
+    if not parts:
+        return False
+    action = parts[0].upper()
+    if action == "EXIT":
+        return len(parts) == 1
+    if action == "PREFERENCES":
+        return len(parts) == 1
+    if action != "DATABASE":
+        return False
+    option = parts[1].strip().upper() if len(parts) > 1 else "STATUS"
+    return option in ("STATUS", "CONNECT")
+
+
+@dataclass(frozen=True)
+class PostgreSQLConnectionInfo:
+    database: str
+    username: str
+    server_version: str
+
+
+def connection_settings(environ=None):
+    use_default_certificate = environ is None
+    if environ is None:
+        environ = os.environ
+        dsn = environ.get("LSH_DATABASE_URL", "").strip()
+        if not dsn:
+            saved = saved_connection_settings()
+            if saved:
+                dsn, saved_sslmode, saved_sslrootcert = saved
+                sslmode = environ.get("LSH_DATABASE_SSLMODE", saved_sslmode).strip().lower()
+                if saved_sslrootcert and (
+                    _is_installed_root_certificate(saved_sslrootcert)
+                    or not _is_usable_ca_file(saved_sslrootcert)
+                ):
+                    saved_sslrootcert = ""
+                sslrootcert = (
+                    environ.get("LSH_DATABASE_SSLROOTCERT", saved_sslrootcert).strip()
+                    or (install_root_certificate() if use_default_certificate else "")
+                )
+                allowed_sslmodes = {"require", "verify-ca", "verify-full"}
+                if sslmode not in allowed_sslmodes:
+                    raise ValueError(
+                        "LSH_DATABASE_SSLMODE must be one of: " + ", ".join(sorted(allowed_sslmodes))
+                    )
+                return dsn, sslmode, sslrootcert
+    else:
+        dsn = environ.get("LSH_DATABASE_URL", "").strip()
+    sslmode = environ.get("LSH_DATABASE_SSLMODE", "verify-full").strip().lower()
+    sslrootcert = environ.get("LSH_DATABASE_SSLROOTCERT", "").strip()
+    if not sslrootcert and use_default_certificate:
+        sslrootcert = install_root_certificate()
+    allowed_sslmodes = {"require", "verify-ca", "verify-full"}
+    if sslmode not in allowed_sslmodes:
+        raise ValueError(
+            "LSH_DATABASE_SSLMODE must be one of: " + ", ".join(sorted(allowed_sslmodes))
+        )
+    return dsn, sslmode, sslrootcert
+
+
+def check_postgresql_connection(environ=None, timeout=5):
+    dsn, sslmode, sslrootcert = connection_settings(environ)
+    if not dsn:
+        raise ValueError("Set LSH_DATABASE_URL before testing a PostgreSQL connection.")
+    if sslrootcert and not _is_usable_ca_file(sslrootcert):
+        raise ValueError(
+            f"The CA certificate at {sslrootcert} is missing, unreadable, or not a valid PEM certificate bundle."
+        )
+
+    try:
+        import psycopg
+    except ImportError as exc:
+        raise PostgreSQLConnectionError(
+            "The PostgreSQL driver is missing. Install dependencies from requirements.txt."
+        ) from exc
+
+    try:
+        options = {
+            "connect_timeout": timeout,
+            "sslmode": sslmode,
+            "application_name": "LSH Data Bank",
+        }
+        if sslrootcert:
+            options["sslrootcert"] = sslrootcert
+        with psycopg.connect(dsn, **options) as connection:
+            row = connection.execute(
+                """SELECT current_database(), current_user,
+                          current_setting('server_version')"""
+            ).fetchone()
+            can_create_schema_objects = connection.execute(
+                "SELECT has_schema_privilege(current_user, current_schema(), 'CREATE')"
+            ).fetchone()[0]
+            if not can_create_schema_objects:
+                raise PostgreSQLConnectionError(
+                    "The database account cannot create application tables in its schema. "
+                    "Ask the database administrator to grant CREATE on the application schema."
+                )
+    except psycopg.Error as exc:
+        if not isinstance(exc, getattr(psycopg, "OperationalError", ())):
+            detail = f"PostgreSQL request failed ({type(exc).__name__})."
+        else:
+            detail = _connection_error_detail(exc, sslrootcert)
+        raise PostgreSQLConnectionError(detail) from exc
+
+    return PostgreSQLConnectionInfo(
+        database=str(row[0]),
+        username=str(row[1]),
+        server_version=str(row[2]),
+    )

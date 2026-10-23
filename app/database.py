@@ -1,24 +1,28 @@
-"""Local-first SQLite storage for LSH DATA BANK.
-
-The database is stored outside PyInstaller's temporary extraction directory.
-This module uses only Python's standard library.
-"""
+"""PostgreSQL application storage, with SQLite retained for isolated unit tests."""
 from __future__ import annotations
 
 import hashlib
+import json
 import hmac
-import os
 import re
 import secrets
-import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime, timezone
+
+if __package__:
+    from .migrations import apply_migrations
+else:
+    from migrations import apply_migrations
 
 DIVISIONS = ("CONQUISTA", "PESQUISA", "RECONHECIMENTO")
 RANKS = (
     "RECRUTA", "AGENTE", "AGENTE ESPECIAL",
     "AGENTE CHEFE", "ESPECIALISTA", "SUPERINTENDENTE",
 )
+# A user's organizational position is separate from their credit/eligibility grade.
+USER_RANKS = ("AGENTE", "AGENTE ESPECIAL", "COMANDANTE", "ESPECIALISTA", "TENENTE", "CAPITÃO")
+CREDIT_GRADES = RANKS
 CLEARANCES = {
     1: "STANDARD",
     2: "RESTRICTED",
@@ -27,9 +31,45 @@ CLEARANCES = {
     5: "TOP SECRET",
 }
 DOC_TYPES = ("GENERAL", "PERSONNEL", "EXPERIMENT", "MISSION", "REPORT")
+ADMIN_ROLES = ("ADMIN", "MOON")
+sqlite3 = None
+
+
+def _load_sqlite():
+    global sqlite3
+    if sqlite3 is None:
+        from importlib import import_module
+
+        sqlite3 = import_module("sqlite3")
+    return sqlite3
+
+
+def is_admin_role(role):
+    return str(role).upper() in ADMIN_ROLES
 
 def now_iso():
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+def normalize_document_timestamp(value):
+    """Validate a UI timestamp and store it in the database's ISO format."""
+    value = str(value or "").strip()
+    if not value:
+        raise ValueError("Document timestamp is required.")
+    for fmt in ("%d/%m/%Y %I:%M %p", "%d/%m/%Y %H:%M"):
+        try:
+            parsed = datetime.strptime(value, fmt).astimezone()
+            return parsed.isoformat(timespec="seconds")
+        except ValueError:
+            continue
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError("Timestamp must use DD/MM/YYYY HH:MM AM/PM format.") from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.astimezone()
+    return parsed.isoformat(timespec="seconds")
+
 
 def hash_password(password: str, salt: bytes | None = None) -> tuple[bytes, bytes]:
     if len(password) < 10:
@@ -42,159 +82,239 @@ def verify_password(password: str, salt: bytes, expected: bytes) -> bool:
     actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 310_000)
     return hmac.compare_digest(actual, expected)
 
-class LSHDatabase:
-    def __init__(self, db_path: Path):
-        self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._initialize()
+class _DatabaseRow(dict):
+    def __init__(self, columns, values):
+        super().__init__(zip(columns, values))
+        self._values = values
 
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return self._values[key]
+        return super().__getitem__(key)
+
+
+def _postgres_sql(sql):
+    ignore_conflicts = bool(re.match(r"\s*INSERT\s+OR\s+IGNORE\s+INTO\b", sql, flags=re.IGNORECASE))
+    if re.search(r"\bWHERE\b", sql, flags=re.IGNORECASE):
+        prefix, where_clause = re.split(
+            r"\bWHERE\b", sql, maxsplit=1, flags=re.IGNORECASE
+        )
+        where_clause = re.sub(
+            r"\b(username|name|template_name)\s*=\s*\?\s+COLLATE\s+NOCASE",
+            lambda match: f"LOWER({match.group(1)})=LOWER(?)",
+            where_clause,
+            flags=re.IGNORECASE,
+        )
+        where_clause = re.sub(
+            r"\b(username|name|template_name)\s*=\s*\?",
+            lambda match: f"LOWER({match.group(1)})=LOWER(?)",
+            where_clause,
+            flags=re.IGNORECASE,
+        )
+        sql = f"{prefix}WHERE{where_clause}"
+    sql = re.sub(r"\s+COLLATE\s+NOCASE\b", "", sql, flags=re.IGNORECASE)
+    sql = re.sub(r"\bINSERT\s+OR\s+IGNORE\s+INTO\b", "INSERT INTO", sql, flags=re.IGNORECASE)
+    if ignore_conflicts:
+        sql = sql.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
+    sql = re.sub(r"\bLIKE\b", "ILIKE", sql, flags=re.IGNORECASE)
+    sql = re.sub(
+        r"julianday\((\w+)\)\s*<\s*julianday\('now',\s*'-(\d+)\s+days'\)",
+        r"\1::timestamptz < (NOW() - INTERVAL '\2 days')",
+        sql,
+        flags=re.IGNORECASE,
+    )
+    sql = re.sub(r"\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b", "SERIAL PRIMARY KEY", sql, flags=re.IGNORECASE)
+    sql = re.sub(r"\bBLOB\b", "BYTEA", sql, flags=re.IGNORECASE)
+    return sql.replace("?", "%s")
+
+
+class _PostgreSQLCursor:
+    def __init__(self, cursor):
+        self._cursor = cursor
+
+    def _row(self, row):
+        if row is None:
+            return None
+        return _DatabaseRow([column.name for column in self._cursor.description], row)
+
+    def fetchone(self):
+        return self._row(self._cursor.fetchone())
+
+    def fetchall(self):
+        return [self._row(row) for row in self._cursor.fetchall()]
+
+    def __iter__(self):
+        while True:
+            row = self.fetchone()
+            if row is None:
+                return
+            yield row
+
+
+class _PostgreSQLConnection:
+    def __init__(self, connection):
+        self._connection = connection
+
+    def execute(self, sql, parameters=()):
+        translated = _postgres_sql(sql)
+        if parameters:
+            cursor = self._connection.execute(translated, parameters)
+        else:
+            cursor = self._connection.execute(translated)
+        return _PostgreSQLCursor(cursor)
+
+    def executescript(self, script):
+        for statement in script.split(";"):
+            if statement.strip():
+                self.execute(statement)
+
+    def rollback(self):
+        self._connection.rollback()
+
+    def commit(self):
+        self._connection.commit()
+
+
+class LSHDatabase:
+    def __init__(
+        self, db_path: Path | None = None, *, dsn=None, sslmode="verify-full",
+        sslrootcert="", initialize=True, connection_state_callback=None,
+    ):
+        self.is_postgres = bool(dsn)
+        self.dsn = dsn
+        self.sslmode = sslmode
+        self.sslrootcert = sslrootcert
+        self.connection_state_callback = connection_state_callback
+        self.db_path = Path(db_path) if db_path is not None else None
+        if not self.is_postgres:
+            _load_sqlite()
+            if self.db_path is None:
+                raise ValueError("A PostgreSQL connection is required.")
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.initialized = False
+        if initialize:
+            self.initialize()
+
+    def initialize(self):
+        if self.initialized:
+            return
+        self._initialize()
+        self.purge_expired_deleted_documents()
+        self.initialized = True
+
+    @contextmanager
     def connect(self):
-        con = sqlite3.connect(self.db_path, timeout=15)
-        con.row_factory = sqlite3.Row
-        con.execute("PRAGMA foreign_keys = ON")
-        return con
+        """Open a transaction-scoped connection and always close it.
+
+        ``sqlite3.Connection.__exit__`` commits or rolls back but leaves the
+        connection open.  Every database operation in this class uses
+        ``with self.connect() as con``; making that helper an explicit context
+        manager prevents those short-lived connections from accumulating and,
+        on Windows, keeping the SQLite file locked after a command returns.
+        """
+        if self.is_postgres:
+            try:
+                import psycopg
+            except ImportError as exc:
+                raise RuntimeError("The PostgreSQL driver is missing.") from exc
+            options = {
+                "connect_timeout": 5,
+                "sslmode": self.sslmode,
+                "application_name": "LSH Data Bank",
+            }
+            if self.sslrootcert:
+                options["sslrootcert"] = self.sslrootcert
+            try:
+                raw_connection = psycopg.connect(self.dsn, **options)
+            except psycopg.OperationalError:
+                if self.connection_state_callback:
+                    self.connection_state_callback(False)
+                raise
+            con = _PostgreSQLConnection(raw_connection)
+            if self.connection_state_callback:
+                self.connection_state_callback(True)
+        else:
+            con = sqlite3.connect(self.db_path, timeout=15)
+        try:
+            if not self.is_postgres:
+                con.row_factory = sqlite3.Row
+                con.execute("PRAGMA foreign_keys = ON")
+            yield con
+        except BaseException as exc:
+            if self.is_postgres and (
+                isinstance(exc, psycopg.OperationalError)
+                or getattr(exc, "sqlstate", "").startswith("08")
+            ):
+                if self.connection_state_callback:
+                    self.connection_state_callback(False)
+            con.rollback()
+            raise
+        else:
+            con.commit()
+        finally:
+            if self.is_postgres:
+                con._connection.close()
+            else:
+                con.close()
 
     def _initialize(self):
         with self.connect() as con:
-            con.executescript("""
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-                display_name TEXT NOT NULL,
-                password_salt BLOB NOT NULL,
-                password_hash BLOB NOT NULL,
-                rank TEXT NOT NULL DEFAULT 'RECRUTA',
-                division TEXT,
-                clearance INTEGER NOT NULL DEFAULT 1 CHECK(clearance BETWEEN 1 AND 5),
-                role TEXT NOT NULL DEFAULT 'AGENT',
-                active INTEGER NOT NULL DEFAULT 1,
-                created_at TEXT NOT NULL,
-                created_by INTEGER,
-                FOREIGN KEY(created_by) REFERENCES users(id)
-            );
-            CREATE TABLE IF NOT EXISTS documents (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                legacy_name TEXT UNIQUE,
-                title TEXT NOT NULL,
-                doc_type TEXT NOT NULL DEFAULT 'GENERAL',
-                division TEXT NOT NULL DEFAULT 'GENERAL',
-                clearance INTEGER NOT NULL DEFAULT 1 CHECK(clearance BETWEEN 1 AND 5),
-                body TEXT NOT NULL,
-                created_by INTEGER,
-                updated_by INTEGER,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                deleted_at TEXT,
-                FOREIGN KEY(created_by) REFERENCES users(id),
-                FOREIGN KEY(updated_by) REFERENCES users(id)
-            );
-            CREATE TABLE IF NOT EXISTS personnel (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                document_id INTEGER,
-                personnel_code TEXT UNIQUE,
-                full_name TEXT NOT NULL,
-                division TEXT,
-                rank TEXT NOT NULL DEFAULT 'RECRUTA',
-                ability TEXT,
-                physical_condition TEXT,
-                psychological_profile TEXT,
-                previous_experience TEXT,
-                merit_score INTEGER NOT NULL DEFAULT 0,
-                requisition_credits INTEGER NOT NULL DEFAULT 0,
-                reports_to INTEGER,
-                status TEXT NOT NULL DEFAULT 'ACTIVE',
-                FOREIGN KEY(document_id) REFERENCES documents(id),
-                FOREIGN KEY(reports_to) REFERENCES personnel(id)
-            );
-            CREATE TABLE IF NOT EXISTS experiments (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                document_id INTEGER NOT NULL,
-                project_name TEXT,
-                report_number TEXT,
-                subject TEXT,
-                ability_classification TEXT,
-                status TEXT NOT NULL DEFAULT 'PLANNED',
-                FOREIGN KEY(document_id) REFERENCES documents(id)
-            );
-            CREATE TABLE IF NOT EXISTS missions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                document_id INTEGER NOT NULL,
-                mission_code TEXT,
-                status TEXT NOT NULL DEFAULT 'PLANNED',
-                requisition_allocation INTEGER NOT NULL DEFAULT 0,
-                FOREIGN KEY(document_id) REFERENCES documents(id)
-            );
-            CREATE TABLE IF NOT EXISTS reports (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                document_id INTEGER NOT NULL,
-                report_number TEXT,
-                operator_name TEXT,
-                subject TEXT,
-                status TEXT NOT NULL DEFAULT 'DRAFT',
-                FOREIGN KEY(document_id) REFERENCES documents(id)
-            );
-            CREATE TABLE IF NOT EXISTS requisitions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                mission_id INTEGER,
-                amount INTEGER NOT NULL,
-                reason TEXT NOT NULL,
-                created_by INTEGER,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY(user_id) REFERENCES users(id),
-                FOREIGN KEY(mission_id) REFERENCES missions(id),
-                FOREIGN KEY(created_by) REFERENCES users(id)
-            );
-            CREATE TABLE IF NOT EXISTS document_versions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                document_id INTEGER NOT NULL,
-                title TEXT NOT NULL,
-                body TEXT NOT NULL,
-                changed_by INTEGER,
-                changed_at TEXT NOT NULL,
-                FOREIGN KEY(document_id) REFERENCES documents(id),
-                FOREIGN KEY(changed_by) REFERENCES users(id)
-            );
-            CREATE TABLE IF NOT EXISTS audit_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                actor_id INTEGER,
-                action TEXT NOT NULL,
-                object_type TEXT,
-                object_id INTEGER,
-                details TEXT,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY(actor_id) REFERENCES users(id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_docs_title ON documents(title);
-            CREATE INDEX IF NOT EXISTS idx_docs_type_division ON documents(doc_type, division);
-            CREATE INDEX IF NOT EXISTS idx_personnel_code ON personnel(personnel_code);
-            """)
+            apply_migrations(con, self.is_postgres)
 
     def user_count(self):
         with self.connect() as con:
             return con.execute("SELECT COUNT(*) FROM users").fetchone()[0]
 
-    def create_user(self, username, display_name, password, rank="RECRUTA",
-                    division=None, clearance=1, role="AGENT", actor=None):
+    def storage_size(self):
+        if not self.is_postgres:
+            return self.db_path.stat().st_size if self.db_path.exists() else 0
+        with self.connect() as con:
+            return int(con.execute(
+                "SELECT pg_database_size(current_database())"
+            ).fetchone()[0])
+
+    def create_user(self, username, display_name, password, rank="AGENT",
+                    division=None, clearance=1, role="AGENT", actor=None, credit_grade="RECRUTA"):
         username = username.strip()
         display_name = display_name.strip()
         if not username or not display_name:
             raise ValueError("Username and display name are required.")
-        if rank not in RANKS:
-            raise ValueError("Invalid rank.")
+        if rank not in (*USER_RANKS, *RANKS):
+            raise ValueError("Invalid organizational rank.")
+        if credit_grade not in CREDIT_GRADES:
+            raise ValueError("Credit grade must be one of: " + ", ".join(CREDIT_GRADES))
         if division and division not in DIVISIONS:
             raise ValueError("Division must be CONQUISTA, PESQUISA, RECONHECIMENTO, or blank.")
-        if role not in ("ADMIN", "AGENT"):
-            raise ValueError("Role must be ADMIN or AGENT.")
+        role = str(role).strip().upper()
+        if role not in (*ADMIN_ROLES, "AGENT"):
+            raise ValueError("Role must be AGENT, ADMIN, or MOON.")
         salt, digest = hash_password(password)
         with self.connect() as con:
+            if actor is not None:
+                creator = con.execute(
+                    "SELECT clearance, role, active FROM users WHERE id=?",
+                    (actor,),
+                ).fetchone()
+                if not creator or not creator["active"]:
+                    raise PermissionError("An active authenticated user is required to create accounts.")
+                if not is_admin_role(creator["role"]):
+                    creator_clearance = int(creator["clearance"])
+                    if creator_clearance < 4:
+                        raise PermissionError(
+                            "Account creation requires administrator privileges or clearance level 4 or higher."
+                        )
+                    if role != "AGENT" or int(clearance) > creator_clearance:
+                        raise PermissionError(
+                            "Clearance-level account creators may only create AGENT accounts "
+                            "at or below their own clearance."
+                        )
             cur = con.execute(
                 """INSERT INTO users(username,display_name,password_salt,password_hash,
-                   rank,division,clearance,role,created_at,created_by)
-                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
-                (username, display_name, salt, digest, rank, division, int(clearance),
+                   rank,credit_grade,division,clearance,role,created_at,created_by)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
+                (username, display_name, salt, digest, rank, credit_grade, division, int(clearance),
                  role, now_iso(), actor))
-            uid = cur.lastrowid
+            uid = cur.fetchone()[0]
             self.audit(con, actor, "USER_CREATE", "user", uid, f"username={username}; role={role}")
             return uid
 
@@ -208,8 +328,110 @@ class LSHDatabase:
 
     def list_users(self):
         with self.connect() as con:
-            return con.execute("""SELECT id,username,display_name,rank,division,clearance,role,active
+            return con.execute("""SELECT id,username,display_name,rank,credit_grade,division,clearance,role,active
                                   FROM users ORDER BY id""").fetchall()
+
+    def get_user(self, user_id):
+        with self.connect() as con:
+            return con.execute(
+                """SELECT id,username,display_name,rank,credit_grade,division,
+                          clearance,role,active
+                   FROM users WHERE id=?""",
+                (user_id,),
+            ).fetchone()
+
+    def _authorize_user_management(self, con, actor_id, target_id):
+        actor = con.execute(
+            "SELECT clearance, role, active FROM users WHERE id=?", (actor_id,)
+        ).fetchone()
+        if not actor or not actor["active"]:
+            raise PermissionError("An active authenticated user is required.")
+        target = con.execute(
+            "SELECT id, username, clearance, role FROM users WHERE id=?", (target_id,)
+        ).fetchone()
+        if not target:
+            raise ValueError("User not found.")
+        if is_admin_role(actor["role"]):
+            return actor, target
+        if int(actor["clearance"]) < 4:
+            raise PermissionError(
+                "User management requires administrator privileges or clearance level 4 or higher."
+            )
+        if is_admin_role(target["role"]):
+            raise PermissionError("Only an administrator may manage administrator accounts.")
+        if int(target["clearance"]) > int(actor["clearance"]):
+            raise PermissionError("You may manage users only up to your own clearance level.")
+        return actor, target
+
+    def update_user(self, user_id, display_name, rank, credit_grade, division,
+                    clearance, actor_id, password=None, role=None):
+        display_name = str(display_name).strip()
+        if not display_name:
+            raise ValueError("Display name is required.")
+        if rank not in (*USER_RANKS, *RANKS):
+            raise ValueError("Invalid organizational rank.")
+        if credit_grade not in CREDIT_GRADES:
+            raise ValueError("Invalid credit grade.")
+        if division and division not in DIVISIONS:
+            raise ValueError("Invalid division.")
+        clearance = int(clearance)
+        if clearance not in CLEARANCES:
+            raise ValueError("Clearance must be between 1 and 5.")
+        with self.connect() as con:
+            actor, target = self._authorize_user_management(con, actor_id, user_id)
+            new_role = str(role or target["role"]).strip().upper()
+            if new_role not in (*ADMIN_ROLES, "AGENT"):
+                raise ValueError("Invalid role.")
+            if not is_admin_role(actor["role"]):
+                if (new_role != "AGENT" or int(target["clearance"]) > int(actor["clearance"])
+                        or clearance > int(actor["clearance"])):
+                    raise PermissionError(
+                        "You may only manage AGENT accounts up to your own clearance level."
+                    )
+            if is_admin_role(target["role"]) and not is_admin_role(new_role):
+                remaining_admins = con.execute(
+                    """SELECT COUNT(*) FROM users
+                       WHERE active=1 AND role IN (?,?) AND id<>?""",
+                    (*ADMIN_ROLES, user_id),
+                ).fetchone()[0]
+                if remaining_admins == 0:
+                    raise PermissionError("The last active administrator role cannot be removed.")
+            assignments = [
+                "display_name=?", "rank=?", "credit_grade=?", "division=?",
+                "clearance=?", "role=?",
+            ]
+            parameters = [display_name, rank, credit_grade, division, clearance, new_role]
+            if password:
+                salt, digest = hash_password(password)
+                assignments.extend(("password_salt=?", "password_hash=?"))
+                parameters.extend((salt, digest))
+            parameters.append(user_id)
+            con.execute(
+                f"UPDATE users SET {', '.join(assignments)} WHERE id=?",
+                parameters,
+            )
+            self.audit(
+                con, actor_id, "USER_UPDATE", "user", user_id,
+                f"username={target['username']}; clearance={clearance}; role={new_role}",
+            )
+
+    def deactivate_user(self, user_id, actor_id):
+        with self.connect() as con:
+            actor, target = self._authorize_user_management(con, actor_id, user_id)
+            if user_id == actor_id:
+                raise PermissionError("You cannot disable your own account.")
+            if is_admin_role(target["role"]):
+                remaining_admins = con.execute(
+                    "SELECT COUNT(*) FROM users WHERE active=1 AND role IN (?,?) AND id<>?",
+                    (*ADMIN_ROLES, user_id),
+                ).fetchone()[0]
+                if remaining_admins == 0:
+                    raise PermissionError("The last active administrator account cannot be disabled.")
+            con.execute("UPDATE users SET active=0 WHERE id=?", (user_id,))
+            self.audit(
+                con, actor_id, "USER_DISABLE", "user", user_id,
+                f"username={target['username']}; login disabled; records retained",
+            )
 
     def import_lore(self, lore_dir: Path):
         """Import .txt lore once, preserving every original character in the body."""
@@ -240,9 +462,9 @@ class LSHDatabase:
                 clearance = 2 if "RESTRICTED" in upper else 1
                 cur = con.execute("""INSERT INTO documents
                     (legacy_name,title,doc_type,division,clearance,body,created_at,updated_at)
-                    VALUES(?,?,?,?,?,?,?,?)""",
+                    VALUES(?,?,?,?,?,?,?,?) RETURNING id""",
                     (path.name, path.stem.replace("_", " "), dtype, division, clearance, body, now_iso(), now_iso()))
-                document_id = cur.lastrowid
+                document_id = cur.fetchone()[0]
                 if dtype == "PERSONNEL":
                     # Preserve legacy records and populate searchable personnel fields when present.
                     entries = re.split(r"(?=\[\s*ENTRY\s*#)", body, flags=re.IGNORECASE)
@@ -261,18 +483,96 @@ class LSHDatabase:
                         if legacy_rank not in RANKS:
                             legacy_rank = "RECRUTA"
                         ability = field(r"^\s*ABILITY:\s*(.+?)\s*$")
-                        try:
-                            con.execute("""INSERT OR IGNORE INTO personnel
-                                (document_id,personnel_code,full_name,division,rank,ability,status)
-                                VALUES(?,?,?,?,?,?,?)""",
-                                (document_id, code.group(1).strip(), name.group(1).strip(),
-                                 legacy_division, legacy_rank, ability, "ACTIVE"))
-                        except sqlite3.IntegrityError:
-                            pass
+                        con.execute("""INSERT OR IGNORE INTO personnel
+                            (document_id,personnel_code,full_name,division,rank,ability,status)
+                            VALUES(?,?,?,?,?,?,?)""",
+                            (document_id, code.group(1).strip(), name.group(1).strip(),
+                             legacy_division, legacy_rank, ability, "ACTIVE"))
                 imported += 1
         return imported
 
-    def create_document(self, title, doc_type, division, clearance, body, actor_id):
+    def save_template(self, name, doc_type, fields, body_pattern, actor_id):
+        name = str(name).strip()
+        doc_type = str(doc_type).strip().upper()
+        if not name:
+            raise ValueError("Template name is required.")
+        if doc_type not in DOC_TYPES and doc_type != "CUSTOM":
+            raise ValueError("Invalid template category.")
+        if not isinstance(fields, list) or not fields:
+            raise ValueError("At least one template field is required.")
+        seen = set()
+        document_number_fields = 0
+        for field in fields:
+            key = str(field.get("key", "")).strip()
+            if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*", key):
+                raise ValueError(f"Invalid field key: {key!r}. Use letters, numbers, and underscores.")
+            if key.casefold() == "body":
+                raise ValueError("'body' is reserved; use the template body pattern instead.")
+            if key.lower() in seen:
+                raise ValueError(f"Duplicate field key: {key}")
+            seen.add(key.lower())
+            field_type = field.get("type", "text")
+            if field_type not in ("text", "multiline", "number", "choice", "document_number"):
+                raise ValueError(f"Unsupported field type for {key}.")
+            if field.get("indent", 0) not in (0, 2, 4, 8):
+                raise ValueError(f"Field {key} indentation must be 0, 2, 4, or 8 spaces.")
+            if field_type == "document_number":
+                document_number_fields += 1
+            if not str(field.get("label", "")).strip():
+                raise ValueError(f"Field {key} needs a label.")
+        if document_number_fields > 1:
+            raise ValueError("A template can have only one document number field.")
+        if not str(body_pattern).strip():
+            raise ValueError("Body pattern is required.")
+        # Check if actor has sufficient clearance to create/edit templates (L4+ required)
+        with self.connect() as con:
+            actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1", (actor_id,)).fetchone()
+            if not actor:
+                raise PermissionError("An active authenticated user is required to create/edit templates.")
+            if int(actor["clearance"]) < 4:
+                raise PermissionError(
+                    f"You can create/edit templates only with clearance level 4 or higher (your clearance: L{int(actor['clearance'])}).")
+            con.execute("""INSERT INTO document_templates(name,doc_type,fields_json,body_pattern,created_by,updated_at)
+                VALUES(?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET doc_type=excluded.doc_type,
+                fields_json=excluded.fields_json,body_pattern=excluded.body_pattern,updated_at=excluded.updated_at""",
+                (name, doc_type, json.dumps(fields, ensure_ascii=False), body_pattern, actor_id, now_iso()))
+            row = con.execute("SELECT id FROM document_templates WHERE name=?", (name,)).fetchone()
+            self.audit(con, actor_id, "TEMPLATE_SAVE", "template", row["id"], f"name={name}; type={doc_type}")
+            return int(row["id"])
+
+    def list_templates(self, doc_type=None):
+        with self.connect() as con:
+            if doc_type:
+                rows = con.execute("SELECT * FROM document_templates WHERE doc_type=? ORDER BY name", (doc_type.upper(),)).fetchall()
+            else:
+                rows = con.execute("SELECT * FROM document_templates ORDER BY name").fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["fields"] = json.loads(item.pop("fields_json"))
+            result.append(item)
+        return result
+
+    def get_template(self, name):
+        with self.connect() as con:
+            row = con.execute("SELECT * FROM document_templates WHERE name=?", (name,)).fetchone()
+        if not row:
+            return None
+        item = dict(row)
+        item["fields"] = json.loads(item.pop("fields_json"))
+        return item
+
+    def delete_template(self, name, actor_id):
+        with self.connect() as con:
+            row = con.execute("SELECT id FROM document_templates WHERE name=?", (name,)).fetchone()
+            if not row:
+                return False
+            con.execute("DELETE FROM document_templates WHERE id=?", (row["id"],))
+            self.audit(con, actor_id, "TEMPLATE_DELETE", "template", row["id"], f"name={name}")
+            return True
+
+    def create_document(self, title, doc_type, division, clearance, body, actor_id,
+                        template_name=None, template_number=None, created_at=None):
         title = title.strip()
         if not title or not body.strip():
             raise ValueError("Title and document body are required.")
@@ -285,13 +585,51 @@ class LSHDatabase:
         clearance = int(clearance)
         if clearance not in CLEARANCES:
             raise ValueError("Clearance must be 1–5.")
+        created_at = normalize_document_timestamp(created_at or now_iso())
+        if template_name is not None:
+            template_name = str(template_name).strip()
+            if not template_name:
+                raise ValueError("Template name cannot be blank.")
+        if template_number is not None:
+            if isinstance(template_number, bool) or not str(template_number).strip().isdigit():
+                raise ValueError("Template document number must be a positive whole number.")
+            template_number = int(template_number)
+            if template_number < 1:
+                raise ValueError("Template document number must be a positive whole number.")
+            if not template_name:
+                raise ValueError("A template name is required for a template document number.")
         with self.connect() as con:
+            if actor_id is not None:
+                actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1",
+                                    (actor_id,)).fetchone()
+                if not actor:
+                    raise PermissionError("An active authenticated user is required to create documents.")
+                if int(clearance) > int(actor["clearance"]):
+                    raise PermissionError(
+                        f"You can create documents up to your own clearance (L{int(actor['clearance'])}).")
+            if template_number is not None:
+                duplicate_number = con.execute(
+                    """SELECT 1 FROM documents WHERE template_name=? COLLATE NOCASE
+                       AND template_number=?""",
+                    (template_name, template_number),
+                ).fetchone()
+                if duplicate_number:
+                    raise ValueError(
+                        f"Document number {template_number} is already used by template '{template_name}'."
+                    )
             cur = con.execute("""INSERT INTO documents
-                (title,doc_type,division,clearance,body,created_by,updated_by,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?)""",
-                (title,doc_type,division,clearance,body,actor_id,actor_id,now_iso(),now_iso()))
-            did = cur.lastrowid
-            self.audit(con, actor_id, "DOCUMENT_CREATE", "document", did, f"title={title}; type={doc_type}")
+                (title,doc_type,template_name,template_number,division,clearance,body,
+                 created_by,updated_by,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
+                (title,doc_type,template_name,template_number,division,clearance,body,
+                 actor_id,actor_id,created_at,now_iso()))
+            did = cur.fetchone()[0]
+            details = f"title={title}; type={doc_type}"
+            if template_name:
+                details += f"; template={template_name}"
+            if template_number is not None:
+                details += f"; template_number={template_number}"
+            self.audit(con, actor_id, "DOCUMENT_CREATE", "document", did, details)
             return did
 
     def get_document(self, doc_id):
@@ -299,10 +637,19 @@ class LSHDatabase:
             return con.execute("SELECT * FROM documents WHERE id=? AND deleted_at IS NULL",
                                (doc_id,)).fetchone()
 
-    def list_documents(self, user, doc_type=None, query=None):
-        sql = "SELECT id,title,doc_type,division,clearance,updated_at FROM documents WHERE deleted_at IS NULL AND clearance<=?"
+    def get_template_document(self, template_name, template_number):
+        with self.connect() as con:
+            return con.execute(
+                """SELECT * FROM documents WHERE template_name=? COLLATE NOCASE
+                   AND template_number=? AND deleted_at IS NULL""",
+                (template_name.strip(), int(template_number)),
+            ).fetchone()
+
+    def list_documents(self, user, doc_type=None, query=None, template_name=None):
+        sql = """SELECT id,title,doc_type,template_name,template_number,division,clearance,updated_at
+                 FROM documents WHERE deleted_at IS NULL AND clearance<=?"""
         params = [int(user["clearance"])]
-        if user["role"] != "ADMIN":
+        if not is_admin_role(user["role"]):
             if user.get("division"):
                 sql += " AND (division=? OR division='GENERAL')"
                 params.append(user["division"])
@@ -311,6 +658,9 @@ class LSHDatabase:
         if doc_type:
             sql += " AND doc_type=?"
             params.append(doc_type.upper())
+        if template_name:
+            sql += " AND template_name=? COLLATE NOCASE"
+            params.append(template_name.strip())
         if query:
             sql += " AND (title LIKE ? OR body LIKE ? OR legacy_name LIKE ?)"
             like = f"%{query}%"
@@ -322,7 +672,7 @@ class LSHDatabase:
     def can_access_document(self, user, doc):
         if not doc or doc["deleted_at"] is not None:
             return False
-        if user["role"] == "ADMIN":
+        if is_admin_role(user["role"]):
             return True
         if int(user["clearance"]) < int(doc["clearance"]):
             return False
@@ -330,30 +680,130 @@ class LSHDatabase:
             return True
         return bool(user.get("division")) and doc["division"] == user["division"]
 
-    def edit_document(self, doc_id, title, body, actor_id):
+    def edit_document(self, doc_id, title, body, clearance, actor_id, created_at=None):
         with self.connect() as con:
             doc = con.execute("SELECT * FROM documents WHERE id=? AND deleted_at IS NULL", (doc_id,)).fetchone()
             if not doc:
                 raise ValueError("Document not found.")
+            
+            actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1", (actor_id,)).fetchone()
+            if not actor:
+                raise PermissionError("An active authenticated user is required to edit documents.")
+            created_at = normalize_document_timestamp(created_at or doc["created_at"])
+            
+            # Check if actor has sufficient clearance to edit this document
+            if int(actor["clearance"]) < int(doc["clearance"]):
+                raise PermissionError(
+                    f"You can edit documents up to your own clearance (L{int(actor['clearance'])}).")
+            
             con.execute("INSERT INTO document_versions(document_id,title,body,changed_by,changed_at) VALUES(?,?,?,?,?)",
                         (doc_id, doc["title"], doc["body"], actor_id, now_iso()))
-            con.execute("UPDATE documents SET title=?,body=?,updated_by=?,updated_at=? WHERE id=?",
-                        (title.strip(), body, actor_id, now_iso(), doc_id))
-            self.audit(con, actor_id, "DOCUMENT_EDIT", "document", doc_id, f"title={title.strip()}")
+            
+            # Updated SQL to include clearance
+            con.execute("""UPDATE documents
+                           SET title=?, body=?, clearance=?, created_at=?, updated_by=?, updated_at=?
+                           WHERE id=?""",
+                        (title.strip(), body, int(clearance), created_at, actor_id, now_iso(), doc_id))
+            
+            self.audit(con, actor_id, "DOCUMENT_EDIT", "document", doc_id,
+                       f"title={title.strip()}; clearance={clearance}; created_at={created_at}")
 
     def delete_document(self, doc_id, actor_id):
         with self.connect() as con:
-            doc = con.execute("SELECT title FROM documents WHERE id=? AND deleted_at IS NULL", (doc_id,)).fetchone()
+            doc = con.execute("SELECT title, clearance FROM documents WHERE id=? AND deleted_at IS NULL", (doc_id,)).fetchone()
             if not doc:
                 raise ValueError("Document not found.")
-            con.execute("UPDATE documents SET deleted_at=?,updated_by=?,updated_at=? WHERE id=?",
+            
+            actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1", (actor_id,)).fetchone()
+            if not actor:
+                raise PermissionError("An active authenticated user is required to delete documents.")
+            
+            if int(actor["clearance"]) < int(doc["clearance"]):
+                raise PermissionError(
+                    f"You can delete documents up to your own clearance (L{int(actor['clearance'])}).")
+            
+            con.execute("UPDATE documents SET deleted_at=?, updated_by=?, updated_at=? WHERE id=?",
                         (now_iso(), actor_id, now_iso(), doc_id))
             self.audit(con, actor_id, "DOCUMENT_SOFT_DELETE", "document", doc_id, f"title={doc['title']}")
 
+    def list_deleted_documents(self):
+        with self.connect() as con:
+            return con.execute(
+                """SELECT id,title,doc_type,division,clearance,deleted_at
+                   FROM documents WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC"""
+            ).fetchall()
+
+    def restore_document(self, doc_id, actor_id):
+        with self.connect() as con:
+            doc = con.execute(
+                "SELECT title FROM documents WHERE id=? AND deleted_at IS NOT NULL",
+                (doc_id,),
+            ).fetchone()
+            if not doc:
+                return False
+            actor = con.execute(
+                "SELECT id FROM users WHERE id=? AND active=1", (actor_id,)
+            ).fetchone()
+            if not actor:
+                raise PermissionError("An active authenticated user is required to restore documents.")
+            con.execute(
+                "UPDATE documents SET deleted_at=NULL, updated_by=?, updated_at=? WHERE id=?",
+                (actor_id, now_iso(), doc_id),
+            )
+            self.audit(con, actor_id, "DOCUMENT_RESTORE", "document", doc_id, f"title={doc['title']}")
+            return True
+
+    def purge_expired_deleted_documents(self):
+        """Permanently remove soft-deleted documents after 15 days."""
+        with self.connect() as con:
+            expired = con.execute(
+                """SELECT id FROM documents
+                   WHERE deleted_at IS NOT NULL
+                     AND julianday(deleted_at) < julianday('now', '-15 days')"""
+            ).fetchall()
+            for row in expired:
+                doc_id = row["id"]
+                mission_ids = [
+                    mission["id"] for mission in con.execute(
+                        "SELECT id FROM missions WHERE document_id=?", (doc_id,)
+                    )
+                ]
+                if mission_ids:
+                    placeholders = ",".join("?" for _ in mission_ids)
+                    con.execute(
+                        f"DELETE FROM requisitions WHERE mission_id IN ({placeholders})",
+                        mission_ids,
+                    )
+                personnel_ids = [
+                    person["id"] for person in con.execute(
+                        "SELECT id FROM personnel WHERE document_id=?", (doc_id,)
+                    )
+                ]
+                if personnel_ids:
+                    placeholders = ",".join("?" for _ in personnel_ids)
+                    con.execute(
+                        f"UPDATE personnel SET reports_to=NULL WHERE reports_to IN ({placeholders})",
+                        personnel_ids,
+                    )
+                for table in ("personnel", "experiments", "missions", "reports", "document_versions"):
+                    con.execute(f"DELETE FROM {table} WHERE document_id=?", (doc_id,))
+                con.execute("DELETE FROM documents WHERE id=?", (doc_id,))
+            return len(expired)
+
     def history(self, doc_id):
         with self.connect() as con:
-            return con.execute("""SELECT id,title,changed_by,changed_at FROM document_versions
-                                  WHERE document_id=? ORDER BY id DESC""", (doc_id,)).fetchall()
+            # Get historical versions from document_versions
+            historical = con.execute("""SELECT id,title,changed_by,changed_at FROM document_versions
+                                        WHERE document_id=? ORDER BY id DESC""", (doc_id,)).fetchall()
+            # Get current document state to include as the most recent version
+            # Use negative ID to distinguish current state from historical versions
+            current = con.execute("""SELECT ? * -1 as id, title, updated_by as changed_by, updated_at as changed_at
+                                     FROM documents WHERE id=? AND deleted_at IS NULL""", (doc_id, doc_id)).fetchone()
+            # Combine historical versions with current state (current as most recent)
+            if current:
+                return [current] + list(historical)
+            else:
+                return list(historical)
 
     def add_personnel(self, document_id, code, name, division, rank, ability, actor_id,
                       clearance=1, credits=0):
@@ -394,6 +844,40 @@ class LSHDatabase:
                        f"report={report_number}; status={status}")
 
     def audit(self, con, actor_id, action, object_type=None, object_id=None, details=None):
+        """Insert an audit row into a caller-owned transaction.
+
+        Database write helpers call this with their active connection so the
+        data mutation and its audit record commit or roll back together. Code
+        without an open transaction must call :meth:`audit_event` instead.
+        """
+        if not isinstance(con, _PostgreSQLConnection) and (
+            sqlite3 is None or not isinstance(con, sqlite3.Connection)
+        ):
+            raise TypeError("audit() requires an open database connection; use audit_event() for standalone events")
         con.execute("""INSERT INTO audit_log(actor_id,action,object_type,object_id,details,created_at)
                        VALUES(?,?,?,?,?,?)""",
                     (actor_id, action, object_type, object_id, details, now_iso()))
+
+    def audit_event(self, actor_id, action, object_type=None, object_id=None, details=None):
+        """Record an event from code that does not already own a connection."""
+        with self.connect() as con:
+            self.audit(con, actor_id, action, object_type, object_id, details)
+
+    def list_all_documents(self, doc_type=None, query=None, template_name=None):
+        """List all documents without access control filtering (for administrative overview)"""
+        sql = """SELECT id,title,doc_type,template_name,template_number,division,clearance,updated_at
+                 FROM documents WHERE deleted_at IS NULL"""
+        params = []
+        if doc_type:
+            sql += " AND doc_type=?"
+            params.append(doc_type.upper())
+        if template_name:
+            sql += " AND template_name=? COLLATE NOCASE"
+            params.append(template_name.strip())
+        if query:
+            sql += " AND (title LIKE ? OR body LIKE ? OR legacy_name LIKE ?)"
+            like = f"%{query}%"
+            params.extend([like, like, like])
+        sql += " ORDER BY id DESC"
+        with self.connect() as con:
+            return con.execute(sql, params).fetchall()

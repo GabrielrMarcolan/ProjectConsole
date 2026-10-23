@@ -3,5 +3,9 @@ services:
     build: .
     stdin_open: true
     tty: true
+    environment:
+      LSH_DATABASE_URL: ${LSH_DATABASE_URL:-}
+      LSH_DATABASE_SSLMODE: ${LSH_DATABASE_SSLMODE:-verify-full}
+      LSH_DATABASE_SSLROOTCERT: ${LSH_DATABASE_SSLROOTCERT:-}
 
     
