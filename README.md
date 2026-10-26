@@ -1,4 +1,14 @@
+> **WORK IN PROGRESS — NOT A FINAL RELEASE.** The operations/map, messaging, and desktop UI are actively being developed. Some interactions may be slow or unstable, and features/rules may change. Back up the PostgreSQL database before updating; test new builds with non-production data first.
+
 # LSH DATA BANK
+
+## Current build status
+
+**Version: 10.0.22 — WORK IN PROGRESS.** This update corrects the mission model: mission records in the global Mission Bank are reusable templates, and a template is copied onto whichever plot is first reconned without an active mission. A bound mission stays with that plot through completion, conquest, and extraction; unresolved missions go through a relocation-risk roll when the next operation starts. If relocation succeeds, the active mission moves to an unoccupied plot, its old recon is cleared, and it must be reconned again. Completed missions are not relocated while they await conquest/extraction. The former standalone mission records are folded into the global bank by migration 11.
+
+Mission authoring now has four Portuguese danger levels (BAIXO, MÉDIO, ALTO, ALTÍSSIMO), separate numeric recon counts for vehicles, armed personnel, and superhumans, a reusable Enemy Register, and optional Discord image/thumbnail URLs. The player webhook uses a CCTV-style embed based on the supplied example; the developer webhook gets a separate status summary. Operation-start announcements include the current auto recon, latest manual recon reports, and completed missions still awaiting conquest/extraction, plus the attendees' combined Resources/Data totals. Operation start now disables its button while the dialog is open and while an operation is active. NPCs can be selected as operation leaders, and operation attendance is a plain all-active-users checkbox list plus a leader selector.
+
+Migration 12 adds online-presence heartbeats and a template binding on active plot missions. Legacy duplicate copies of the same bank template are deactivated so one template cannot occupy multiple plots at once. Migration 11 adds the Enemy Register, structured recon fields, image metadata, NPC operation leaders, and EXTREME relocation risk. Recon costs remain fixed at 1 BP for auto, manual, and faction-wide recon. Loadouts have no weight, tier-count, or per-item quantity caps; credit grade only gates access to items. The automated suite currently covers 109 tests. Windows-only visual behavior, the PostgreSQL migration, and real Discord delivery still require hands-on verification. See `BugListing.txt` for remaining work.
 
 ## Run from source
 
@@ -37,13 +47,25 @@ python -m unittest discover -s tests
 
 The administrator draws plots over `img\example_map.png`; new plots get sequential number names, and successful conquest renames a plot to its mission title when available. Use the mouse wheel for responsive cursor-centered zoom (including zooming well below the initial fit), drag the map with the left, middle, or right mouse button, mold starter/existing boundaries by dragging vertices, and right-click a boundary to add a vertex. The map uses saved RGB/hex palette colors, with selection highlighted pink; saved colors can be deleted from the palette. Automatic neighbors are inferred from boundaries up to seven image pixels apart; **MANUAL NEIGHBORS** in Admin Map can add or remove explicit adjacency links.
 
-Create one-off missions on plots or add reusable entries to **MISSION BANK**. Each operation selects a random bank mission for an available plot adjacent to LSH territory and system-recons it for the attendees. Mission risk starts at **LOW** (green). At the start of later operations, previously reconned missions roll their relocation chance and advance through **MEDIUM** (yellow) and **HIGH** (red); a relocated mission becomes inactive. Auto recon provides basic mission information; manual recon provides detailed findings and reveals Enemy/Government positions immediately for the current operation. A reconned mission can be completed after the GM rules on it; only a completed mission can be conquered, and extraction is available only after LSH conquers the plot. Conquest and extraction each cost **1 BP** by default.
+Use **MISSION** or **MISSIONS** in the main console to author global Mission Bank templates; missions are not created for a specific plot. At operation start, one random template is assigned to an eligible adjacent plot for **AUTO** recon. When another plot is reconned and has no active mission, a random global template is copied to that plot. The mission stays bound there until completed and then conquered/extracted, or until an unresolved mission relocates at a later operation start. Successful relocation moves it to an unoccupied plot, clears stale recon, and requires a new recon; completed missions stay put while awaiting conquest/extraction. Relocation risk advances through **LOW**, **MEDIUM**, **HIGH**, and **EXTREME** if the mission does not relocate. **AUTO** and **MANUAL** are the player-facing recon labels. Manual/faction recon also reveals the selected Enemy/Government position for the current operation. Administrators can inspect all faction plots without spending BP. A reconned mission can be completed after the GM rules on it; only a completed mission can be conquered, and extraction is available only after LSH conquers the plot. Conquest and extraction each cost **1 BP** by default.
 
 Each operation randomly places the configured number of temporary Government interventions (default **5**) on plots that are neither LSH nor Enemy territory. Their locations are hidden from players until manual recon; the placements remain fixed for that operation and are selected again when the next operation starts. Administrators can inspect current placements and change the intervention count, point costs, and relocation chances in **POINT SETTINGS**. Neighboring rules constrain recon/conquest to plots adjacent to LSH territory and defense to LSH plots adjacent to Enemy or Government plots; explicit manual links can correct map-boundary inference.
 
-Administrators start an operation by selecting individual players and squads, marking absent squad members, and optionally choosing an operation leader. Non-administrator attendees receive one base point each operation; administrators do not receive player points. The GM can select an NPC in the operations view to spend that NPC's separately managed balance on recon, mission completion, conquest, defense, or extraction. Unused balances carry forward. NPC balances start at zero and are managed in Admin Map. Players can list operation history, request to join, or leave; administrators review join requests. Users with clearance 4+ can create squads; squad creators choose their operations leader. Admin-created squads cannot include the administrator who created them. Direct messages, user-created groups, and squad chats are available from **MESSAGES / SQUADS** or the console's **MESSAGES** command. The messenger uses an MSN-inspired contact sidebar, searchable conversation groups, a contact header, and left/right chat bubbles while retaining the LSH color scheme. Messages are incrementally refreshed and retained for 30 days.
+Administrators start an operation with all active players selected by default; uncheck users to mark them absent. Squad filters open a separate dialog with INCLUDE/WHITELIST and EXCLUDE/BLACKLIST modes for members of a selected squad. The operation leader can be a present player or a registered admin NPC. Non-administrator attendees receive one base point each operation; administrators do not receive player points. The GM can select an NPC in the operations view to spend that NPC's separately managed balance on recon, mission completion, conquest, defense, or extraction. Player BP is operation-scoped: unused player balances expire when the operation closes, and a new operation awards fresh base points rather than carrying old player points forward. NPC balances are GM-managed reserves configured in Admin Map and are not automatically awarded each operation. Players can list operation history, request to join, or leave; administrators review join requests. Users with clearance 4+ can create squads; squad creators choose their operations leader. Admin-created squads cannot include the administrator who created them. Direct messages, user-created groups, and squad chats are available from **MESSAGES / SQUADS** or the console's **MESSAGES** command. The messenger uses an MSN-inspired contact sidebar, searchable conversation groups, a contact header, and left/right chat bubbles while retaining the LSH color scheme. Messages are incrementally refreshed and retained for 30 days.
 
-Default costs are 1 point for auto recon, 2 for manual recon, 1 for defense, 1 for conquest, and 1 for extraction. Mission completion is logged without a BP charge. Default relocation chances are 10% at LOW, 35% at MEDIUM, and 75% at HIGH. The GM records action success; successful conquest changes the plot owner to LSH. Only one operation can be active at a time; close it before starting the next. Messages are retained for 30 days. This is not yet a final ruleset; verify game outcomes with the GM.
+Default costs are 1 point for auto recon, manual recon, and faction-wide recon, 1 for defense, 1 for conquest, and 1 for extraction. Mission completion is logged without a BP charge. Default relocation chances are 10% at LOW, 35% at MEDIUM, 75% at HIGH, and 90% at EXTREME. The GM records action success; successful conquest changes the plot owner to LSH. Only one operation can be active at a time; close it before starting the next. Messages are retained for 30 days. This is not yet a final ruleset; verify game outcomes with the GM.
+
+## Resources, Data, Arsenal, and notifications
+
+The Admin Map includes **ECONOMY / ARSENAL**. Administrators can grant or debit operator Resources/Data balances with a reason recorded in the ledger, configure Arsenal items (description, Tier I–V, required credit grade, active status, Resources/Data price, and per-operator quantity), and set the maximum equipped item count for each tier. Operators use **MY RESOURCES / LOADOUT** in the Operations window to view balances, acquire eligible items, and remove them from their current loadout. Acquiring an item charges its configured currencies; removing it does not refund the purchase price. Default global tier caps are I=5, II=4, III=3, IV=2, V=1. Each credit grade also has its own per-tier cap profile, editable under **CONFIGURE CREDIT-GRADE LOADOUT PROFILES**; the effective cap is the lower of the global cap and grade cap. Defaults are RECRUTA (1,0,0,0,0), AGENTE (2,1,0,0,0), AGENTE ESPECIAL (3,2,1,0,0), AGENTE CHEFE (4,3,2,1,0), ESPECIALISTA (5,4,3,2,1), and SUPERINTENDENTE (6,5,4,3,2), for Tiers I–V respectively. Credit grades follow RECRUTA < AGENTE < AGENTE ESPECIAL < AGENTE CHEFE < ESPECIALISTA < SUPERINTENDENTE.
+
+Mission rewards are narrative-only unless they use the structured syntax `RESOURCES=12;DATA=4` (either currency may be omitted). Structured rewards are validated when a mission is saved and, on successful mission completion, granted once to all attendees marked present for that operation. Reward transactions and incoming-message notifications are stored in PostgreSQL. The messenger button shows the unread count; the main console dashboard also has a clickable **NOTIFICATIONS** card that refreshes every 12 seconds. Open **MESSAGES / SQUADS** and choose **NOTIFICATIONS** to review/read notifications. Typing indicators are lightweight and expire automatically after a short inactivity window.
+
+## Mission webhooks and enemy register
+
+`DISCORD WEBHOOK` configures two separate endpoints: the player mission webhook and the developer-update webhook. Operation start sends a CCTV-style mission briefing with `@everyone`, current combined attendee Resources/Data, danger level, enemy register entries, separate recon counts, recommended squad, rewards, relocation risk, and optional image/thumbnail. Completed missions still awaiting conquest/extraction receive a second status embed. The developer endpoint receives a distinct concise status update rather than the player announcement. The webhook JSON is generated in `app/discord_webhooks.py`; verify it against the target Discord channel and replace image URLs with reachable HTTPS URLs.
+
+The global Mission Bank editor includes an **ENEMY REGISTER** manager. Register named armed personnel, vehicles, superhuman entities, equipment, and notes, then select one or more entries while authoring a template. Selected enemy details are snapshotted into the template so editing the register later does not rewrite already-authored templates or missions.
 
 ## Windows builds
 
@@ -53,13 +75,21 @@ The distributable files are generated in `dist\`:
 - `LSH-Setup.exe` installs the application and creates Start Menu and optional desktop shortcuts.
 - Setup retains the stable LSH installer identity and previous install directory, so upgrades uninstall/replace the existing installation instead of registering a second app.
 
-Install the Python dependencies and Inno Setup 6, then double-click `build.bat` (or run it from a terminal). It runs the tests, builds `LSH.exe` with PyInstaller, then compiles `LSH-Installer.iss` with Inno Setup 6. The installer bundles the just-built `dist\LSH.exe`; it does not include database passwords or Tailscale. The script checks for Inno Setup in its standard per-user install location or on `PATH`.
+Install the Python dependencies and Inno Setup 6, then double-click `build.bat` (or run it from a terminal). It runs `check_version.py` to verify that `BUILD` in `app/main.py` matches `AppVersion` in `LSH-Installer.iss`, runs the tests, rebuilds `dist\LSH.exe` with PyInstaller, and then compiles `dist\LSH-Setup.exe` with Inno Setup 6. It deletes stale output files first and fails unless both fresh outputs exist. The compiler is searched for in the standard 32-bit, 64-bit, per-user, and `PATH` locations. If the script stops at the Inno Setup check, install Inno Setup 6 from https://jrsoftware.org/isdl.php. This build is still WIP; passing tests does not replace testing the GUI and installer on Windows.
 
 To install Python dependencies first:
 
 ```powershell
 python -m pip install -r requirements.txt
 ```
+
+Build the application **and installer** from the project root on Windows with:
+
+```bat
+build.bat
+```
+
+Expected fresh outputs are `dist\LSH.exe` and `dist\LSH-Setup.exe`. Do not distribute an old Setup if the build fails. Increment `BUILD` in `app/main.py` and `AppVersion` in `LSH-Installer.iss` together for a release; `check_version.py` enforces the match.
 
 ## PostgreSQL connection
 
@@ -79,7 +109,7 @@ Alternatively, set `LSH_DATABASE_URL` before launch. Optional TLS overrides are 
 
 While PostgreSQL is unreachable, the console still opens and displays `NO CONTACT`. Only `DATABASE STATUS`, `DATABASE CONNECT`, and `EXIT` are available; the app does not fall back to SQLite. `DATABASE CONNECT` retries saved settings or opens setup if none are configured. Its network checks distinguish DNS/Tailscale, port/firewall, TLS, login, and PostgreSQL schema-permission failures. Once connected, the app initializes the shared schema as needed and reports database size in the `STORAGE` card. Its percentage is relative to a 1 GiB reference, not a PostgreSQL quota.
 
-The installer includes the Python runtime, PostgreSQL driver, Windows Credential Manager integration, and places a copy of `root.crt` in the current Windows user's LSH data folder. PostgreSQL TLS verification uses the bundled CA from the running app. The installer does not add a certificate authority to the Windows-wide trust store, install/enroll Tailscale, or change Windows Firewall/PostgreSQL server settings. Each client must have Tailscale installed, signed into the authorized tailnet, and approved. The database host administrator must keep PostgreSQL running, permit the client in `pg_hba.conf`/its firewall on TCP 5432, and grant the app role permission to create objects in the target schema. With `verify-full`, connect using the certificate DNS name `cloudhost.tail138cf8.ts.net`, not its `100.x` Tailscale IP.
+The installer includes the Python runtime, PostgreSQL driver, Windows Credential Manager integration, and places a copy of `root.crt` in the current Windows user's LSH data folder. PostgreSQL TLS verification uses the bundled CA from the running app. The installer does not add a certificate authority to the Windows-wide trust store, install/enroll Tailscale, or change Windows Firewall/PostgreSQL server settings. Each client must have Tailscale installed, signed into the authorized tailnet, and approved. If a client can see the host but the app cannot connect, use the following PowerShell diagnostics (not as a routine startup requirement): `tailscale status`, `tailscale ping cloudhost.tail138cf8.ts.net`, and `Test-NetConnection cloudhost.tail138cf8.ts.net -Port 5432`. A successful Tailscale ping does not guarantee PostgreSQL TCP/TLS/authentication will succeed; compare the TCP result and the app error to isolate the layer. The database host administrator must keep PostgreSQL running, permit the client in `pg_hba.conf`/its firewall on TCP 5432, and grant the app role permission to create objects in the target schema. With `verify-full`, connect using the certificate DNS name `cloudhost.tail138cf8.ts.net`, not its `100.x` Tailscale IP.
 
 ### Set up a PostgreSQL VM
 
@@ -105,6 +135,14 @@ Install dependencies once from the project directory:
 ```powershell
 python -m pip install -r requirements.txt
 ```
+
+Build the application **and installer** from the project root on Windows with:
+
+```bat
+build.bat
+```
+
+Expected fresh outputs are `dist\LSH.exe` and `dist\LSH-Setup.exe`. Do not distribute an old Setup if the build fails. Increment `BUILD` in `app/main.py` and `AppVersion` in `LSH-Installer.iss` together for a release; `check_version.py` enforces the match.
 
 For environment-based configuration, set the variables in the same PowerShell window that launches the app. Use the VM DNS name in the URL so it matches the TLS certificate, and URL-encode special characters in the username or password:
 
@@ -181,4 +219,112 @@ The `MOON` role remains stored and fully audited. In audit-log output for other 
 - This version removes the native Windows thick-frame resize border and uses the custom LSH resize grip instead, as a different approach to the persistent bright line. The custom grip is at the bottom-right corner.
 - Form action buttons are given reserved space away from the resize grip.
 - Python syntax and archive integrity were checked, but the Windows GUI could not be tested in this environment.
-- The SQLite database is stored in the user's application data directory and is not intentionally reset by this update.
+- SQLite is retained for isolated automated tests; production uses the configured shared PostgreSQL database.
+
+
+## Changes in 10.0.11
+
+- Messenger contacts are only destroyed/recreated when the rendered conversation list changes; the old order destroyed contacts before checking the cached signature, causing them to disappear during periodic refresh.
+- Selecting a map plot now updates the local selection/highlight and action-button state without immediately re-querying operation balances and history. Shared data still refreshes on the normal timer.
+- Enemy plots render red and Government plots purple even when a custom color was saved; fills use a solid blended color instead of stipple dots.
+- Admins can double-right-click a plot in the Admin Map to request deletion. Deletion is confirmed and refused when missions, operation actions, government interventions, or intel reference that plot; operation history is not cascaded away.
+- Plot rename detects case-insensitive name conflicts and reports a clear validation error.
+
+## Active development / known limitations
+
+The map/operation and messenger features remain **work in progress**. See `BugListing.txt` for the current implementation backlog, including map interaction/performance, plot editing, operation resources and arsenal configuration, group-recipient selection, messaging notifications/typing state, and custom window stability. Items in that list are requests/known issues, not a claim that each one is already implemented.
+
+
+## v10.0.11 WIP update
+
+- Contact roster support for direct/group/squad conversations; roster access is restricted to channel members.
+- Clicking the active conversation again clears selection. The idle message pane is a live digital clock and hides the composer.
+- Map plot fills now use solid faction colors with no stipple texture or visible outline.
+- Double-click a polygon vertex while editing a boundary to remove it (minimum three vertices retained).
+- Window dragging stability remains a WIP item and requires Windows GUI testing; this build is not declared release-ready.
+- Remaining operation economy, arsenal, recon/government reveal, notifications/typing status, and complete secondary-window redesign are tracked in `BugListing.txt`.
+
+
+## v10.0.14 WIP notes
+
+- Native Windows title-bar movement owns the complete drag gesture; no queued Tk geometry or motion callbacks are mixed into the native move loop.
+- Mission Bank fields expanded with relocation risk and inferential report; mission templates are copied into the selected plot at operation start, and templates can be removed from the bank.
+- Migration 7 adds the mission-bank and mission inferential-report fields to existing databases.
+- Group/squad deletion order is foreign-key safe.
+- Latest validation: 82 automated tests pass in the Linux test environment. Windows GUI and installer testing remain outstanding.
+
+## Previous v10.0.13 WIP notes
+- Window dragging now coalesces rapid pointer events to reduce custom-chrome repaint trails; validate on Windows at different display scales.
+- Removed player-triggered AUTO RECON. At operation start, the system still draws a random mission from the mission bank and places it on an eligible neutral plot adjacent to LSH territory when possible.
+- GOVERNMENT and ENEMY faction recon now reveals all plots of the chosen faction for the active operation for one manual-recon BP cost, not only neighboring plots.
+- Group creators and administrators can delete group chats; squad leaders and administrators can delete squads. Members can leave groups/squads. Deleting a channel removes its message history.
+- Admin MISSION BANK remains the mission-command authoring workflow, with briefing, danger, threats, recommended team, recon intel, and rewards. Use it to author entries such as “Resgate: Elfo Negro”.
+- WIP: Windows GUI/drag repaint, full mission-bank workflows, and PostgreSQL multi-client behavior require hands-on testing before release.
+
+
+## v10.0.15 WIP notes
+
+- Native Windows title-bar dragging is now deferred until the initiating Tk mouse binding has unwound. A process-wide guard prevents multiple custom top-level windows from entering overlapping native move loops. Win32 failures are contained rather than escaping the Tk event callback. This is a crash-mitigation change and still requires repeated-drag testing on Windows.
+- The locked main window continues to reject title-bar dragging while startup/loading is in progress.
+- This release does not claim to finish the remaining BugListing backlog.
+
+
+## v10.0.16 WIP notes
+
+- Removed the synchronous Win32 `ReleaseCapture` / `SendMessage(WM_NCLBUTTONDOWN)` title-bar drag path after reports of process termination when dragging a secondary Messages window. All custom title bars used direct Tk geometry updates in v10.0.16; this prevented the observed crashes but brought back repaint artifacts.
+- Kept the separate Windows frame/taskbar setup unchanged because it also controls taskbar presence and the custom captionless look.
+- Windows GUI behavior cannot be validated in the Linux test environment; rebuild both `LSH.exe` and `LSH-Setup.exe` with `build.bat` before testing.
+
+
+## v10.0.17 drag handling update
+
+Windows custom-titlebar dragging now posts `WM_NCLBUTTONDOWN / HTCAPTION` asynchronously with correctly declared Win32 ctypes signatures. This delegates the move and repaint loop to Windows/DWM rather than repeatedly changing Tk geometry. It intentionally uses `PostMessageW`, not synchronous `SendMessageW`, to avoid entering the native modal move loop from inside a Tk event callback. Non-Windows systems retain the Tk geometry fallback. This change requires stress testing on Windows, especially repeated dragging of the Messages window; automated tests cannot verify DWM repaint behavior or native stability.
+
+
+## v10.0.18 WIP update
+
+- Added migration 8 for Resources/Data balances and ledger, configurable Arsenal items/tier limits, user loadouts, notifications, and typing presence.
+- Added admin economy/Arsenal tools, player balance/loadout view, credit-grade restrictions, currency costs, tier caps, and structured mission reward payouts.
+- Incoming messages create notifications; the messenger has an unread-count indicator, notification inbox, and short-lived typing indicators.
+- Added unchanged-map render caching, a center-map control, and a practical minimum zoom level. The main console now also shows a clickable unread-notification status card.
+- Tailscale DNS-host connection checks now attempt one automatic `tailscale ping` and TCP retry before displaying a network diagnostic.
+- Linux automated tests passed in this workspace. Windows UI behavior, live Tailscale/PostgreSQL retry behavior, fresh/existing DB migration, and installer upgrades still need testing.
+
+
+## v10.0.19 implementation pass
+
+- Login and Preferences remember-login controls now use compact labels, with explanatory text wrapping instead of clipping. The database setup wizard has a **Remember connection parameters on this PC** option; when unchecked, the saved profile and stored DB password are removed and the connection remains available only for the current process.
+- Operations toolbar buttons wrap into a four-column grid, and the right-side operations panel can scroll vertically on smaller displays.
+- Auto, manual, and faction-wide recon all cost exactly **1 BP**. Migration 9 normalizes legacy settings, and the UI no longer exposes recon costs as editable values.
+- Government intervention targets are restricted to neutral plots. The administrator map now retains the true owner separately from player-facing concealed ownership, so Government and Enemy ownership render in purple and red in the admin map even when the player view conceals them.
+- Main console commands `MISSIONS`, `ARSENAL`, and `DISCORD WEBHOOK` open the corresponding admin tools.
+- Optional Discord mission webhooks can be configured using `DISCORD WEBHOOK` or `LSH_DISCORD_WEBHOOK_URL`. Mission creation and resolution events post asynchronously with a generic embed payload; the payload builder is isolated in `app/discord_webhooks.py` and can be replaced when the custom JSON template is supplied.
+- Remaining Windows-only visual, installer, multi-client, and full workflow tests are still required.
+
+
+## v10.0.20 UI and workflow pass
+- Added standalone missions independent of map plots/operations, alongside reusable Mission Bank templates.
+- Added separate Discord webhook configuration for mission/player notifications and developer updates.
+- Added save/apply Standard Loadout preset actions to the operator Arsenal screen.
+- Styled map-window dropdown menus with the LSH palette and removed several success-only popup dialogs in favor of inline state.
+- Added migration 10 for standalone mission records and standard loadout presets.
+
+
+## v10.0.21 mission and operation workflow pass
+- Added migration 11 for enemy registry, structured recon counts, image metadata, NPC leaders, and EXTREME relocation risk. Former standalone mission records are migrated into the global template bank.
+- Added global mission template editing, Enemy Register selection, and separate numeric recon counts.
+- Changed recon behavior so a global template is assigned when a plot is reconned; unresolved missions relocate to an unoccupied plot instead of being deactivated. Completed missions remain bound while awaiting conquest/extraction.
+- Changed operation recon labels to AUTO/MANUAL, added NPC operation leaders, all-users-selected attendance defaults, and squad whitelist/blacklist dialog.
+- Added start-operation duplicate guard and CCTV-style player webhook payloads plus separate developer update payloads.
+- Automated test suite: 109 tests passing; Windows GUI and live PostgreSQL/Discord validation remain outstanding.
+
+
+## v10.0.22 presence, mission binding, and simplified loadouts
+- Added application-wide online presence heartbeats and ONLINE/OFFLINE indicators beside direct-message contacts. Status expires automatically after two minutes without a heartbeat.
+- Added migration 12: each active bank template can be bound to one plot at a time; duplicate legacy copies of the same template are deactivated.
+- Map refresh interval reduced to 3 seconds so accepted join requests and newly revealed Government reconnaissance appear without reopening the map.
+- Plot colors can only be customized for LSH-conquered plots; changing ownership away from LSH clears any custom color. Government, Enemy, and Neutral keep their faction colors.
+- Simplified operation attendance to all active users selected by default with checkboxes and a player/NPC leader selector; removed squad attendance filters from operation setup.
+- Added a side-by-side player webhook JSON preview to the mission authoring window.
+- Removed tier-count, weight, and per-item quantity loadout caps. Item minimum credit grade and purchase costs remain enforced.
+- Automated test suite: 109 tests passing; Windows GUI, PostgreSQL migration, installer upgrade, and real Discord delivery still need hands-on verification.

@@ -790,6 +790,10 @@
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\dis.py',
    'PYMODULE'),
+  ('discord_webhooks',
+   'C:\\Users\\Atendimento '
+   '3\\Desktop\\ProjectConsole\\app\\discord_webhooks.py',
+   'PYMODULE'),
   ('email',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\email\\__init__.py',

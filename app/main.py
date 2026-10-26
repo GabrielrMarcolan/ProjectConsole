@@ -10,7 +10,7 @@ import textwrap
 from datetime import datetime
 
 APP_NAME = "LSH DATA BANK"
-BUILD = "10.0.8"
+BUILD = "10.0.22"
 
 
 
@@ -33,6 +33,10 @@ FIELD_VALUE = "#D9E7DE"
 
 TYPE_DELAY = 15
 TYPE_BATCH_SIZE = 3
+
+# On Windows, custom chrome delegates movement to the OS with an asynchronous
+# WM_NCLBUTTONDOWN post. Do not use SendMessage here: its synchronous native
+# move loop re-enters the Tk callback and was unstable for secondary dialogs.
 
 # ============================================================
 # FILE PATHS
@@ -57,9 +61,11 @@ from postgres_connection import (
 )
 from setup_wizard import show_database_setup
 if __package__:
-    from .map_view import MapWindow
+    from .map_view import MapWindow, StandaloneAdminTools
+    from .operations import OperationService
 else:
-    from map_view import MapWindow
+    from map_view import MapWindow, StandaloneAdminTools
+    from operations import OperationService
 
 
 def get_database(connection_state_callback=None, initialize=False):
@@ -346,63 +352,68 @@ def apply_custom_chrome(window, title, main=False, resizable=True):
             return "break"
         if drag_is_locked():
             return "break"
-        # Check if we're dealing with a main window drag operation that should allow unmaximize
-        is_main_window_main_drag = (
-            hasattr(window, "_lsh_main_window") and
-            getattr(window, "_lsh_main_window", False) and
-            not drag_is_locked()  # Allow unmaximize even when normally locked
-        )
 
-        if not drag_is_locked() or is_main_window_main_drag:
-            # For main window drag operations, we want to allow toggling maximization
-            if is_main_window_main_drag:
-                # Special handling for main window drag operations
-                try:
-                    if state["maximized"]:
-                        window.state('normal')
-                        state["maximized"] = False
-                        state["geometry"] = None
-                except tk.TclError:
-                    pass
-            else:
-                # Normal behavior - don't allow drag if locked
-                if drag_is_locked():
-                    return "break"
-
-        # Record drag start position
-        window._lsh_drag_x = event.x_root - window.winfo_x()
-        window._lsh_drag_y = event.y_root - window.winfo_y()
+        # Let Windows run its native move loop so DWM handles redraws instead
+        # of Tk repeatedly relocating a captionless window with geometry().
+        # PostMessageW is deliberately asynchronous; SendMessageW would enter
+        # the modal move loop inside this Tk callback and previously crashed
+        # some secondary windows during repeated dragging.
         if sys.platform == "win32":
             try:
-                hwnd = int(window.winfo_id())
-                user32 = ctypes.windll.user32
-                from ctypes import wintypes
+                user32 = ctypes.WinDLL("user32", use_last_error=True)
                 user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
                 user32.GetAncestor.restype = ctypes.c_void_p
                 user32.ReleaseCapture.argtypes = []
-                user32.ReleaseCapture.restype = wintypes.BOOL
-                user32.SendMessageW.argtypes = [
-                    wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+                user32.ReleaseCapture.restype = ctypes.c_int
+                user32.PostMessageW.argtypes = [
+                    ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t
                 ]
-                user32.SendMessageW.restype = ctypes.c_ssize_t
-                top_hwnd = user32.GetAncestor(hwnd, 2) or hwnd
-                user32.ReleaseCapture()
-                user32.SendMessageW(top_hwnd, 0x00A1, 2, 0)
-                return "break"
-            except (AttributeError, ctypes.ArgumentError, OSError, OverflowError,
-                    TypeError, tk.TclError, ValueError):
+                user32.PostMessageW.restype = ctypes.c_int
+                hwnd = user32.GetAncestor(ctypes.c_void_p(window.winfo_id()), 2)
+                if hwnd:
+                    # WM_NCLBUTTONDOWN / HTCAPTION asks the OS to own movement.
+                    user32.ReleaseCapture()
+                    posted = user32.PostMessageW(hwnd, 0x00A1, 2, 0)
+                    if posted:
+                        window._lsh_native_drag = True
+                        return "break"
+            except (AttributeError, OSError, tk.TclError, ValueError):
+                # Keep the app usable if a Windows API is unavailable.
                 pass
 
+        # Safe fallback for non-Windows systems or failed native dispatch.
+        window._lsh_native_drag = False
+        window._lsh_drag_x = event.x_root - window.winfo_x()
+        window._lsh_drag_y = event.y_root - window.winfo_y()
+        return "break"
+
     def drag_window(event):
-        if not drag_is_locked() and getattr(window, "_lsh_drag_x", None) is not None:
-            # Geometry-based movement is retained for non-Windows windows.
-            x = event.x_root - window._lsh_drag_x
-            y = event.y_root - window._lsh_drag_y
-            window.geometry(f"+{x}+{y}")
+        """Use native Windows movement; Tk geometry is only a fallback."""
+        if getattr(window, "_lsh_native_drag", False):
+            return "break"
+        if drag_is_locked() or getattr(window, "_lsh_drag_x", None) is None:
+            return "break"
+        try:
+            if window.winfo_exists():
+                x = event.x_root - window._lsh_drag_x
+                y = event.y_root - window._lsh_drag_y
+                window.geometry(f"+{x}+{y}")
+        except (tk.TclError, AttributeError):
+            window._lsh_drag_x = None
+            window._lsh_drag_y = None
+        return "break"
+
+    def end_drag(_event=None):
+        window._lsh_drag_x = None
+        window._lsh_drag_y = None
+        window._lsh_native_drag = False
 
     for item in (bar, brand):
         item.bind("<ButtonPress-1>", start_drag)
+        # Windows' asynchronous native move loop provides smooth redraws;
+        # other platforms retain direct Tk geometry movement.
         item.bind("<B1-Motion>", drag_window)
+        item.bind("<ButtonRelease-1>", end_drag)
         if main:
             item.bind("<Double-Button-1>",
                       lambda _e: None if drag_is_locked() else toggle_maximize())
@@ -895,6 +906,7 @@ class LSHForm:
                     cell, text=label, variable=variable, bg=PANEL, fg=WHITE,
                     activebackground=PANEL, activeforeground=GREEN, selectcolor=BG,
                     font=("Consolas", 9), relief="flat", bd=0, cursor="hand2",
+                    anchor="w", justify="left", wraplength=max(220, width - 110),
                 )
                 widget.pack(anchor="w")
                 self.widgets[key] = (kind, variable)
@@ -2028,6 +2040,7 @@ class LSHApplication:
         self._startup_connection_pending = True
         self.storage_status_label = None
         self.external_signal_label = None
+        self.notifications_status_label = None
 
         self.setup_fonts()
         self.build_interface()
@@ -2042,6 +2055,20 @@ class LSHApplication:
         self.root.after(350, self.boot_sequence)
         # Schedule periodic storage status updates (every 30 seconds)
         self.root.after(30000, self._update_storage_periodically)
+        self.root.after(12000, self._update_notifications_periodically)
+        self.root.after(30000, self._update_user_presence_periodically)
+
+    def _update_user_presence_periodically(self):
+        try:
+            if self.current_user and self.db and self.database_connected:
+                OperationService(self.db).mark_online(self.current_user["id"])
+        except Exception:
+            pass
+        try:
+            if self.root.winfo_exists():
+                self.root.after(30000, self._update_user_presence_periodically)
+        except Exception:
+            pass
 
     def _update_storage_periodically(self):
         if self.database_connected:
@@ -2058,6 +2085,26 @@ class LSHApplication:
                 )
         self.update_storage_status()
         self.root.after(30000, self._update_storage_periodically)
+
+    def _update_notifications_periodically(self):
+        try:
+            label = getattr(self, "notifications_status_label", None)
+            if label and label.winfo_exists():
+                if not self.database_connected or not self.db or not self.current_user:
+                    label.configure(text="LOCKED" if not self.current_user else "UNAVAILABLE", fg=YELLOW)
+                else:
+                    count = OperationService(self.db).unread_notification_count(self.current_user["id"])
+                    label.configure(text=f"{count} UNREAD" if count else "CLEAR", fg=RED if count else GREEN)
+        except Exception:
+            try:
+                if self.notifications_status_label:
+                    self.notifications_status_label.configure(text="UNAVAILABLE", fg=YELLOW)
+            except tk.TclError:
+                pass
+        try:
+            self.root.after(12000, self._update_notifications_periodically)
+        except tk.TclError:
+            pass
 
     def set_database_connection_state(self, connected):
         self.database_connected = bool(connected)
@@ -2194,6 +2241,12 @@ class LSHApplication:
         self.external_signal_label = self.create_status_card(
             dashboard, "EXTERNAL SIGNAL", "NO CONTACT", RED
         )
+        self.notifications_status_label = self.create_status_card(
+            dashboard, "NOTIFICATIONS", "LOCKED", YELLOW
+        )
+        for widget in (self.notifications_status_label, self.notifications_status_label.master):
+            widget.configure(cursor="hand2")
+            widget.bind("<Button-1>", lambda _event: self.messages_command())
 
         # ================= ARCHIVE AREA =================
 
@@ -2704,6 +2757,10 @@ class LSHApplication:
 
     def _complete_login(self, user):
         self.current_user = user
+        try:
+            OperationService(self.db).mark_online(user["id"])
+        except Exception:
+            pass
         self.update_session_display()
         self.db.audit_event(user["id"], "LOGIN", "user", user["id"], "successful login")
         self.write(f"[SECURITY] Authenticated: {user['display_name']} // {user['role']}\n", "success")
@@ -3197,9 +3254,10 @@ class LSHApplication:
             {"key": "username", "label": "Username *", "required": True,
              "default": preferences["saved_username"]},
             {"key": "password", "label": "Password *", "type": "password", "show_toggle": True, "required": True},
-            {"key": "remember_login", "label": "Remember this login on this Windows account",
+            {"key": "remember_login", "label": "Remember login",
+             "help": "Stores this account password in Windows Credential Manager.",
              "type": "checkbox", "default": preferences["remember_login"]},
-        ], width=500, height=390)
+        ], width=500, height=430)
         if not values:
             self.write("[SYSTEM] Login cancelled.\n", "warning")
             return
@@ -3225,13 +3283,14 @@ class LSHApplication:
                 "Application Preferences",
                 "Choose local startup and credential behavior for this Windows account.",
                 [
-                    {"key": "auto_connect", "label": "Connect to the database automatically at startup",
+                    {"key": "auto_connect", "label": "Auto-connect to database at startup",
                      "type": "checkbox", "default": preferences["auto_connect"]},
-                    {"key": "remember_login", "label": "Remember login in Windows Credential Manager",
+                    {"key": "remember_login", "label": "Remember login",
+                     "help": "Uses Windows Credential Manager for the password.",
                      "type": "checkbox", "default": preferences["remember_login"]},
                 ],
                 width=600,
-                height=390,
+                height=430,
             )
             if values is None:
                 return
@@ -4015,6 +4074,53 @@ class LSHApplication:
         except Exception as exc:
             self.write(f"[ERROR] Could not open administrator map: {exc}\n", "error")
 
+    def admin_tools_command(self, tool):
+        if not self.require_login():
+            return
+        is_admin = is_admin_role(self.current_user["role"])
+        if tool == "missions" and not is_admin:
+            self.write("[SECURITY] Administrator privileges are required.\n", "error")
+            return
+        try:
+            tools_window = StandaloneAdminTools(
+                self.root, self.db, self.current_user, chrome=apply_custom_chrome
+            )
+            if tool == "missions":
+                tools_window.open_missions()
+            else:
+                tools_window.open_arsenal()
+            self.write(f"[SUCCESS] Opened standalone {tool} tools.\n", "success")
+        except Exception as exc:
+            self.write(f"[ERROR] Could not open {tool} tools: {exc}\n", "error")
+
+    def discord_webhook_command(self):
+        if not self.require_login():
+            return
+        if not is_admin_role(self.current_user["role"]):
+            self.write("[SECURITY] Administrator privileges are required.\n", "error")
+            return
+        try:
+            from discord_webhooks import get_webhook_url, save_webhook_url, test_webhook
+            values = themed_form(
+                self.root, "Discord Webhook Configuration",
+                "Separate endpoints: mission notifications for players, and development/update notifications. Leave a field blank to disable that channel.",
+                [
+                    {"key": "missions_url", "label": "Mission / player webhook URL", "default": get_webhook_url("missions")},
+                    {"key": "developer_url", "label": "Developer updates webhook URL", "default": get_webhook_url("developer")},
+                ], width=760, height=500,
+            )
+            if values is None:
+                return
+            save_webhook_url(values["missions_url"], "missions")
+            save_webhook_url(values["developer_url"], "developer")
+            if values["missions_url"].strip():
+                test_webhook(values["missions_url"].strip())
+            if values["developer_url"].strip():
+                test_webhook(values["developer_url"].strip(), channel="developer")
+            self.write("[SUCCESS] Mission/player and developer webhook endpoints saved separately.\n", "success")
+        except Exception as exc:
+            self.write(f"[ERROR] Discord webhook configuration failed: {exc}\n", "error")
+
     def operation_command(self):
         if not self.require_login():
             return
@@ -4078,6 +4184,9 @@ class LSHApplication:
                 "  LOGIN / LOGOUT               Authenticate / end session\n"
                 "  WHOAMI                       Show current account\n"
                 "  OPERATION                    Open operations map (work in progress)\n"
+                "  MISSION / MISSIONS           Open global mission authoring tools (admin)\n"
+                "  ARSENAL                      Open operator loadout; admins manage the catalogue\n"
+                "  DISCORD WEBHOOK              Configure separate mission + developer webhooks (admin)\n"
                 + map_help +
                 "  MESSAGES                     Open direct, group, and squad messages\n"
                 "  PREFERENCES                  Configure startup and remembered login\n"
@@ -4141,6 +4250,15 @@ class LSHApplication:
             self.operation_command()
         elif action == "MAP":
             self.map_command()
+        elif action in ("MISSION", "MISSIONS"):
+            self.admin_tools_command("missions")
+        elif action == "ARSENAL":
+            self.admin_tools_command("arsenal")
+        elif action == "DISCORD":
+            if argument.upper() == "WEBHOOK":
+                self.discord_webhook_command()
+            else:
+                self.write("[WARNING] Usage: DISCORD WEBHOOK\n", "warning")
         elif action == "MESSAGES":
             self.messages_command()
         elif action == "PREFERENCES":
@@ -4261,6 +4379,11 @@ class LSHApplication:
 
     def close_application(self):
         self.stop_typewriter()
+        try:
+            if self.current_user and self.db:
+                OperationService(self.db).mark_offline(self.current_user["id"])
+        except Exception:
+            pass
 
         try:
             self.root.destroy()

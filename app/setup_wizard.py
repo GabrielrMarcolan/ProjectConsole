@@ -1,6 +1,7 @@
 """First-run PostgreSQL connection setup."""
 
 import json
+import os
 import tkinter as tk
 
 from postgres_connection import (
@@ -12,6 +13,7 @@ from postgres_connection import (
     postgresql_tcp_diagnostic,
     saved_password,
     save_connection_settings,
+    forget_connection_settings,
 )
 
 
@@ -39,7 +41,7 @@ class DatabaseSetupWizard:
         self.window = tk.Toplevel(parent)
         self.window.title("LSH // PostgreSQL Setup")
         self.window.configure(bg=BG)
-        self.window.geometry("540x570")
+        self.window.geometry("560x610")
         self.window.resizable(False, False)
         self.window.transient(parent)
         self.window.grab_set()
@@ -54,6 +56,7 @@ class DatabaseSetupWizard:
             "sslmode": tk.StringVar(value=DEFAULT_CONNECTION_SETTINGS["sslmode"]),
             "sslrootcert": tk.StringVar(value=install_root_certificate()),
         }
+        self.remember_params = tk.BooleanVar(value=True)
         self._load_saved_profile()
         self._build()
 
@@ -147,6 +150,13 @@ class DatabaseSetupWizard:
             relief="flat",
         ).grid(row=row, column=1, sticky="ew", padx=(12, 0), pady=5, ipady=5)
 
+        tk.Checkbutton(
+            self.window, text="Remember connection parameters on this PC",
+            variable=self.remember_params, bg=BG, fg=WHITE,
+            activebackground=BG, activeforeground=GREEN, selectcolor=PANEL,
+            font=("Consolas", 9), anchor="w", justify="left",
+        ).pack(fill="x", padx=24, pady=(10, 0))
+
         self.status = tk.Label(
             self.window,
             text=self.credential_warning or "Connection settings are tested before saving.",
@@ -210,10 +220,17 @@ class DatabaseSetupWizard:
                 "LSH_DATABASE_SSLMODE": data["sslmode"],
                 "LSH_DATABASE_SSLROOTCERT": data["sslrootcert"],
             })
-            save_connection_settings(
-                data["host"], port, data["database"], data["username"],
-                password, data["sslmode"], data["sslrootcert"],
-            )
+            if self.remember_params.get():
+                save_connection_settings(
+                    data["host"], port, data["database"], data["username"],
+                    password, data["sslmode"], data["sslrootcert"],
+                )
+            else:
+                # Keep the current session connected without persisting credentials.
+                forget_connection_settings(data["username"])
+                os.environ["LSH_DATABASE_URL"] = dsn
+                os.environ["LSH_DATABASE_SSLMODE"] = data["sslmode"]
+                os.environ["LSH_DATABASE_SSLROOTCERT"] = data["sslrootcert"]
         except (ValueError, OSError, RuntimeError, ImportError) as exc:
             self.status.configure(text=str(exc), fg=RED)
             return

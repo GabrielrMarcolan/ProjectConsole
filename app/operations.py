@@ -5,7 +5,8 @@ import json
 import math
 import random
 import re
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timezone, timedelta
 
 if __package__:
     from .database import is_admin_role
@@ -15,27 +16,50 @@ else:
 MAP_WIDTH = 1374
 MAP_HEIGHT = 831
 OWNERS = ("NEUTRAL", "LSH", "ENEMY", "GOVERNMENT")
-RISKS = ("LOW", "MEDIUM", "HIGH")
+RISKS = ("LOW", "MEDIUM", "HIGH", "EXTREME")
 SETTING_LABELS = {
-    "auto_recon_cost": "Auto recon base-point cost",
-    "manual_recon_cost": "Manual recon base-point cost",
+    "auto_recon_cost": "Auto recon base-point cost (fixed at 1 BP)",
+    "manual_recon_cost": "Manual recon base-point cost (fixed at 1 BP)",
     "defend_cost": "Defend base-point cost",
     "conquer_cost": "Conquer base-point cost",
     "extraction_cost": "Extraction base-point cost",
     "relocation_low_chance": "Relocation chance at LOW risk (%)",
     "relocation_medium_chance": "Relocation chance at MEDIUM risk (%)",
     "relocation_high_chance": "Relocation chance at HIGH risk (%)",
+    "relocation_extreme_chance": "Relocation chance at EXTREME risk (%)",
     "government_interventions_per_operation": "Government interventions each operation",
 }
 RISK_CHANCE_KEYS = {
     "LOW": "relocation_low_chance",
     "MEDIUM": "relocation_medium_chance",
     "HIGH": "relocation_high_chance",
+    "EXTREME": "relocation_extreme_chance",
 }
 
 
 def now_iso():
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+def parse_economy_rewards(value):
+    """Parse optional mechanical rewards like RESOURCES=12;DATA=4.
+
+    Empty/descriptive reward text remains narrative-only. If a reward begins
+    with a currency key, malformed or negative values are rejected.
+    """
+    text = str(value or "").strip()
+    if not text or not re.match(r"(?i)^(RESOURCES|DATA)\s*=", text):
+        return {}
+    rewards = {}
+    for part in text.split(";"):
+        match = re.fullmatch(r"\s*(RESOURCES|DATA)\s*=\s*(\d+)\s*", part, flags=re.IGNORECASE)
+        if not match:
+            raise ValueError("Structured rewards must use RESOURCES=amount;DATA=amount (whole non-negative numbers).")
+        key, amount = match.group(1).upper(), int(match.group(2))
+        if key in rewards:
+            raise ValueError(f"Duplicate {key} reward.")
+        rewards[key] = amount
+    return rewards
 
 
 def normalize_polygon(points):
@@ -147,6 +171,224 @@ class OperationService:
             raise PermissionError("Administrator privileges are required.")
         return actor
 
+    # ------------------------------------------------------------------
+    # Persistent Resources/Data economy, configurable Arsenal, notifications
+    # ------------------------------------------------------------------
+    CREDIT_GRADES = ("RECRUTA", "AGENTE", "AGENTE ESPECIAL", "AGENTE CHEFE", "ESPECIALISTA", "SUPERINTENDENTE")
+
+    def economy_balances(self, viewer_id=None):
+        with self.db.connect() as con:
+            if viewer_id is None:
+                return con.execute(
+                    """SELECT u.id,u.username,u.display_name,u.credit_grade,
+                              COALESCE(e.resources_balance,0) AS resources_balance,
+                              COALESCE(e.data_balance,0) AS data_balance
+                       FROM users u LEFT JOIN user_economy e ON e.user_id=u.id
+                       WHERE u.active=1 ORDER BY lower(u.display_name)"""
+                ).fetchall()
+            row = con.execute(
+                """SELECT u.id,u.username,u.display_name,u.credit_grade,
+                          COALESCE(e.resources_balance,0) AS resources_balance,
+                          COALESCE(e.data_balance,0) AS data_balance
+                   FROM users u LEFT JOIN user_economy e ON e.user_id=u.id WHERE u.id=?""",
+                (int(viewer_id),),
+            ).fetchone()
+            return row
+
+    def adjust_economy(self, user_id, currency, amount, reason, actor_id):
+        currency = str(currency).upper()
+        amount = int(amount)
+        reason = str(reason).strip()
+        if currency not in ("RESOURCES", "DATA"):
+            raise ValueError("Currency must be RESOURCES or DATA.")
+        if amount == 0 or not reason or len(reason) > 500:
+            raise ValueError("Enter a non-zero amount and a short reason.")
+        column = "resources_balance" if currency == "RESOURCES" else "data_balance"
+        with self.db.connect() as con:
+            self._admin(con, actor_id)
+            target = con.execute("SELECT id FROM users WHERE id=? AND active=1", (int(user_id),)).fetchone()
+            if not target:
+                raise ValueError("The selected operator is not active.")
+            con.execute(
+                "INSERT INTO user_economy(user_id,updated_at) VALUES(?,?) ON CONFLICT(user_id) DO NOTHING",
+                (int(user_id), now_iso()),
+            )
+            cursor = con.execute(
+                f"UPDATE user_economy SET {column}={column}+?,updated_at=? WHERE user_id=? AND {column}+?>=0 RETURNING {column}",
+                (amount, now_iso(), int(user_id), amount),
+            )
+            updated = cursor.fetchone()
+            if not updated:
+                raise ValueError("That adjustment would make the balance negative.")
+            con.execute(
+                "INSERT INTO economy_ledger(user_id,currency,amount,reason,actor_id,created_at) VALUES(?,?,?,?,?,?)",
+                (int(user_id), currency, amount, reason, int(actor_id), now_iso()),
+            )
+            con.execute(
+                "INSERT INTO user_notifications(user_id,title,body,category,created_at) VALUES(?,?,?,?,?)",
+                (int(user_id), f"{currency.title()} balance updated", f"{amount:+d} — {reason}", "ECONOMY", now_iso()),
+            )
+            return int(updated[0])
+
+    def economy_history(self, user_id, limit=50):
+        with self.db.connect() as con:
+            return con.execute(
+                "SELECT id,currency,amount,reason,created_at FROM economy_ledger WHERE user_id=? ORDER BY id DESC LIMIT ?",
+                (int(user_id), max(1, min(int(limit), 200))),
+            ).fetchall()
+
+    def arsenal_items(self, include_inactive=False):
+        with self.db.connect() as con:
+            where = "" if include_inactive else "WHERE active=1"
+            return con.execute(
+                f"SELECT * FROM arsenal_items {where} ORDER BY tier,id"
+            ).fetchall()
+
+    def save_arsenal_item(self, name, description, tier, required_grade, active,
+                          resource_cost, data_cost, max_per_user, actor_id, item_id=None):
+        name, description = str(name).strip(), str(description).strip()
+        tier, resource_cost, data_cost, max_per_user = map(int, (tier, resource_cost, data_cost, max_per_user))
+        required_grade = str(required_grade).upper().strip()
+        if not name or len(name) > 100 or len(description) > 2000:
+            raise ValueError("Enter an item name (max 100 characters) and description (max 2000).")
+        if not 1 <= tier <= 5 or required_grade not in self.CREDIT_GRADES:
+            raise ValueError("Choose a tier from I–V and a valid credit grade.")
+        if min(resource_cost, data_cost) < 0 or max_per_user < 1:
+            raise ValueError("Costs cannot be negative and per-user limit must be at least 1.")
+        with self.db.connect() as con:
+            self._admin(con, actor_id)
+            if item_id:
+                con.execute(
+                    "UPDATE arsenal_items SET name=?,description=?,tier=?,required_grade=?,active=?,resource_cost=?,data_cost=?,max_per_user=? WHERE id=?",
+                    (name, description, tier, required_grade, int(bool(active)), resource_cost, data_cost, max_per_user, int(item_id)),
+                )
+                return int(item_id)
+            cur = con.execute(
+                "INSERT INTO arsenal_items(name,description,tier,required_grade,active,resource_cost,data_cost,max_per_user,created_by) VALUES(?,?,?,?,?,?,?,?,?) RETURNING id",
+                (name, description, tier, required_grade, int(bool(active)), resource_cost, data_cost, max_per_user, int(actor_id)),
+            )
+            return int(cur.fetchone()[0])
+
+    def set_arsenal_tier_limit(self, tier, max_items, actor_id):
+        tier, max_items = int(tier), int(max_items)
+        if tier not in range(1, 6) or max_items < 0 or max_items > 50:
+            raise ValueError("Tier must be I–V and its loadout limit must be 0–50.")
+        with self.db.connect() as con:
+            self._admin(con, actor_id)
+            con.execute(
+                "INSERT INTO arsenal_tier_limits(tier,max_items,updated_by,updated_at) VALUES(?,?,?,?) ON CONFLICT(tier) DO UPDATE SET max_items=excluded.max_items,updated_by=excluded.updated_by,updated_at=excluded.updated_at",
+                (tier, max_items, int(actor_id), now_iso()),
+            )
+
+    def arsenal_tier_limits(self):
+        with self.db.connect() as con:
+            return con.execute("SELECT tier,max_items FROM arsenal_tier_limits ORDER BY tier").fetchall()
+
+    def arsenal_grade_tier_limits(self):
+        with self.db.connect() as con:
+            return con.execute(
+                "SELECT credit_grade,tier,max_items FROM arsenal_grade_tier_limits ORDER BY CASE credit_grade "
+                "WHEN 'RECRUTA' THEN 1 WHEN 'AGENTE' THEN 2 WHEN 'AGENTE ESPECIAL' THEN 3 "
+                "WHEN 'AGENTE CHEFE' THEN 4 WHEN 'ESPECIALISTA' THEN 5 WHEN 'SUPERINTENDENTE' THEN 6 ELSE 99 END,tier"
+            ).fetchall()
+
+    def set_arsenal_grade_tier_limit(self, credit_grade, tier, max_items, actor_id):
+        credit_grade, tier, max_items = str(credit_grade).upper().strip(), int(tier), int(max_items)
+        if credit_grade not in self.CREDIT_GRADES or tier not in range(1, 6) or not 0 <= max_items <= 50:
+            raise ValueError("Choose a valid credit grade, Tier I–V, and limit from 0–50.")
+        with self.db.connect() as con:
+            self._admin(con, actor_id)
+            con.execute(
+                "INSERT INTO arsenal_grade_tier_limits(credit_grade,tier,max_items,updated_by,updated_at) VALUES(?,?,?,?,?) "
+                "ON CONFLICT(credit_grade,tier) DO UPDATE SET max_items=excluded.max_items,updated_by=excluded.updated_by,updated_at=excluded.updated_at",
+                (credit_grade, tier, max_items, int(actor_id), now_iso()),
+            )
+
+    def user_loadout(self, user_id):
+        with self.db.connect() as con:
+            return con.execute(
+                """SELECT i.id,i.name,i.description,i.tier,i.required_grade,i.resource_cost,i.data_cost,
+                          l.quantity FROM user_loadout l JOIN arsenal_items i ON i.id=l.item_id
+                   WHERE l.user_id=? ORDER BY i.tier,i.name""", (int(user_id),)
+            ).fetchall()
+
+    def acquire_arsenal_item(self, user_id, item_id):
+        with self.db.connect() as con:
+            user = con.execute("SELECT credit_grade,active FROM users WHERE id=?", (int(user_id),)).fetchone()
+            item = con.execute("SELECT * FROM arsenal_items WHERE id=? AND active=1", (int(item_id),)).fetchone()
+            if not user or not user["active"] or not item:
+                raise ValueError("The operator or item is unavailable.")
+            grade = str(user["credit_grade"]).upper()
+            if self.CREDIT_GRADES.index(grade) < self.CREDIT_GRADES.index(str(item["required_grade"]).upper()):
+                raise PermissionError(f"This item requires credit grade {item['required_grade']}.")
+            con.execute("INSERT INTO user_economy(user_id,updated_at) VALUES(?,?) ON CONFLICT(user_id) DO NOTHING", (int(user_id), now_iso()))
+            balances = con.execute("SELECT resources_balance,data_balance FROM user_economy WHERE user_id=?", (int(user_id),)).fetchone()
+            rc, dc = int(item["resource_cost"]), int(item["data_cost"])
+            if int(balances["resources_balance"]) < rc or int(balances["data_balance"]) < dc:
+                raise ValueError("Insufficient Resources or Data for this item.")
+            con.execute("UPDATE user_economy SET resources_balance=resources_balance-?,data_balance=data_balance-?,updated_at=? WHERE user_id=?", (rc, dc, now_iso(), int(user_id)))
+            con.execute(
+                "INSERT INTO user_loadout(user_id,item_id,quantity,updated_at) VALUES(?,?,1,?) ON CONFLICT(user_id,item_id) DO UPDATE SET quantity=user_loadout.quantity+1,updated_at=excluded.updated_at",
+                (int(user_id), int(item_id), now_iso()),
+            )
+            for currency, amount in (("RESOURCES", -rc), ("DATA", -dc)):
+                if amount:
+                    con.execute("INSERT INTO economy_ledger(user_id,currency,amount,reason,created_at) VALUES(?,?,?,?,?)", (int(user_id), currency, amount, f"Arsenal acquisition: {item['name']}", now_iso()))
+            con.execute("INSERT INTO user_notifications(user_id,title,body,category,created_at) VALUES(?,?,?,?,?)", (int(user_id), "Arsenal acquisition complete", f"Added {item['name']} to your loadout.", "ARSENAL", now_iso()))
+            return True
+
+    def release_arsenal_item(self, user_id, item_id):
+        with self.db.connect() as con:
+            row = con.execute("SELECT quantity FROM user_loadout WHERE user_id=? AND item_id=?", (int(user_id), int(item_id))).fetchone()
+            if not row:
+                return False
+            if int(row["quantity"]) <= 1:
+                con.execute("DELETE FROM user_loadout WHERE user_id=? AND item_id=?", (int(user_id), int(item_id)))
+            else:
+                con.execute("UPDATE user_loadout SET quantity=quantity-1,updated_at=? WHERE user_id=? AND item_id=?", (now_iso(), int(user_id), int(item_id)))
+            return True
+
+    def create_notification(self, user_id, title, body="", category="GENERAL"):
+        with self.db.connect() as con:
+            con.execute("INSERT INTO user_notifications(user_id,title,body,category,created_at) VALUES(?,?,?,?,?)", (int(user_id), str(title)[:180], str(body)[:1000], str(category)[:40], now_iso()))
+
+    def notifications(self, user_id, unread_only=False, limit=50):
+        with self.db.connect() as con:
+            where = "AND read_at IS NULL" if unread_only else ""
+            return con.execute(f"SELECT id,title,body,category,created_at,read_at FROM user_notifications WHERE user_id=? {where} ORDER BY id DESC LIMIT ?", (int(user_id), max(1, min(int(limit), 100)))).fetchall()
+
+    def unread_notification_count(self, user_id):
+        with self.db.connect() as con:
+            return int(con.execute("SELECT COUNT(*) FROM user_notifications WHERE user_id=? AND read_at IS NULL", (int(user_id),)).fetchone()[0])
+
+    def mark_notifications_read(self, user_id, notification_ids=None):
+        with self.db.connect() as con:
+            if notification_ids:
+                ids = [int(value) for value in notification_ids]
+                placeholders = ",".join("?" for _ in ids)
+                con.execute(f"UPDATE user_notifications SET read_at=? WHERE user_id=? AND id IN ({placeholders}) AND read_at IS NULL", (now_iso(), int(user_id), *ids))
+            else:
+                con.execute("UPDATE user_notifications SET read_at=? WHERE user_id=? AND read_at IS NULL", (now_iso(), int(user_id)))
+
+    def set_typing(self, conversation_id, user_id, typing=True):
+        with self.db.connect() as con:
+            allowed = con.execute("SELECT 1 FROM conversation_members WHERE conversation_id=? AND user_id=?", (int(conversation_id), int(user_id))).fetchone()
+            if not allowed:
+                raise PermissionError("You are not a member of this conversation.")
+            if typing:
+                con.execute("INSERT INTO typing_presence(conversation_id,user_id,updated_at) VALUES(?,?,?) ON CONFLICT(conversation_id,user_id) DO UPDATE SET updated_at=excluded.updated_at", (int(conversation_id), int(user_id), now_iso()))
+            else:
+                con.execute("DELETE FROM typing_presence WHERE conversation_id=? AND user_id=?", (int(conversation_id), int(user_id)))
+
+    def typing_users(self, conversation_id, viewer_id):
+        with self.db.connect() as con:
+            return con.execute(
+                """SELECT u.display_name FROM typing_presence t JOIN users u ON u.id=t.user_id
+                   JOIN conversation_members cm ON cm.user_id=t.user_id AND cm.conversation_id=t.conversation_id
+                   WHERE t.conversation_id=? AND t.user_id<>? AND t.updated_at>=? ORDER BY lower(u.display_name)""",
+                (int(conversation_id), int(viewer_id), (datetime.now(timezone.utc) - timedelta(seconds=8)).astimezone().isoformat(timespec="seconds")),
+            ).fetchall()
+
     def list_plots(self, include_unrevealed=False, viewer_id=None):
         with self.db.connect() as con:
             active = con.execute("SELECT id FROM operations WHERE status='ACTIVE'").fetchone()
@@ -176,12 +418,19 @@ class OperationService:
             visibility_args = () if include_unrevealed else (operation_id, operation_id)
             rows = con.execute(
                 f"""SELECT p.*, {visibility} AS visible_owner,
+                          gi.plot_id AS intervention_plot_id,
                           m.id AS mission_id, m.title AS mission_title,
                           m.description AS mission_description, m.danger AS mission_danger,
                           m.threats AS mission_threats, m.recommended_team AS mission_team,
                           m.intel AS mission_intel, m.rewards AS mission_rewards,
+                          m.inferential_report AS mission_inferential_report,
                           m.relocation_risk AS mission_relocation_risk,
                           m.recon_count AS mission_recon_count,
+                          m.enemy_entries_json AS mission_enemy_entries_json,
+                          m.recon_vehicle_count AS mission_recon_vehicle_count,
+                          m.recon_armed_count AS mission_recon_armed_count,
+                          m.recon_superhuman_count AS mission_recon_superhuman_count,
+                          m.image_url AS mission_image_url, m.thumbnail_url AS mission_thumbnail_url,
                           m.completed_at AS mission_completed_at,
                           m.extracted_at AS mission_extracted_at,
                           COALESCE(mi.recon_type, smr.recon_type) AS intel_recon_type
@@ -199,7 +448,7 @@ class OperationService:
                         SELECT MAX(mi2.discovered_operation_id) FROM map_mission_intel mi2
                         WHERE mi2.mission_id=m.id AND mi2.visible_from_operation_id<=?)
                    LEFT JOIN operation_mission_reports smr
-                     ON smr.mission_id=m.id AND smr.operation_id=? AND smr.recon_type='SYSTEM'
+                     ON smr.mission_id=m.id AND smr.operation_id=? AND smr.recon_type IN ('SYSTEM','AUTO')
                    ORDER BY p.id""",
                 (*visibility_args, operation_id, operation_id, operation_id, operation_id),
             ).fetchall()
@@ -207,6 +456,10 @@ class OperationService:
             for row in rows:
                 plot = dict(row)
                 plot["polygon"] = json.loads(plot.pop("polygon_json"))
+                plot["actual_owner"] = (
+                    "GOVERNMENT" if plot.get("intervention_plot_id") is not None
+                    else str(plot.get("owner", "NEUTRAL")).upper()
+                )
                 plot["owner"] = plot.pop("visible_owner")
                 if plot["mission_id"] is None:
                     plot["mission"] = None
@@ -216,12 +469,17 @@ class OperationService:
                         "recon_count": plot["mission_recon_count"],
                         "revealed": bool(include_unrevealed or plot["intel_recon_type"]),
                         "intel_level": plot["intel_recon_type"],
-                        "system_recon": plot["intel_recon_type"] == "SYSTEM",
+                        "system_recon": plot["intel_recon_type"] in ("SYSTEM", "AUTO"),
                     }
                     if mission["revealed"]:
                         mission.update(
                             title=plot["mission_title"], description=plot["mission_description"],
                             danger=plot["mission_danger"],
+                            enemy_entries_json=plot["mission_enemy_entries_json"],
+                            recon_vehicle_count=plot["mission_recon_vehicle_count"],
+                            recon_armed_count=plot["mission_recon_armed_count"],
+                            recon_superhuman_count=plot["mission_recon_superhuman_count"],
+                            image_url=plot["mission_image_url"], thumbnail_url=plot["mission_thumbnail_url"],
                             relocation_risk=plot["mission_relocation_risk"],
                             recommended_team=plot["mission_team"],
                             completed=bool(plot["mission_completed_at"]),
@@ -231,12 +489,15 @@ class OperationService:
                             mission.update(
                                 threats=plot["mission_threats"], intel=plot["mission_intel"],
                                 rewards=plot["mission_rewards"],
+                                inferential_report=plot["mission_inferential_report"],
                             )
                     plot["mission"] = mission
                 for key in (
                     "mission_id", "mission_title", "mission_description", "mission_danger",
                     "mission_threats", "mission_team", "mission_intel", "mission_rewards",
-                    "mission_relocation_risk", "mission_recon_count", "mission_completed_at",
+                    "mission_inferential_report", "mission_relocation_risk", "mission_recon_count",
+                    "mission_enemy_entries_json", "mission_recon_vehicle_count", "mission_recon_armed_count",
+                    "mission_recon_superhuman_count", "mission_image_url", "mission_thumbnail_url", "mission_completed_at",
                     "mission_extracted_at", "intel_recon_type",
                 ):
                     plot.pop(key)
@@ -289,23 +550,98 @@ class OperationService:
             if not cursor.fetchone():
                 raise ValueError("Saved color not found.")
 
-    def create_bank_mission(
-        self, title, description, danger, threats="", recommended_team="",
-        intel="", rewards="", actor_id=None,
-    ):
-        title, description, danger = str(title).strip(), str(description).strip(), str(danger).upper()
-        if not title or not description or danger not in RISKS:
-            raise ValueError("Mission title, briefing, and valid danger are required.")
+    def enemy_registry(self):
+        with self.db.connect() as con:
+            return con.execute("SELECT id,name,category,equipment,notes FROM enemy_registry ORDER BY name").fetchall()
+
+    def save_enemy(self, name, category="ARMED", equipment="", notes="", actor_id=None):
+        name = str(name or "").strip()
+        category = str(category or "ARMED").strip().upper()
+        if not name:
+            raise ValueError("Enemy name is required.")
+        if category not in ("ARMED", "VEHICLE", "SUPERHUMAN", "OTHER"):
+            raise ValueError("Choose a valid enemy category.")
         with self.db.connect() as con:
             self._admin(con, actor_id)
+            cur = con.execute("""INSERT INTO enemy_registry(name,category,equipment,notes,created_by,created_at)
+                VALUES(?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET category=excluded.category,
+                equipment=excluded.equipment,notes=excluded.notes RETURNING id""",
+                (name, category, str(equipment or "").strip(), str(notes or "").strip(), actor_id, now_iso()))
+            return int(cur.fetchone()[0])
+
+    def delete_enemy(self, enemy_id, actor_id):
+        with self.db.connect() as con:
+            self._admin(con, actor_id)
+            con.execute("DELETE FROM enemy_registry WHERE id=?", (int(enemy_id),))
+
+    def _enemy_snapshot(self, con, enemy_ids):
+        ids = sorted({int(value) for value in (enemy_ids or [])})
+        if not ids:
+            return "[]"
+        placeholders = ",".join("?" for _ in ids)
+        rows = con.execute(f"SELECT name,category,equipment,notes FROM enemy_registry WHERE id IN ({placeholders}) ORDER BY name", ids).fetchall()
+        return json.dumps([dict(row) for row in rows], ensure_ascii=False)
+
+    def create_bank_mission(
+        self, title, description, danger, threats="", recommended_team="",
+        intel="", rewards="", actor_id=None, relocation_risk="LOW", inferential_report="",
+        enemy_ids=(), recon_vehicle_count=0, recon_armed_count=0, recon_superhuman_count=0,
+        image_url="", thumbnail_url="",
+    ):
+        title, description, danger = str(title).strip(), str(description).strip(), str(danger).upper()
+        relocation_risk = str(relocation_risk).upper()
+        if not title or not description or danger not in RISKS or relocation_risk not in RISKS:
+            raise ValueError("Mission title, briefing, danger, and relocation risk are required.")
+        counts = [int(recon_vehicle_count), int(recon_armed_count), int(recon_superhuman_count)]
+        if any(value < 0 for value in counts):
+            raise ValueError("Recon counts cannot be negative.")
+        parse_economy_rewards(rewards)
+        with self.db.connect() as con:
+            self._admin(con, actor_id)
+            enemy_json = self._enemy_snapshot(con, enemy_ids)
             cursor = con.execute(
                 """INSERT INTO operation_mission_bank
-                   (title,description,danger,threats,recommended_team,intel,rewards,created_by,created_at)
-                   VALUES(?,?,?,?,?,?,?,?,?) RETURNING id""",
+                   (title,description,danger,threats,recommended_team,intel,rewards,
+                    relocation_risk,inferential_report,created_by,created_at,enemy_entries_json,
+                    recon_vehicle_count,recon_armed_count,recon_superhuman_count,image_url,thumbnail_url)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
                 (title, description, danger, str(threats).strip(), str(recommended_team).strip(),
-                 str(intel).strip(), str(rewards).strip(), actor_id, now_iso()),
+                 str(intel).strip(), str(rewards).strip(), relocation_risk,
+                 str(inferential_report).strip(), actor_id, now_iso(), enemy_json, *counts,
+                 str(image_url or "").strip(), str(thumbnail_url or "").strip()),
             )
             return int(cursor.fetchone()[0])
+
+    def bank_mission_details(self, mission_id):
+        with self.db.connect() as con:
+            row = con.execute("SELECT * FROM operation_mission_bank WHERE id=?", (int(mission_id),)).fetchone()
+            return dict(row) if row else None
+
+    def update_bank_mission(
+        self, mission_id, title, description, danger, threats="", recommended_team="",
+        intel="", rewards="", actor_id=None, relocation_risk="LOW", inferential_report="",
+        enemy_ids=(), recon_vehicle_count=0, recon_armed_count=0, recon_superhuman_count=0,
+        image_url="", thumbnail_url="",
+    ):
+        title, description = str(title).strip(), str(description).strip()
+        danger, relocation_risk = str(danger).upper(), str(relocation_risk).upper()
+        if not title or not description or danger not in RISKS or relocation_risk not in RISKS:
+            raise ValueError("Mission title, briefing, danger, and relocation risk are required.")
+        counts = [int(recon_vehicle_count), int(recon_armed_count), int(recon_superhuman_count)]
+        if any(value < 0 for value in counts): raise ValueError("Recon counts cannot be negative.")
+        parse_economy_rewards(rewards)
+        with self.db.connect() as con:
+            self._admin(con, actor_id)
+            enemy_json = self._enemy_snapshot(con, enemy_ids)
+            cur = con.execute("""UPDATE operation_mission_bank SET title=?,description=?,danger=?,threats=?,
+                recommended_team=?,intel=?,rewards=?,relocation_risk=?,inferential_report=?,enemy_entries_json=?,
+                recon_vehicle_count=?,recon_armed_count=?,recon_superhuman_count=?,image_url=?,thumbnail_url=?
+                WHERE id=? RETURNING id""",
+                (title, description, danger, str(threats).strip(), str(recommended_team).strip(), str(intel).strip(),
+                 str(rewards).strip(), relocation_risk, str(inferential_report).strip(), enemy_json, *counts,
+                 str(image_url or "").strip(), str(thumbnail_url or "").strip(), int(mission_id)))
+            if not cur.fetchone(): raise ValueError("Mission template not found.")
+            return int(mission_id)
 
     def mission_bank(self):
         with self.db.connect() as con:
@@ -322,6 +658,80 @@ class OperationService:
             )
             if not cursor.fetchone():
                 raise ValueError("Mission bank entry not found.")
+
+    def create_standalone_mission(
+        self, title, description, danger, threats="", recommended_team="", intel="",
+        rewards="", actor_id=None, relocation_risk="LOW", inferential_report="",
+        enemy_ids=(), recon_vehicle_count=0, recon_armed_count=0, recon_superhuman_count=0,
+        image_url="", thumbnail_url="",
+    ):
+        title, description = str(title).strip(), str(description).strip()
+        danger, relocation_risk = str(danger).upper(), str(relocation_risk).upper()
+        if not title or not description:
+            raise ValueError("Mission title and briefing are required.")
+        if danger not in RISKS or relocation_risk not in RISKS:
+            raise ValueError("Danger and relocation risk must be LOW, MEDIUM, HIGH, or EXTREME.")
+        parse_economy_rewards(rewards)
+        with self.db.connect() as con:
+            self._admin(con, actor_id)
+            enemy_json = self._enemy_snapshot(con, enemy_ids)
+            counts = [int(recon_vehicle_count), int(recon_armed_count), int(recon_superhuman_count)]
+            if any(value < 0 for value in counts):
+                raise ValueError("Recon counts cannot be negative.")
+            cursor = con.execute(
+                """INSERT INTO standalone_missions
+                   (title,description,danger,threats,recommended_team,intel,inferential_report,
+                    rewards,relocation_risk,created_by,created_at,enemy_entries_json,
+                    recon_vehicle_count,recon_armed_count,recon_superhuman_count,image_url,thumbnail_url)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
+                (title, description, danger, str(threats).strip(), str(recommended_team).strip(),
+                 str(intel).strip(), str(inferential_report).strip(), str(rewards).strip(),
+                 relocation_risk, actor_id, now_iso(), enemy_json, *counts,
+                 str(image_url or "").strip(), str(thumbnail_url or "").strip()),
+            )
+            return int(cursor.fetchone()[0])
+
+    def standalone_missions(self):
+        with self.db.connect() as con:
+            return con.execute(
+                "SELECT id,title,description,danger,status,created_at FROM standalone_missions ORDER BY id DESC"
+            ).fetchall()
+
+    def save_standard_loadout(self, user_id):
+        with self.db.connect() as con:
+            rows = con.execute("SELECT item_id,quantity FROM user_loadout WHERE user_id=?", (int(user_id),)).fetchall()
+            if not rows:
+                raise ValueError("Acquire at least one Arsenal item before saving a standard loadout.")
+            con.execute("DELETE FROM user_loadout_presets WHERE user_id=?", (int(user_id),))
+            for row in rows:
+                con.execute(
+                    "INSERT INTO user_loadout_presets(user_id,item_id,quantity,updated_at) VALUES(?,?,?,?)",
+                    (int(user_id), int(row["item_id"]), int(row["quantity"]), now_iso()),
+                )
+            return len(rows)
+
+    def standard_loadout(self, user_id):
+        with self.db.connect() as con:
+            return con.execute(
+                """SELECT i.id,i.name,i.tier,p.quantity FROM user_loadout_presets p
+                   JOIN arsenal_items i ON i.id=p.item_id WHERE p.user_id=? ORDER BY i.tier,i.name""",
+                (int(user_id),),
+            ).fetchall()
+
+    def apply_standard_loadout(self, user_id):
+        with self.db.connect() as con:
+            preset = con.execute(
+                "SELECT item_id,quantity FROM user_loadout_presets WHERE user_id=?", (int(user_id),)
+            ).fetchall()
+            if not preset:
+                raise ValueError("No standard loadout has been saved yet.")
+            con.execute("DELETE FROM user_loadout WHERE user_id=?", (int(user_id),))
+            for row in preset:
+                con.execute(
+                    "INSERT INTO user_loadout(user_id,item_id,quantity,updated_at) VALUES(?,?,?,?)",
+                    (int(user_id), int(row["item_id"]), int(row["quantity"]), now_iso()),
+                )
+            return len(preset)
 
     def create_plot(self, name, points, actor_id):
         name = str(name).strip()
@@ -363,13 +773,50 @@ class OperationService:
             raise ValueError("Plot color must be a six-digit hex color (for example #FF69B4).")
         with self.db.connect() as con:
             self._admin(con, actor_id)
+            plot_id = int(plot_id)
+            current_plot = con.execute("SELECT owner FROM map_plots WHERE id=?", (plot_id,)).fetchone()
+            if not current_plot:
+                raise ValueError("Plot not found.")
+            if str(current_plot["owner"]).upper() != "LSH" and color:
+                raise PermissionError("Plot colors can only be customized after the plot is conquered by LSH.")
+            existing = con.execute(
+                "SELECT id FROM map_plots WHERE LOWER(name)=LOWER(?) AND id<>?",
+                (name, plot_id),
+            ).fetchone()
+            if existing:
+                raise ValueError(f'A plot named "{name}" already exists. Names are case-insensitive.')
             cursor = con.execute(
                 "UPDATE map_plots SET name=?, custom_color=?, updated_at=? "
                 "WHERE id=? RETURNING id",
-                (name, color or None, now_iso(), int(plot_id)),
+                (name, color or None, now_iso(), plot_id),
             )
             if not cursor.fetchone():
                 raise ValueError("Plot not found.")
+
+    def delete_plot(self, plot_id, actor_id):
+        """Delete an unused plot without erasing mission or operation history."""
+        plot_id = int(plot_id)
+        with self.db.connect() as con:
+            self._admin(con, actor_id)
+            if not con.execute("SELECT 1 FROM map_plots WHERE id=?", (plot_id,)).fetchone():
+                raise ValueError("Plot not found.")
+            dependencies = (
+                ("map_missions", "SELECT 1 FROM map_missions WHERE plot_id=? LIMIT 1"),
+                ("operation_actions", "SELECT 1 FROM operation_actions WHERE plot_id=? LIMIT 1"),
+                ("government_interventions", "SELECT 1 FROM government_interventions WHERE plot_id=? LIMIT 1"),
+                ("map_plot_intel", "SELECT 1 FROM map_plot_intel WHERE plot_id=? LIMIT 1"),
+            )
+            for label, query in dependencies:
+                if con.execute(query, (plot_id,)).fetchone():
+                    raise ValueError(
+                        f"This plot cannot be deleted because it has {label.replace('_', ' ')}. "
+                        "Preserving operation history takes priority over deletion."
+                    )
+            con.execute(
+                "DELETE FROM operation_plot_adjacency WHERE plot_id=? OR adjacent_plot_id=?",
+                (plot_id, plot_id),
+            )
+            con.execute("DELETE FROM map_plots WHERE id=?", (plot_id,))
 
     def set_owner(self, plot_id, owner, actor_id):
         owner = str(owner).upper()
@@ -378,8 +825,8 @@ class OperationService:
         with self.db.connect() as con:
             self._admin(con, actor_id)
             cursor = con.execute(
-                "UPDATE map_plots SET owner=?, updated_at=? WHERE id=? RETURNING id",
-                (owner, now_iso(), int(plot_id)),
+                "UPDATE map_plots SET owner=?, custom_color=CASE WHEN ?='LSH' THEN custom_color ELSE NULL END, updated_at=? WHERE id=? RETURNING id",
+                (owner, owner, now_iso(), int(plot_id)),
             )
             if not cursor.fetchone():
                 raise ValueError("Plot not found.")
@@ -387,7 +834,7 @@ class OperationService:
 
     def create_mission(
         self, plot_id, title, description, danger, threats="", recommended_team="",
-        intel="", rewards="", relocation_risk="LOW", actor_id=None,
+        intel="", rewards="", relocation_risk="LOW", actor_id=None, inferential_report="",
     ):
         title = str(title).strip()
         description = str(description).strip()
@@ -395,7 +842,8 @@ class OperationService:
         if not title or not description:
             raise ValueError("Mission title and description are required.")
         if danger not in RISKS or relocation_risk not in RISKS:
-            raise ValueError("Danger and relocation risk must be LOW, MEDIUM, or HIGH.")
+            raise ValueError("Danger and relocation risk must be LOW, MEDIUM, HIGH, or EXTREME.")
+        parse_economy_rewards(rewards)
         with self.db.connect() as con:
             self._admin(con, actor_id)
             plot = con.execute("SELECT id FROM map_plots WHERE id=?", (int(plot_id),)).fetchone()
@@ -409,15 +857,37 @@ class OperationService:
             cursor = con.execute(
                 """INSERT INTO map_missions
                    (plot_id,title,description,danger,threats,recommended_team,intel,
-                    rewards,relocation_risk,created_by,created_at)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
+                    rewards,relocation_risk,inferential_report,created_by,created_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
                 (
                     int(plot_id), title, description, danger, str(threats).strip(),
                     str(recommended_team).strip(), str(intel).strip(),
-                    str(rewards).strip(), relocation_risk, actor_id, now_iso(),
+                    str(rewards).strip(), relocation_risk, str(inferential_report).strip(),
+                    actor_id, now_iso(),
                 ),
             )
             return int(cursor.fetchone()[0])
+
+    def mark_online(self, user_id):
+        """Refresh the active-session heartbeat for a user."""
+        with self.db.connect() as con:
+            row = con.execute("SELECT active FROM users WHERE id=?", (int(user_id),)).fetchone()
+            if not row or not row["active"]:
+                return False
+            con.execute("INSERT INTO user_presence(user_id,last_seen) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET last_seen=excluded.last_seen",
+                        (int(user_id), float(time.time())))
+            return True
+
+    def online_user_ids(self, stale_after=120):
+        cutoff = float(time.time()) - max(15, int(stale_after))
+        with self.db.connect() as con:
+            return {int(row["user_id"]) for row in con.execute(
+                "SELECT p.user_id FROM user_presence p JOIN users u ON u.id=p.user_id WHERE u.active=1 AND p.last_seen>=?",
+                (cutoff,)).fetchall()}
+
+    def mark_offline(self, user_id):
+        with self.db.connect() as con:
+            con.execute("DELETE FROM user_presence WHERE user_id=?", (int(user_id),))
 
     def list_users(self):
         return self.db.list_users()
@@ -433,6 +903,12 @@ class OperationService:
                    GROUP BY s.id ORDER BY s.name""",
                 (int(user_id) if user_id is not None else -1,),
             ).fetchall()
+
+    def squad_members(self, squad_id):
+        with self.db.connect() as con:
+            return con.execute("""SELECT u.id,u.display_name,u.username,u.active
+                FROM operation_squad_members m JOIN users u ON u.id=m.user_id
+                WHERE m.squad_id=? AND u.active=1 ORDER BY u.display_name""", (int(squad_id),)).fetchall()
 
     def create_squad(self, name, creator_id, member_ids, leader_id):
         name, creator_id, leader_id = str(name).strip(), int(creator_id), int(leader_id)
@@ -676,6 +1152,78 @@ class OperationService:
                 )
             return conversation_id
 
+    def leave_conversation(self, conversation_id, user_id):
+        """Leave a GROUP or SQUAD channel; direct messages cannot be left independently."""
+        with self.db.connect() as con:
+            conversation = con.execute(
+                "SELECT id,conversation_type,squad_id FROM message_conversations WHERE id=?",
+                (int(conversation_id),),
+            ).fetchone()
+            if not conversation:
+                raise ValueError("Conversation not found.")
+            kind = str(conversation["conversation_type"])
+            if kind not in ("GROUP", "SQUAD"):
+                raise ValueError("Direct messages cannot be left from this menu.")
+            member = con.execute(
+                "DELETE FROM conversation_members WHERE conversation_id=? AND user_id=? RETURNING user_id",
+                (int(conversation_id), int(user_id)),
+            ).fetchone()
+            if not member:
+                raise PermissionError("You are not a member of this conversation.")
+            if kind == "SQUAD" and conversation["squad_id"] is not None:
+                squad_id = int(conversation["squad_id"])
+                con.execute("DELETE FROM operation_squad_members WHERE squad_id=? AND user_id=?", (squad_id, int(user_id)))
+                squad = con.execute("SELECT leader_id FROM operation_squads WHERE id=?", (squad_id,)).fetchone()
+                remaining = con.execute(
+                    "SELECT user_id FROM operation_squad_members WHERE squad_id=? ORDER BY joined_at,user_id",
+                    (squad_id,),
+                ).fetchall()
+                if not remaining:
+                    con.execute("DELETE FROM squad_join_requests WHERE squad_id=?", (squad_id,))
+                    con.execute("DELETE FROM message_conversations WHERE squad_id=?", (squad_id,))
+                    con.execute("DELETE FROM operation_squads WHERE id=?", (squad_id,))
+                elif squad and int(squad["leader_id"]) == int(user_id):
+                    con.execute("UPDATE operation_squads SET leader_id=? WHERE id=?", (int(remaining[0]["user_id"]), squad_id))
+
+    def delete_conversation(self, conversation_id, actor_id):
+        """Delete a group as its creator, or a squad as its leader; admins may delete either."""
+        with self.db.connect() as con:
+            conversation = con.execute(
+                "SELECT id,conversation_type,created_by,squad_id FROM message_conversations WHERE id=?",
+                (int(conversation_id),),
+            ).fetchone()
+            if not conversation or conversation["conversation_type"] not in ("GROUP", "SQUAD"):
+                raise ValueError("Only group chats and squads can be deleted here.")
+            actor = con.execute("SELECT role,active FROM users WHERE id=?", (int(actor_id),)).fetchone()
+            if not actor or not actor["active"]:
+                raise PermissionError("An active account is required.")
+            admin = is_admin_role(actor["role"])
+            if conversation["conversation_type"] == "GROUP":
+                allowed = admin or int(conversation["created_by"]) == int(actor_id)
+            else:
+                squad = con.execute("SELECT leader_id FROM operation_squads WHERE id=?", (conversation["squad_id"],)).fetchone()
+                allowed = admin or (squad and int(squad["leader_id"]) == int(actor_id))
+            if not allowed:
+                raise PermissionError("Only the group creator, squad leader, or an administrator can delete it.")
+            if conversation["conversation_type"] == "SQUAD" and conversation["squad_id"] is not None:
+                squad_id = int(conversation["squad_id"])
+                con.execute("DELETE FROM squad_join_requests WHERE squad_id=?", (squad_id,))
+                con.execute("DELETE FROM operation_squad_members WHERE squad_id=?", (squad_id,))
+                # Clean every conversation tied to the squad before removing the
+                # referenced squad row; this is safe even if an older DB has duplicates.
+                linked_ids = [int(row["id"]) for row in con.execute(
+                    "SELECT id FROM message_conversations WHERE squad_id=?", (squad_id,)
+                ).fetchall()]
+                for linked_id in linked_ids:
+                    con.execute("DELETE FROM conversation_members WHERE conversation_id=?", (linked_id,))
+                    con.execute("DELETE FROM user_messages WHERE conversation_id=?", (linked_id,))
+                con.execute("DELETE FROM message_conversations WHERE squad_id=?", (squad_id,))
+                con.execute("DELETE FROM operation_squads WHERE id=?", (squad_id,))
+            else:
+                con.execute("DELETE FROM conversation_members WHERE conversation_id=?", (int(conversation_id),))
+                con.execute("DELETE FROM user_messages WHERE conversation_id=?", (int(conversation_id),))
+                con.execute("DELETE FROM message_conversations WHERE id=?", (int(conversation_id),))
+
     def dm_conversation(self, user_id, recipient_id):
         first, second = sorted((int(user_id), int(recipient_id)))
         if first == second:
@@ -713,15 +1261,35 @@ class OperationService:
     def conversations(self, user_id):
         with self.db.connect() as con:
             return con.execute(
-                """SELECT c.id,c.conversation_type,c.name,
+                """SELECT c.id,c.conversation_type,c.name,c.created_by,c.squad_id,
                           (SELECT u.display_name FROM conversation_members other
                            JOIN users u ON u.id=other.user_id
                            WHERE other.conversation_id=c.id AND other.user_id<>?
-                           ORDER BY other.user_id LIMIT 1) AS dm_name
+                           ORDER BY other.user_id LIMIT 1) AS dm_name,
+                          (SELECT u.id FROM conversation_members other
+                           JOIN users u ON u.id=other.user_id
+                           WHERE other.conversation_id=c.id AND other.user_id<>?
+                           ORDER BY other.user_id LIMIT 1) AS dm_user_id
                    FROM conversation_members mine
                    JOIN message_conversations c ON c.id=mine.conversation_id
                    WHERE mine.user_id=? ORDER BY c.id DESC""",
-                (int(user_id), int(user_id)),
+                (int(user_id), int(user_id), int(user_id)),
+            ).fetchall()
+
+    def conversation_members(self, conversation_id, viewer_id):
+        """Return roster details only when the requesting user belongs to the channel."""
+        with self.db.connect() as con:
+            allowed = con.execute(
+                "SELECT 1 FROM conversation_members WHERE conversation_id=? AND user_id=?",
+                (int(conversation_id), int(viewer_id)),
+            ).fetchone()
+            if not allowed:
+                raise PermissionError("You are not a member of this conversation.")
+            return con.execute(
+                """SELECT u.id, u.username, u.display_name, u.division, u.rank
+                   FROM conversation_members cm JOIN users u ON u.id=cm.user_id
+                   WHERE cm.conversation_id=? ORDER BY lower(u.display_name), lower(u.username)""",
+                (int(conversation_id),),
             ).fetchall()
 
     def send_message(self, conversation_id, sender_id, message):
@@ -738,6 +1306,12 @@ class OperationService:
                 "INSERT INTO user_messages(conversation_id,sender_id,message_text,created_at) VALUES(?,?,?,?)",
                 (int(conversation_id), int(sender_id), message, now_iso()),
             )
+            sender = con.execute("SELECT display_name FROM users WHERE id=?", (int(sender_id),)).fetchone()
+            for member in con.execute("SELECT user_id FROM conversation_members WHERE conversation_id=? AND user_id<>?", (int(conversation_id), int(sender_id))).fetchall():
+                con.execute(
+                    "INSERT INTO user_notifications(user_id,title,body,category,created_at) VALUES(?,?,?,?,?)",
+                    (int(member["user_id"]), f"Message from {sender['display_name']}", message[:240], "MESSAGE", now_iso()),
+                )
 
     def messages(self, conversation_id, user_id, limit=100):
         with self.db.connect() as con:
@@ -816,6 +1390,10 @@ class OperationService:
                 "SELECT id,display_name FROM users WHERE id=?",
                 (result["leader_id"],),
             ).fetchone() if result.get("leader_id") else None
+            result["leader_npc"] = con.execute(
+                "SELECT id,name AS display_name FROM operation_npcs WHERE id=?",
+                (result.get("leader_npc_id"),),
+            ).fetchone() if result.get("leader_npc_id") else None
             actor = con.execute(
                 "SELECT role FROM users WHERE id=?", (int(viewer_id),)
             ).fetchone() if viewer_id is not None else None
@@ -840,7 +1418,7 @@ class OperationService:
                 result["system_mission"] = None
             return result
 
-    def start_operation(self, title, user_ids, actor_id, squad_ids=(), excluded_user_ids=(), leader_id=None):
+    def start_operation(self, title, user_ids, actor_id, squad_ids=(), excluded_user_ids=(), leader_id=None, leader_npc_id=None):
         title = str(title).strip()
         selected = set(int(user_id) for user_id in user_ids)
         excluded = {int(user_id) for user_id in excluded_user_ids}
@@ -851,6 +1429,9 @@ class OperationService:
             self._admin(con, actor_id)
             if con.execute("SELECT 1 FROM operations WHERE status='ACTIVE'").fetchone():
                 raise ValueError("Close the active operation before starting another.")
+            # BP is an operation allowance, never a persistent wallet. Clear any
+            # balances left by older builds before awarding this operation's points.
+            con.execute("UPDATE operation_points SET balance=0 WHERE balance<>0")
             squad_leaders = []
             for squad_id in selected_squads:
                 members = con.execute(
@@ -881,21 +1462,44 @@ class OperationService:
                 leader_id = squad_leaders[0]
             if leader_id is not None and int(leader_id) not in selected:
                 raise ValueError("The operation leader must be present.")
+            if leader_npc_id is not None:
+                npc = con.execute("SELECT id FROM operation_npcs WHERE id=?", (int(leader_npc_id),)).fetchone()
+                if not npc:
+                    raise ValueError("The selected NPC leader was not found.")
+                if leader_id is not None:
+                    raise ValueError("Choose either a player leader or an NPC leader, not both.")
             cursor = con.execute(
-                "INSERT INTO operations(title,created_by,created_at,leader_id) VALUES(?,?,?,?) RETURNING id",
-                (title, actor_id, now_iso(), int(leader_id) if leader_id is not None else None),
+                "INSERT INTO operations(title,created_by,created_at,leader_id,leader_npc_id) VALUES(?,?,?,?,?) RETURNING id",
+                (title, actor_id, now_iso(), int(leader_id) if leader_id is not None else None,
+                 int(leader_npc_id) if leader_npc_id is not None else None),
             )
             operation_id = int(cursor.fetchone()[0])
             settings = self._settings(con)
             for mission in con.execute(
-                "SELECT id,relocation_risk FROM map_missions WHERE active=1 AND recon_count>0"
+                "SELECT id,plot_id,relocation_risk FROM map_missions WHERE active=1 AND recon_count>0 AND completed_at IS NULL"
             ).fetchall():
                 risk = str(mission["relocation_risk"]).upper()
-                if random.randrange(100) < settings[RISK_CHANCE_KEYS[risk]]:
-                    con.execute(
-                        "UPDATE map_missions SET active=0,relocated_at=?,last_relocation_operation_id=? WHERE id=? AND active=1",
-                        (now_iso(), operation_id, mission["id"]),
-                    )
+                chance = settings.get(RISK_CHANCE_KEYS.get(risk, "relocation_high_chance"), 75)
+                if random.randrange(100) < chance:
+                    destinations = con.execute(
+                        """SELECT p.id FROM map_plots p LEFT JOIN map_missions m
+                           ON m.plot_id=p.id AND m.active=1
+                           WHERE m.id IS NULL AND p.id<>? ORDER BY p.id""", (mission["plot_id"],)
+                    ).fetchall()
+                    if destinations:
+                        target = random.choice(destinations)
+                        con.execute(
+                            """UPDATE map_missions SET plot_id=?,relocation_risk='LOW',recon_count=0,
+                               last_auto_recon_operation_id=NULL,relocated_at=?,last_relocation_operation_id=?
+                               WHERE id=? AND active=1""",
+                            (target["id"], now_iso(), operation_id, mission["id"]),
+                        )
+                        con.execute("DELETE FROM map_mission_intel WHERE mission_id=?", (mission["id"],))
+                        con.execute("DELETE FROM operation_mission_reports WHERE mission_id=?", (mission["id"],))
+                    else:
+                        next_risk = RISKS[min(RISKS.index(risk) + 1, len(RISKS) - 1)]
+                        con.execute("UPDATE map_missions SET relocation_risk=?,last_relocation_operation_id=? WHERE id=? AND active=1",
+                                    (next_risk, operation_id, mission["id"]))
                 else:
                     next_risk = RISKS[min(RISKS.index(risk) + 1, len(RISKS) - 1)]
                     con.execute(
@@ -917,7 +1521,7 @@ class OperationService:
                     )
             intervention_count = settings.get("government_interventions_per_operation", 5)
             targets = con.execute(
-                "SELECT id FROM map_plots WHERE owner NOT IN ('LSH','ENEMY') ORDER BY id"
+                "SELECT id FROM map_plots WHERE owner='NEUTRAL' ORDER BY id"
             ).fetchall()
             previous = con.execute(
                 """SELECT plot_id FROM government_interventions
@@ -947,18 +1551,25 @@ class OperationService:
                 except ValueError:
                     continue
             auto_mission_id = None
-            bank = con.execute("SELECT * FROM operation_mission_bank").fetchall()
+            bank = con.execute("""SELECT b.* FROM operation_mission_bank b
+                WHERE NOT EXISTS (SELECT 1 FROM map_missions m WHERE m.template_id=b.id AND m.active=1)
+                ORDER BY b.id""").fetchall()
             if bank and available_plots:
                 bank_mission = random.choice(bank)
                 target_plot = random.choice(available_plots)
                 created = con.execute(
                     """INSERT INTO map_missions
                        (plot_id,title,description,danger,threats,recommended_team,intel,rewards,
-                        relocation_risk,created_by,created_at)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
+                        relocation_risk,inferential_report,created_by,created_at,template_id,enemy_entries_json,
+                        recon_vehicle_count,recon_armed_count,recon_superhuman_count,image_url,thumbnail_url)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
                     (target_plot["id"],bank_mission["title"],bank_mission["description"],
                      bank_mission["danger"],bank_mission["threats"],bank_mission["recommended_team"],
-                     bank_mission["intel"],bank_mission["rewards"],"LOW",bank_mission["created_by"],now_iso()),
+                     bank_mission["intel"],bank_mission["rewards"],bank_mission["relocation_risk"],
+                     bank_mission["inferential_report"],bank_mission["created_by"],now_iso(),bank_mission["id"],
+                     bank_mission["enemy_entries_json"],bank_mission["recon_vehicle_count"],
+                     bank_mission["recon_armed_count"],bank_mission["recon_superhuman_count"],
+                     bank_mission["image_url"],bank_mission["thumbnail_url"]),
                 )
                 auto_mission_id = int(created.fetchone()[0])
             if auto_mission_id is None:
@@ -985,10 +1596,41 @@ class OperationService:
                 )
                 con.execute("UPDATE operations SET auto_mission_id=? WHERE id=?", (auto_mission_id, operation_id))
                 con.execute(
-                    "INSERT INTO operation_mission_reports(operation_id,mission_id,recon_type,discovered_by) VALUES(?,?,'SYSTEM',?)",
+                    "INSERT INTO operation_mission_reports(operation_id,mission_id,recon_type,discovered_by) VALUES(?,?,'AUTO',?)",
                     (operation_id, auto_mission_id, actor_id),
                 )
             return operation_id
+
+    def operation_economy_summary(self, operation_id):
+        with self.db.connect() as con:
+            row = con.execute("""SELECT COALESCE(SUM(e.data_balance),0) AS data,
+                       COALESCE(SUM(e.resources_balance),0) AS resources
+                FROM operation_attendees a LEFT JOIN user_economy e ON e.user_id=a.user_id
+                WHERE a.operation_id=?""", (int(operation_id),)).fetchone()
+            return {"data": int(row["data"] or 0), "resources": int(row["resources"] or 0)}
+
+    def mission_details_for_plot(self, plot_id):
+        with self.db.connect() as con:
+            row = con.execute("""SELECT m.*,p.name AS plot_name,p.owner AS plot_owner,
+                       m.completed_at,m.extracted_at FROM map_missions m JOIN map_plots p ON p.id=m.plot_id
+                WHERE m.plot_id=? AND m.active=1 ORDER BY m.id DESC LIMIT 1""", (int(plot_id),)).fetchone()
+            return dict(row) if row else None
+
+    def operation_briefing_missions(self, operation_id):
+        """Missions to publish at deployment: auto recon, prior manual recon, or pending conquest/extraction."""
+        with self.db.connect() as con:
+            rows = con.execute("""SELECT DISTINCT m.*,p.name AS plot_name,p.owner AS plot_owner,
+                       CASE WHEN o.auto_mission_id=m.id THEN 'AUTO' ELSE 'MANUAL / PENDING' END AS briefing_type
+                FROM map_missions m JOIN map_plots p ON p.id=m.plot_id
+                LEFT JOIN operations o ON o.id=?
+                WHERE m.active=1 AND (
+                    m.id=o.auto_mission_id OR
+                    EXISTS(SELECT 1 FROM map_mission_intel mi WHERE mi.mission_id=m.id
+                        AND mi.discovered_operation_id=(SELECT MAX(mi2.discovered_operation_id) FROM map_mission_intel mi2 WHERE mi2.mission_id=m.id)
+                        AND mi.recon_type='MANUAL') OR
+                    (m.completed_at IS NOT NULL AND (p.owner<>'LSH' OR m.extracted_at IS NULL))
+                ) ORDER BY briefing_type,m.id""", (int(operation_id),)).fetchall()
+            return [dict(row) for row in rows]
 
     def close_operation(self, actor_id):
         with self.db.connect() as con:
@@ -1000,6 +1642,8 @@ class OperationService:
             )
             if not cursor.fetchone():
                 raise ValueError("There is no active operation.")
+            # Unspent player BP expires when the operation closes; GM-managed NPC reserves persist.
+            con.execute("UPDATE operation_points SET balance=0 WHERE balance<>0")
 
     def point_balances(self):
         with self.db.connect() as con:
@@ -1207,6 +1851,25 @@ class OperationService:
                 "SELECT * FROM map_missions WHERE plot_id=? AND active=1",
                 (plot["id"],),
             ).fetchone()
+            if mission is None:
+                templates = con.execute("""SELECT b.* FROM operation_mission_bank b
+                    WHERE NOT EXISTS (SELECT 1 FROM map_missions m WHERE m.template_id=b.id AND m.active=1)
+                    ORDER BY b.id""").fetchall()
+                if templates:
+                    template = random.choice(templates)
+                    created = con.execute(
+                        """INSERT INTO map_missions
+                           (plot_id,title,description,danger,threats,recommended_team,intel,rewards,
+                            relocation_risk,inferential_report,created_by,created_at,template_id,enemy_entries_json,
+                            recon_vehicle_count,recon_armed_count,recon_superhuman_count,image_url,thumbnail_url)
+                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
+                        (plot["id"],template["title"],template["description"],template["danger"],
+                         template["threats"],template["recommended_team"],template["intel"],template["rewards"],
+                         template["relocation_risk"],template["inferential_report"],template["created_by"],now_iso(),template["id"],
+                         template["enemy_entries_json"],template["recon_vehicle_count"],template["recon_armed_count"],
+                         template["recon_superhuman_count"],template["image_url"],template["thumbnail_url"]),
+                    )
+                    mission = con.execute("SELECT * FROM map_missions WHERE id=?", (int(created.fetchone()[0]),)).fetchone()
             faction = plot["owner"] if plot["owner"] in ("ENEMY", "GOVERNMENT") else None
             if not faction and con.execute(
                 """SELECT 1 FROM government_interventions
@@ -1230,7 +1893,7 @@ class OperationService:
                 f"mission={mission['title'] if mission else 'NONE'}; "
                 f"manual={int(manual)}; detected_faction={faction or 'NONE'}"
             )
-            cost = settings[cost_key]
+            cost = 1  # Every recon action costs exactly one BP, including manual recon.
             if npc:
                 self._spend_npc_and_record(
                     con, operation_id, user_id, npc, plot["id"], action, cost, details,
@@ -1268,6 +1931,54 @@ class OperationService:
                     (plot["id"], faction, int(user_id), operation_id, now_iso(), operation_id),
                 )
             return {"queued": True, "cost": cost}
+
+    def faction_recon(self, faction, user_id, npc_id=None):
+        """Spend one recon action to reveal every plot belonging to one faction for this operation."""
+        faction = str(faction).upper()
+        if faction not in ("GOVERNMENT", "ENEMY"):
+            raise ValueError("Faction recon supports GOVERNMENT or ENEMY.")
+        with self.db.connect() as con:
+            if npc_id is None:
+                operation_id = self._require_participant(con, user_id)
+                npc = None
+            else:
+                operation_id, npc = self._require_npc_participant(con, user_id, npc_id)
+            if faction == "GOVERNMENT":
+                rows = con.execute(
+                    "SELECT id FROM map_plots WHERE owner='GOVERNMENT' UNION "
+                    "SELECT plot_id AS id FROM government_interventions WHERE operation_id=?",
+                    (operation_id,),
+                ).fetchall()
+            else:
+                rows = con.execute("SELECT id FROM map_plots WHERE owner='ENEMY'").fetchall()
+            plot_ids = sorted({int(row["id"]) for row in rows})
+            if not plot_ids:
+                raise ValueError(f"No {faction.lower()} plots exist to reveal.")
+            settings = self._settings(con)
+            cost = 1  # Faction-wide recon is one action and costs one BP.
+            details = f"faction={faction}; plots_revealed={len(plot_ids)}"
+            # The action ledger requires a plot reference, so anchor the single cost to
+            # the first revealed plot while recording all revealed plots in intel.
+            if npc:
+                self._spend_npc_and_record(
+                    con, operation_id, user_id, npc, plot_ids[0], "FACTION_RECON", cost, details
+                )
+            else:
+                self._spend_and_record(
+                    con, operation_id, user_id, plot_ids[0], "FACTION_RECON", cost, details
+                )
+            for plot_id in plot_ids:
+                con.execute(
+                    """INSERT INTO map_plot_intel
+                       (plot_id,owner_at_recon,discovered_by,operation_id,discovered_at,visible_from_operation_id)
+                       VALUES(?,?,?,?,?,?)
+                       ON CONFLICT(plot_id) DO UPDATE SET owner_at_recon=excluded.owner_at_recon,
+                         discovered_by=excluded.discovered_by,operation_id=excluded.operation_id,
+                         discovered_at=excluded.discovered_at,
+                         visible_from_operation_id=excluded.visible_from_operation_id""",
+                    (plot_id, faction, int(user_id), operation_id, now_iso(), operation_id),
+                )
+            return {"faction": faction, "cost": cost, "plots_revealed": len(plot_ids)}
 
     def perform_territory_action(self, plot_id, user_id, action, success, npc_id=None):
         action = str(action).upper()
@@ -1363,7 +2074,7 @@ class OperationService:
             else:
                 operation_id, npc = self._require_npc_participant(con, user_id, npc_id)
             mission = con.execute(
-                """SELECT id,completed_at FROM map_missions
+                """SELECT id,title,rewards,completed_at FROM map_missions
                    WHERE plot_id=? AND active=1 ORDER BY id DESC LIMIT 1""",
                 (int(plot_id),),
             ).fetchone()
@@ -1371,7 +2082,7 @@ class OperationService:
                 raise ValueError("There is no active mission on this plot.")
             recon = con.execute(
                 """SELECT 1 FROM operation_mission_reports
-                   WHERE mission_id=? AND operation_id<=? AND recon_type='SYSTEM'
+                   WHERE mission_id=? AND operation_id<=? AND recon_type IN ('SYSTEM','AUTO')
                    UNION ALL
                    SELECT 1 FROM map_mission_intel
                    WHERE mission_id=? AND (
@@ -1391,6 +2102,33 @@ class OperationService:
                 )
                 if not cursor.fetchone():
                     raise ValueError("This mission was completed by another participant.")
+                rewards = parse_economy_rewards(mission["rewards"])
+                if rewards:
+                    attendees = con.execute(
+                        "SELECT user_id FROM operation_attendees WHERE operation_id=?",
+                        (operation_id,),
+                    ).fetchall()
+                    for attendee in attendees:
+                        reward_user_id = int(attendee["user_id"])
+                        con.execute(
+                            "INSERT INTO user_economy(user_id,updated_at) VALUES(?,?) ON CONFLICT(user_id) DO NOTHING",
+                            (reward_user_id, now_iso()),
+                        )
+                        for currency, amount in rewards.items():
+                            column = "resources_balance" if currency == "RESOURCES" else "data_balance"
+                            con.execute(
+                                f"UPDATE user_economy SET {column}={column}+?,updated_at=? WHERE user_id=?",
+                                (amount, now_iso(), reward_user_id),
+                            )
+                            if amount:
+                                con.execute(
+                                    "INSERT INTO economy_ledger(user_id,currency,amount,reason,actor_id,created_at) VALUES(?,?,?,?,?,?)",
+                                    (reward_user_id, currency, amount, f"Mission reward: {mission['title']}", int(user_id), now_iso()),
+                                )
+                        con.execute(
+                            "INSERT INTO user_notifications(user_id,title,body,category,created_at) VALUES(?,?,?,?,?)",
+                            (reward_user_id, "Mission rewards granted", f"{mission['title']}: " + ", ".join(f"{key.title()} +{value}" for key, value in rewards.items()), "ECONOMY", now_iso()),
+                        )
             details = f"result={'SUCCESS' if success else 'FAILED'}"
             if npc:
                 details = f"acting_npc={npc['name']}; {details}"

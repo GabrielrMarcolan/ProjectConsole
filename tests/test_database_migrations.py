@@ -28,12 +28,14 @@ class DatabaseMigrationTests(unittest.TestCase):
             plot_columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(map_plots)")
             }
+            mission_columns = {row["name"] for row in connection.execute("PRAGMA table_info(map_missions)")}
+            presence_table = connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='user_presence'").fetchone()
             new_settings = {
                 row["key"]: row["value"]
                 for row in connection.execute(
                     "SELECT key, value FROM operation_settings "
                     "WHERE key IN ('relocation_low_chance','relocation_medium_chance',"
-                    "'relocation_high_chance','extraction_cost','conquer_cost')"
+                    "'relocation_high_chance','relocation_extreme_chance','extraction_cost','conquer_cost')"
                 )
             }
             government_setting = connection.execute(
@@ -49,9 +51,17 @@ class DatabaseMigrationTests(unittest.TestCase):
                 (4, "upgrade_operation_rules_and_admin_tools"),
                 (5, "add_squads_messages_and_interventions"),
                 (6, "add_mission_resolution_and_message_retention"),
+                (7, "expand_mission_bank_briefings"),
+                (8, "add_resources_arsenal_notifications"),
+                (9, "normalize_recon_costs_to_one_bp"),
+                (10, "standalone_missions_and_standard_loadout_presets"),
+                (11, "enemy_registry_structured_recon_and_npc_leaders"),
+                (12, "online_presence_and_unique_mission_template_binding"),
             ],
         )
         self.assertIn("custom_color", plot_columns)
+        self.assertIn("template_id", mission_columns)
+        self.assertIsNotNone(presence_table)
         self.assertEqual(government_setting, 5)
         self.assertEqual(
             new_settings,
@@ -59,10 +69,46 @@ class DatabaseMigrationTests(unittest.TestCase):
                 "relocation_low_chance": 10,
                 "relocation_medium_chance": 35,
                 "relocation_high_chance": 75,
+                "relocation_extreme_chance": 90,
                 "extraction_cost": 1,
                 "conquer_cost": 1,
             },
         )
+
+    def test_migration_11_folds_old_standalone_missions_into_global_bank(self):
+        from app.migrations import _add_mission_enemy_registry_and_recon_fields
+        db = LSHDatabase(self.db_path)
+        with db.connect() as connection:
+            connection.execute("""INSERT INTO standalone_missions
+                (title,description,danger,created_at) VALUES(?,?,?,?)""",
+                ("Legacy standalone", "Legacy briefing", "MEDIUM", "2026-10-01T00:00:00+00:00"))
+            _add_mission_enemy_registry_and_recon_fields(connection, False)
+            migrated = connection.execute(
+                "SELECT title,description FROM operation_mission_bank WHERE title='Legacy standalone'"
+            ).fetchone()
+        self.assertIsNotNone(migrated)
+        self.assertEqual(migrated["description"], "Legacy briefing")
+
+
+    def test_migration_12_deactivates_duplicate_active_copies_of_one_template(self):
+        from app.operations import OperationService
+        from app.migrations import _add_presence_and_unique_template_binding
+        db = LSHDatabase(self.db_path)
+        admin = db.create_user("gm", "Game Master", "secure-password-123", rank="AGENTE", role="ADMIN", clearance=5)
+        service = OperationService(db)
+        first = service.create_plot("First", [(10, 10), (30, 10), (30, 30), (10, 30)], admin)
+        second = service.create_plot("Second", [(30, 10), (50, 10), (50, 30), (30, 30)], admin)
+        with db.connect() as con:
+            cur = con.execute("INSERT INTO operation_mission_bank(title,description,danger,created_at) VALUES(?,?,?,?) RETURNING id",
+                              ("Duplicate template", "Same source", "MEDIUM", "2026-10-01T00:00:00+00:00"))
+            template_id = int(cur.fetchone()[0])
+            for plot_id in (first, second):
+                con.execute("INSERT INTO map_missions(plot_id,title,description,danger,relocation_risk,created_by,created_at) VALUES(?,?,?,?,?,?,?)",
+                            (plot_id, "Duplicate template", "Same source", "MEDIUM", "LOW", admin, "2026-10-01T00:00:00+00:00"))
+            _add_presence_and_unique_template_binding(con, False)
+            copies = con.execute("SELECT active,template_id FROM map_missions WHERE title='Duplicate template' ORDER BY id").fetchall()
+        self.assertEqual(sum(int(row["active"]) for row in copies), 1)
+        self.assertTrue(all(int(row["template_id"]) == template_id for row in copies))
 
     def test_legacy_schema_is_upgraded_without_losing_records(self):
         with closing(sqlite3.connect(self.db_path)) as connection:

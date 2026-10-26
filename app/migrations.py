@@ -317,7 +317,7 @@ def _create_operations_schema(connection, _is_postgres):
         connection.execute(statement)
     for key, value in (
         ("auto_recon_cost", 1),
-        ("manual_recon_cost", 2),
+        ("manual_recon_cost", 1),
         ("defend_cost", 1),
         ("conquer_cost", 2),
         ("relocation_base_chance", 5),
@@ -599,6 +599,266 @@ def _add_mission_resolution_and_message_retention(connection, _is_postgres):
     )
 
 
+def _expand_mission_bank_schema(connection, is_postgres):
+    """Add the structured fields used by the richer Mission Bank authoring flow."""
+    tables = {
+        "operation_mission_bank": {"relocation_risk": "TEXT NOT NULL DEFAULT 'LOW'",
+                                   "inferential_report": "TEXT NOT NULL DEFAULT ''"},
+        "map_missions": {"inferential_report": "TEXT NOT NULL DEFAULT ''"},
+    }
+    for table, wanted in tables.items():
+        if is_postgres:
+            columns = {row["column_name"] for row in connection.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema=current_schema() AND table_name=?", (table,)
+            ).fetchall()}
+        else:
+            columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})").fetchall()}
+        for column, declaration in wanted.items():
+            if column not in columns:
+                connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+
+
+def _add_resources_arsenal_notifications(connection, _is_postgres):
+    statements = (
+        """CREATE TABLE IF NOT EXISTS user_economy (
+            user_id INTEGER PRIMARY KEY,
+            resources_balance INTEGER NOT NULL DEFAULT 0 CHECK(resources_balance >= 0),
+            data_balance INTEGER NOT NULL DEFAULT 0 CHECK(data_balance >= 0),
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(user_id) REFERENCES users(id)
+        )""",
+        """CREATE TABLE IF NOT EXISTS economy_ledger (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            currency TEXT NOT NULL CHECK(currency IN ('RESOURCES','DATA')),
+            amount INTEGER NOT NULL CHECK(amount <> 0),
+            reason TEXT NOT NULL,
+            actor_id INTEGER,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(user_id) REFERENCES users(id),
+            FOREIGN KEY(actor_id) REFERENCES users(id)
+        )""",
+        """CREATE TABLE IF NOT EXISTS arsenal_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            description TEXT NOT NULL DEFAULT '',
+            tier INTEGER NOT NULL CHECK(tier BETWEEN 1 AND 5),
+            required_grade TEXT NOT NULL DEFAULT 'RECRUTA',
+            active INTEGER NOT NULL DEFAULT 1,
+            resource_cost INTEGER NOT NULL DEFAULT 0 CHECK(resource_cost >= 0),
+            data_cost INTEGER NOT NULL DEFAULT 0 CHECK(data_cost >= 0),
+            max_per_user INTEGER NOT NULL DEFAULT 1 CHECK(max_per_user >= 1),
+            created_by INTEGER,
+            FOREIGN KEY(created_by) REFERENCES users(id)
+        )""",
+        """CREATE TABLE IF NOT EXISTS arsenal_tier_limits (
+            tier INTEGER PRIMARY KEY CHECK(tier BETWEEN 1 AND 5),
+            max_items INTEGER NOT NULL DEFAULT 1 CHECK(max_items >= 0),
+            updated_by INTEGER,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(updated_by) REFERENCES users(id)
+        )""",
+        """CREATE TABLE IF NOT EXISTS arsenal_grade_tier_limits (
+            credit_grade TEXT NOT NULL,
+            tier INTEGER NOT NULL CHECK(tier BETWEEN 1 AND 5),
+            max_items INTEGER NOT NULL CHECK(max_items >= 0),
+            updated_by INTEGER,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(credit_grade,tier),
+            FOREIGN KEY(updated_by) REFERENCES users(id)
+        )""",
+        """CREATE TABLE IF NOT EXISTS user_loadout (
+            user_id INTEGER NOT NULL,
+            item_id INTEGER NOT NULL,
+            quantity INTEGER NOT NULL DEFAULT 1 CHECK(quantity >= 1),
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(user_id,item_id),
+            FOREIGN KEY(user_id) REFERENCES users(id),
+            FOREIGN KEY(item_id) REFERENCES arsenal_items(id)
+        )""",
+        """CREATE TABLE IF NOT EXISTS user_notifications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            body TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT 'GENERAL',
+            created_at TEXT NOT NULL,
+            read_at TEXT,
+            FOREIGN KEY(user_id) REFERENCES users(id)
+        )""",
+        """CREATE TABLE IF NOT EXISTS typing_presence (
+            conversation_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(conversation_id,user_id),
+            FOREIGN KEY(conversation_id) REFERENCES message_conversations(id),
+            FOREIGN KEY(user_id) REFERENCES users(id)
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_notifications_user_unread ON user_notifications(user_id,read_at,id)",
+        "CREATE INDEX IF NOT EXISTS idx_economy_ledger_user ON economy_ledger(user_id,id)",
+    )
+    for statement in statements:
+        connection.execute(statement)
+    for tier in range(1, 6):
+        connection.execute(
+            "INSERT INTO arsenal_tier_limits(tier,max_items,updated_at) VALUES(?,?,?) ON CONFLICT(tier) DO NOTHING",
+            (tier, 6-tier, datetime.now(timezone.utc).isoformat(timespec="seconds")),
+        )
+    grade_defaults = {
+        "RECRUTA": (1, 0, 0, 0, 0),
+        "AGENTE": (2, 1, 0, 0, 0),
+        "AGENTE ESPECIAL": (3, 2, 1, 0, 0),
+        "AGENTE CHEFE": (4, 3, 2, 1, 0),
+        "ESPECIALISTA": (5, 4, 3, 2, 1),
+        "SUPERINTENDENTE": (6, 5, 4, 3, 2),
+    }
+    for grade, limits in grade_defaults.items():
+        for tier, max_items in enumerate(limits, start=1):
+            connection.execute(
+                "INSERT INTO arsenal_grade_tier_limits(credit_grade,tier,max_items,updated_at) VALUES(?,?,?,?) ON CONFLICT(credit_grade,tier) DO NOTHING",
+                (grade, tier, max_items, datetime.now(timezone.utc).isoformat(timespec="seconds")),
+            )
+
+
+def _add_standalone_missions_and_loadout_presets(connection, _is_postgres):
+    connection.execute("""CREATE TABLE IF NOT EXISTS standalone_missions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL,
+        danger TEXT NOT NULL,
+        threats TEXT NOT NULL DEFAULT '',
+        recommended_team TEXT NOT NULL DEFAULT '',
+        intel TEXT NOT NULL DEFAULT '',
+        inferential_report TEXT NOT NULL DEFAULT '',
+        rewards TEXT NOT NULL DEFAULT '',
+        relocation_risk TEXT NOT NULL DEFAULT 'LOW',
+        status TEXT NOT NULL DEFAULT 'AVAILABLE',
+        created_by INTEGER,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(created_by) REFERENCES users(id)
+    )""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS user_loadout_presets (
+        user_id INTEGER NOT NULL,
+        item_id INTEGER NOT NULL,
+        quantity INTEGER NOT NULL DEFAULT 1 CHECK(quantity >= 1),
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY(user_id,item_id),
+        FOREIGN KEY(user_id) REFERENCES users(id),
+        FOREIGN KEY(item_id) REFERENCES arsenal_items(id)
+    )""")
+
+
+def _normalize_recon_costs(connection, _is_postgres):
+    # Recon is a single BP action across auto, manual, and faction-wide scans.
+    connection.execute(
+        "UPDATE operation_settings SET value=1 WHERE key IN ('auto_recon_cost','manual_recon_cost')"
+    )
+
+
+def _add_mission_enemy_registry_and_recon_fields(connection, is_postgres):
+    """Structured enemy register, recon counts, and Discord image metadata."""
+    connection.execute("""CREATE TABLE IF NOT EXISTS enemy_registry (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        category TEXT NOT NULL DEFAULT 'ARMED',
+        equipment TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '',
+        created_by INTEGER,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(created_by) REFERENCES users(id)
+    )""")
+    additions = {
+        "operation_mission_bank": {
+            "enemy_entries_json": "TEXT NOT NULL DEFAULT '[]'",
+            "recon_vehicle_count": "INTEGER NOT NULL DEFAULT 0",
+            "recon_armed_count": "INTEGER NOT NULL DEFAULT 0",
+            "recon_superhuman_count": "INTEGER NOT NULL DEFAULT 0",
+            "image_url": "TEXT NOT NULL DEFAULT ''",
+            "thumbnail_url": "TEXT NOT NULL DEFAULT ''",
+        },
+        "map_missions": {
+            "enemy_entries_json": "TEXT NOT NULL DEFAULT '[]'",
+            "recon_vehicle_count": "INTEGER NOT NULL DEFAULT 0",
+            "recon_armed_count": "INTEGER NOT NULL DEFAULT 0",
+            "recon_superhuman_count": "INTEGER NOT NULL DEFAULT 0",
+            "image_url": "TEXT NOT NULL DEFAULT ''",
+            "thumbnail_url": "TEXT NOT NULL DEFAULT ''",
+        },
+        "standalone_missions": {
+            "enemy_entries_json": "TEXT NOT NULL DEFAULT '[]'",
+            "recon_vehicle_count": "INTEGER NOT NULL DEFAULT 0",
+            "recon_armed_count": "INTEGER NOT NULL DEFAULT 0",
+            "recon_superhuman_count": "INTEGER NOT NULL DEFAULT 0",
+            "image_url": "TEXT NOT NULL DEFAULT ''",
+            "thumbnail_url": "TEXT NOT NULL DEFAULT ''",
+        },
+        "operations": {"leader_npc_id": "INTEGER"},
+    }
+    for table, wanted in additions.items():
+        if is_postgres:
+            columns = {row["column_name"] for row in connection.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=?", (table,)
+            ).fetchall()}
+        else:
+            columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})").fetchall()}
+        for column, declaration in wanted.items():
+            if column not in columns:
+                connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_enemy_registry_name ON enemy_registry(name)")
+    connection.execute("INSERT INTO operation_settings(key,value) VALUES('relocation_extreme_chance',90) ON CONFLICT(key) DO NOTHING")
+    # The previous build exposed a separate standalone-mission bucket. Fold those
+    # records into the global template bank so every mission can later be bound
+    # to whichever plot is reconned.
+    connection.execute("""INSERT INTO operation_mission_bank
+        (title,description,danger,threats,recommended_team,intel,rewards,relocation_risk,
+         inferential_report,created_by,created_at,enemy_entries_json,recon_vehicle_count,
+         recon_armed_count,recon_superhuman_count,image_url,thumbnail_url)
+        SELECT s.title,s.description,s.danger,s.threats,s.recommended_team,s.intel,s.rewards,
+               s.relocation_risk,s.inferential_report,s.created_by,s.created_at,s.enemy_entries_json,
+               s.recon_vehicle_count,s.recon_armed_count,s.recon_superhuman_count,s.image_url,s.thumbnail_url
+        FROM standalone_missions s WHERE NOT EXISTS (
+            SELECT 1 FROM operation_mission_bank b WHERE b.title=s.title AND b.description=s.description
+        )""")
+
+
+def _add_presence_and_unique_template_binding(connection, is_postgres):
+    """Track active sessions and keep each global mission template bound once."""
+    connection.execute("""CREATE TABLE IF NOT EXISTS user_presence (
+        user_id INTEGER PRIMARY KEY,
+        last_seen DOUBLE PRECISION NOT NULL,
+        FOREIGN KEY(user_id) REFERENCES users(id)
+    )""")
+    if is_postgres:
+        columns = {row["column_name"] for row in connection.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='map_missions'").fetchall()}
+    else:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(map_missions)").fetchall()}
+    if "template_id" not in columns:
+        connection.execute("ALTER TABLE map_missions ADD COLUMN template_id INTEGER")
+    # Old builds could copy one template to several plots. Keep the oldest active
+    # copy and deactivate duplicate copies of that same global template.
+    connection.execute("""UPDATE map_missions SET active=0
+        WHERE active=1 AND EXISTS (
+            SELECT 1 FROM map_missions older
+            JOIN operation_mission_bank b ON b.title=older.title AND b.description=older.description
+            WHERE older.id<map_missions.id AND older.active=1
+              AND older.title=map_missions.title AND older.description=map_missions.description
+              AND b.title=map_missions.title AND b.description=map_missions.description)""")
+    # Link legacy copies back to a bank template where the match is unambiguous.
+    connection.execute("""UPDATE map_missions SET template_id=(
+        SELECT MIN(b.id) FROM operation_mission_bank b
+        WHERE b.title=map_missions.title AND b.description=map_missions.description)
+        WHERE template_id IS NULL AND EXISTS (
+        SELECT 1 FROM operation_mission_bank b
+        WHERE b.title=map_missions.title AND b.description=map_missions.description)""")
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_user_presence_last_seen ON user_presence(last_seen)")
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_map_missions_template_active ON map_missions(template_id,active)")
+    # Historical custom colors were allowed on every owner type in earlier builds.
+    # Keep customization only on plots currently conquered by LSH.
+    connection.execute("UPDATE map_plots SET custom_color=NULL WHERE owner<>'LSH' AND custom_color IS NOT NULL")
+
+
 MIGRATIONS = (
     Migration(1, "create_initial_schema", _create_initial_schema),
     Migration(
@@ -610,6 +870,12 @@ MIGRATIONS = (
     Migration(4, "upgrade_operation_rules_and_admin_tools", _upgrade_operations_schema),
     Migration(5, "add_squads_messages_and_interventions", _add_squads_messaging_and_interventions),
     Migration(6, "add_mission_resolution_and_message_retention", _add_mission_resolution_and_message_retention),
+    Migration(7, "expand_mission_bank_briefings", _expand_mission_bank_schema),
+    Migration(8, "add_resources_arsenal_notifications", _add_resources_arsenal_notifications),
+    Migration(9, "normalize_recon_costs_to_one_bp", _normalize_recon_costs),
+    Migration(10, "standalone_missions_and_standard_loadout_presets", _add_standalone_missions_and_loadout_presets),
+    Migration(11, "enemy_registry_structured_recon_and_npc_leaders", _add_mission_enemy_registry_and_recon_fields),
+    Migration(12, "online_presence_and_unique_mission_template_binding", _add_presence_and_unique_template_binding),
 )
 
 

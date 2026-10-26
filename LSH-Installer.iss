@@ -1,5 +1,5 @@
 #define AppName "LSH DATA BANK"
-#define AppVersion "10.0.8"
+#define AppVersion "10.0.22"
 #define AppPublisher "LSH"
 
 [Setup]
@@ -42,7 +42,7 @@ begin
   Result := True;
   if not RegQueryStringValue(
     HKCU,
-    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{A35410A2-48C2-4AF9-9C05-643761D5612E}_is1',
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{C0A7F24A-52EC-4C4B-95CE-7A8722BAE310}_is1',
     'InstallLocation',
     PreviousLocation
   ) then

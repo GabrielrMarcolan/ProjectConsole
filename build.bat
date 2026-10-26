@@ -1,6 +1,12 @@
 @echo off
-setlocal
+setlocal EnableExtensions
 pushd "%~dp0" || exit /b 1
+
+echo.
+echo ==========================================
+echo       LSH DATA BANK BUILD SYSTEM
+echo ==========================================
+echo.
 
 where python >nul 2>&1
 if errorlevel 1 (
@@ -8,52 +14,89 @@ if errorlevel 1 (
     goto :failed
 )
 
+if not exist "LSH.spec" (
+    echo ERROR: LSH.spec was not found.
+    goto :failed
+)
+if not exist "LSH-Installer.iss" (
+    echo ERROR: LSH-Installer.iss was not found.
+    goto :failed
+)
+if not exist "root.crt" (
+    echo ERROR: root.crt was not found. Restore the PostgreSQL CA bundle before building.
+    goto :failed
+)
+
+echo [1/5] Checking app and installer versions...
+python check_version.py
+if errorlevel 1 goto :failed
+
+echo.
+echo [2/5] Running tests...
 python -m unittest discover -s tests
 if errorlevel 1 (
-    echo ERROR: Tests failed; build stopped.
+    echo ERROR: Tests failed. Build cancelled.
     goto :failed
 )
 
-python -m PyInstaller --noconfirm --clean LSH.spec
-if errorlevel 1 (
-    echo ERROR: PyInstaller failed.
-    goto :failed
-)
-
-if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" (
-    set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
-)
+set "ISCC="
+if exist "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
+if not defined ISCC if exist "%ProgramFiles%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
+if not defined ISCC if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
 if not defined ISCC (
     for /f "delims=" %%I in ('where ISCC.exe 2^>nul') do if not defined ISCC set "ISCC=%%I"
 )
 if not defined ISCC (
     echo ERROR: Inno Setup 6 compiler ISCC.exe was not found.
-    echo Install Inno Setup 6 or add ISCC.exe to PATH, then retry.
+    echo Install Inno Setup 6 from https://jrsoftware.org/isdl.php
     goto :failed
 )
+echo Found Inno Setup compiler: "%ISCC%"
 
-"%ISCC%" LSH-Installer.iss
+if not exist "dist" mkdir "dist"
+if exist "dist\LSH.exe" del /f /q "dist\LSH.exe"
+if exist "dist\LSH-Setup.exe" del /f /q "dist\LSH-Setup.exe"
+
+echo.
+echo [3/5] Building LSH.exe...
+python -m PyInstaller --noconfirm --clean LSH.spec
 if errorlevel 1 (
-    echo ERROR: Inno Setup failed.
+    echo ERROR: PyInstaller failed.
     goto :failed
 )
-
 if not exist "dist\LSH.exe" (
-    echo ERROR: dist\LSH.exe was not created.
-    goto :failed
-)
-if not exist "dist\LSH-Setup.exe" (
-    echo ERROR: dist\LSH-Setup.exe was not created.
+    echo ERROR: PyInstaller did not create dist\LSH.exe.
     goto :failed
 )
 
 echo.
-echo Build complete:
-echo   dist\LSH.exe
-echo   dist\LSH-Setup.exe
+echo [4/5] Compiling LSH-Setup.exe...
+"%ISCC%" /Qp "LSH-Installer.iss"
+if errorlevel 1 (
+    echo ERROR: Inno Setup failed to compile LSH-Setup.exe.
+    goto :failed
+)
+if not exist "dist\LSH-Setup.exe" (
+    echo ERROR: Inno Setup returned without creating dist\LSH-Setup.exe.
+    echo Check OutputDir and OutputBaseFilename in LSH-Installer.iss.
+    goto :failed
+)
+
+echo.
+echo [5/5] Verifying output files...
+echo Application: dist\LSH.exe
+echo Installer:   dist\LSH-Setup.exe
+echo Version:     app and installer version check passed
+
+echo.
+echo BUILD SUCCESS - both files were generated.
 popd
+pause
 exit /b 0
 
 :failed
+echo.
+echo BUILD FAILED. Read the error above. No success is reported unless both files exist.
 popd
+pause
 exit /b 1

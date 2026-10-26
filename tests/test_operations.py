@@ -45,6 +45,80 @@ class OperationServiceTests(unittest.TestCase):
             self.admin_id,
         )
 
+    def test_enemy_registry_and_structured_mission_template_are_snapshotted(self):
+        enemy_id = self.service.save_enemy("Homem armado", "ARMED", "Glock 17", "Possible accomplice", self.admin_id)
+        template_id = self.service.create_bank_mission(
+            "Resgate: Elfo Negro", "Recover the creature", "EXTREME",
+            threats="Armed criminals.", recommended_team="Invasion squad",
+            intel="Two vehicles seen.", rewards="DATA=2", actor_id=self.admin_id,
+            relocation_risk="EXTREME", enemy_ids=[enemy_id], recon_vehicle_count=1,
+            recon_armed_count=2, recon_superhuman_count=1,
+            image_url="https://example.com/mission.png", thumbnail_url="https://example.com/icon.png",
+        )
+        detail = self.service.bank_mission_details(template_id)
+        self.assertEqual(detail["danger"], "EXTREME")
+        self.assertEqual(detail["recon_armed_count"], 2)
+        self.assertIn("Homem armado", detail["enemy_entries_json"])
+        self.assertEqual(detail["image_url"], "https://example.com/mission.png")
+
+    def test_global_template_is_bound_once_and_published_as_auto_recon(self):
+        template_id = self.service.create_bank_mission(
+            "Global template", "This template can appear on any plot", "MEDIUM",
+            actor_id=self.admin_id,
+        )
+        operation_id = self.service.start_operation("Template assignment", [self.player_id], self.admin_id)
+        with self.db.connect() as con:
+            bound = con.execute("SELECT id,plot_id FROM map_missions WHERE template_id=? AND active=1", (template_id,)).fetchall()
+        self.assertEqual(len(bound), 1)
+        mission = self.service.mission_details_for_plot(bound[0]["plot_id"])
+        self.assertEqual(mission["title"], "Global template")
+        briefing = self.service.operation_briefing_missions(operation_id)
+        self.assertTrue(any(row["briefing_type"] == "AUTO" for row in briefing))
+
+
+    def test_one_global_template_cannot_be_bound_to_multiple_active_plots(self):
+        template_id = self.service.create_bank_mission(
+            "Unique global template", "Only one live copy", "MEDIUM", actor_id=self.admin_id,
+        )
+        self.service.start_operation("Single binding", [self.player_id], self.admin_id)
+        with self.db.connect() as con:
+            bound = con.execute(
+                "SELECT id,plot_id,template_id FROM map_missions WHERE template_id=? AND active=1",
+                (template_id,),
+            ).fetchall()
+        self.assertEqual(len(bound), 1)
+        self.assertIsNotNone(bound[0]["plot_id"])
+        self.assertEqual(bound[0]["template_id"], template_id)
+
+    def test_direct_message_conversation_includes_other_user_id_for_presence(self):
+        conversation_id = self.service.dm_conversation(self.player_id, self.admin_id)
+        rows = self.service.conversations(self.player_id)
+        direct = next(row for row in rows if int(row["id"]) == conversation_id)
+        self.assertEqual(int(direct["dm_user_id"]), self.admin_id)
+        self.assertEqual(direct["dm_name"], "Game Master")
+
+    def test_presence_heartbeat_marks_user_online_then_offline(self):
+        self.assertNotIn(self.player_id, self.service.online_user_ids())
+        self.service.mark_online(self.player_id)
+        self.assertIn(self.player_id, self.service.online_user_ids())
+        self.service.mark_offline(self.player_id)
+        self.assertNotIn(self.player_id, self.service.online_user_ids())
+
+    def test_plot_color_customization_is_restricted_to_conquered_lsh_plots(self):
+        with self.assertRaises(PermissionError):
+            self.service.update_plot_details(self.plot_ids[1], "North", "#123456", self.admin_id)
+        self.service.update_plot_details(self.plot_ids[0], "Base", "#123456", self.admin_id)
+        plot = next(row for row in self.service.list_plots(include_unrevealed=True) if row["id"] == self.plot_ids[0])
+        self.assertEqual(plot["custom_color"], "#123456")
+
+    def test_npc_can_be_selected_as_operation_leader(self):
+        self.service.set_npc_points("Field Commander", 3, self.admin_id)
+        npc_id = next(row["id"] for row in self.service.npc_point_balances() if row["name"] == "Field Commander")
+        operation_id = self.service.start_operation("NPC command", [self.player_id], self.admin_id, leader_npc_id=npc_id)
+        active = self.service.active_operation()
+        self.assertEqual(active["id"], operation_id)
+        self.assertEqual(active["leader_npc"]["display_name"], "Field Commander")
+
     def test_plot_adjacency_detects_shared_and_nearby_edges(self):
         self.assertTrue(plots_are_adjacent(
             [(10, 10), (20, 10), (20, 20), (10, 20)],
@@ -68,6 +142,53 @@ class OperationServiceTests(unittest.TestCase):
         self.service.start_operation("Manual adjacency", [self.player_id], self.admin_id)
         result = self.service.recon(far_plot, self.player_id)
         self.assertTrue(result["queued"])
+
+    def test_structured_mission_rewards_are_granted_to_present_players_once(self):
+        self.service.create_mission(
+            self.plot_ids[1], "Data Recovery", "Recover the archive", "LOW",
+            rewards="RESOURCES=5;DATA=3", actor_id=self.admin_id,
+        )
+        self.service.start_operation("Reward operation", [self.player_id], self.admin_id)
+        # The operation start may system-recon the adjacent mission; if not, do a manual recon.
+        try:
+            result = self.service.complete_mission(self.plot_ids[1], self.player_id, True)
+        except ValueError as exc:
+            if "Recon the mission" not in str(exc):
+                raise
+            self.service.recon(self.plot_ids[1], self.player_id)
+            result = self.service.complete_mission(self.plot_ids[1], self.player_id, True)
+        self.assertTrue(result["success"])
+        balance = self.service.economy_balances(self.player_id)
+        self.assertEqual((balance["resources_balance"], balance["data_balance"]), (5, 3))
+        self.assertEqual(self.service.unread_notification_count(self.player_id), 1)
+        with self.assertRaisesRegex(ValueError, "already been completed"):
+            self.service.complete_mission(self.plot_ids[1], self.player_id, True)
+        balance = self.service.economy_balances(self.player_id)
+        self.assertEqual((balance["resources_balance"], balance["data_balance"]), (5, 3))
+
+    def test_unspent_player_points_expire_when_operation_closes(self):
+        self.service.start_operation("Point expiry", [self.player_id], self.admin_id)
+        self.assertEqual(self.service.point_balances()[0]["balance"], 1)
+        self.service.set_npc_points("Test NPC", 4, self.admin_id)
+        self.service.close_operation(self.admin_id)
+        self.assertEqual(self.service.point_balances()[0]["balance"], 0)
+        # NPC balances are explicitly configured by the GM and are not player BP awards.
+        self.assertEqual(self.service.npc_point_balances()[0]["balance"], 4)
+
+    def test_new_operation_resets_legacy_unspent_points_before_award(self):
+        with self.db.connect() as con:
+            con.execute(
+                "INSERT INTO operation_points(user_id,balance) VALUES(?,7) "
+                "ON CONFLICT(user_id) DO UPDATE SET balance=7",
+                (self.player_id,),
+            )
+        self.service.start_operation("No carryover", [self.player_id], self.admin_id)
+        self.assertEqual(self.service.point_balances()[0]["balance"], 1)
+
+    def test_start_operation_rejects_second_active_operation(self):
+        self.service.start_operation("First operation", [self.player_id], self.admin_id)
+        with self.assertRaisesRegex(ValueError, "Close the active operation"):
+            self.service.start_operation("Duplicate operation", [self.player_id], self.admin_id)
 
     def test_new_plot_names_are_sequential_numbers(self):
         self.assertEqual(self.service.next_plot_name(), "1")
@@ -174,6 +295,7 @@ class OperationServiceTests(unittest.TestCase):
         self.service.set_npc_points("Field Contact", 7, self.admin_id)
         npc = self.service.npc_point_balances()[0]
         self.assertEqual((npc["name"], npc["balance"]), ("Field Contact", 7))
+        self.service.set_owner(self.plot_ids[1], "LSH", self.admin_id)
         self.service.update_plot_details(
             self.plot_ids[1], "North District", "#FF69B4", self.admin_id
         )
@@ -183,6 +305,33 @@ class OperationServiceTests(unittest.TestCase):
         )
         self.assertEqual(plot["name"], "North District")
         self.assertEqual(plot["custom_color"], "#FF69B4")
+
+    def test_plot_rename_rejects_case_insensitive_duplicate_with_clear_error(self):
+        with self.assertRaisesRegex(ValueError, "case-insensitive"):
+            self.service.update_plot_details(
+                self.plot_ids[1], "bAsE", "", self.admin_id
+            )
+
+    def test_unused_plot_can_be_deleted_and_its_adjacency_is_removed(self):
+        far_plot = self.service.create_plot(
+            "Temporary", [(100, 100), (120, 100), (120, 120), (100, 120)], self.admin_id
+        )
+        self.service.set_manual_adjacency(far_plot, self.plot_ids[0], self.admin_id)
+        self.service.delete_plot(far_plot, self.admin_id)
+        self.assertNotIn(
+            far_plot,
+            [plot["id"] for plot in self.service.list_plots(include_unrevealed=True)],
+        )
+        self.assertNotIn(far_plot, self.service.manual_adjacency(self.plot_ids[0]))
+
+    def test_plot_with_mission_cannot_be_deleted_to_preserve_history(self):
+        self._mission(self.plot_ids[1])
+        with self.assertRaisesRegex(ValueError, "map missions"):
+            self.service.delete_plot(self.plot_ids[1], self.admin_id)
+        self.assertTrue(any(
+            plot["id"] == self.plot_ids[1]
+            for plot in self.service.list_plots(include_unrevealed=True)
+        ))
 
     def test_only_operation_attendees_can_see_operation_intel(self):
         spectator_id = self.db.create_user(
@@ -277,7 +426,8 @@ class OperationServiceTests(unittest.TestCase):
         with patch("app.operations.random.shuffle", side_effect=lambda rows: None):
             self.service.start_operation("Friday session", [self.player_id], self.admin_id)
         plots = self.service.government_intervention(self.admin_id)
-        self.assertEqual(len(plots), 2)
+        # Interventions may target neutral plots only, never already government-owned plots.
+        self.assertEqual(len(plots), 1)
         north = next(plot for plot in self.service.list_plots(include_unrevealed=True)
                      if plot["id"] == self.plot_ids[1])
         self.assertEqual(north["owner"], "GOVERNMENT")
@@ -298,7 +448,7 @@ class OperationServiceTests(unittest.TestCase):
         north = next(plot for plot in self.service.list_plots(viewer_id=self.player_id)
                      if plot["id"] == self.plot_ids[1])
         self.assertTrue(north["mission"]["system_recon"])
-        self.assertEqual(north["mission"]["intel_level"], "SYSTEM")
+        self.assertEqual(north["mission"]["intel_level"], "AUTO")
 
     def test_manual_recon_reveals_current_government_intervention(self):
         self.service.save_settings({"government_interventions_per_operation": 1}, self.admin_id)
@@ -523,6 +673,90 @@ class OperationServiceTests(unittest.TestCase):
             self.service.create_plot(
                 "Crossing", [(10, 10), (30, 30), (10, 30), (30, 10)], self.admin_id
             )
+
+
+    def test_faction_recon_reveals_all_enemy_plots_without_adjacency(self):
+        far_enemy = self.service.create_plot(
+            "Far Enemy", [(300, 300), (320, 300), (320, 320), (300, 320)], self.admin_id
+        )
+        self.service.set_owner(far_enemy, "ENEMY", self.admin_id)
+        self.service.save_settings({"manual_recon_cost": 1}, self.admin_id)
+        self.service.start_operation("Faction recon", [self.player_id], self.admin_id)
+        result = self.service.faction_recon("ENEMY", self.player_id)
+        self.assertGreaterEqual(result["plots_revealed"], 2)
+        plots = self.service.list_plots(viewer_id=self.player_id)
+        owners = {plot["id"]: plot["owner"] for plot in plots}
+        self.assertEqual(owners[self.plot_ids[2]], "ENEMY")
+        self.assertEqual(owners[far_enemy], "ENEMY")
+
+    def test_group_creator_can_delete_group_and_member_can_leave(self):
+        other_id = self.db.create_user("other", "Other", "secure-password-789", rank="AGENTE")
+        group_id = self.service.create_group_chat("Test group", self.player_id, [other_id])
+        self.service.leave_conversation(group_id, other_id)
+        self.assertEqual(len(self.service.conversation_members(group_id, self.player_id)), 1)
+        self.service.delete_conversation(group_id, self.player_id)
+        self.assertFalse(any(int(row["id"]) == group_id for row in self.service.conversations(self.player_id)))
+    def test_mission_bank_carries_relocation_risk_and_inferential_report_into_operation(self):
+        self.service.create_bank_mission(
+            "Resgate: Elfo Negro", "Rescue briefing", "HIGH", "Armed hostiles",
+            "Recon squad", "Vehicle seen near warehouse", "Research data",
+            self.admin_id, relocation_risk="HIGH",
+            inferential_report="The subject is likely being moved before dawn.",
+        )
+        self.service.start_operation("Structured mission", [self.player_id], self.admin_id)
+        plot = next(p for p in self.service.list_plots(viewer_id=self.player_id) if p["mission"])
+        self.assertEqual(plot["mission"]["relocation_risk"], "HIGH")
+        # Inference is intentionally withheld from the system briefing until manual recon.
+        self.assertNotIn("inferential_report", plot["mission"])
+        self.service.close_operation(self.admin_id)
+
+    def test_manual_recon_reveals_inferential_report(self):
+        self.service.create_mission(
+            self.plot_ids[1], "Evidence review", "Inspect the site", "MEDIUM",
+            intel="A vehicle left the scene", rewards="Research Data", relocation_risk="MEDIUM",
+            actor_id=self.admin_id,
+            inferential_report="The target was likely transferred to the northern facility.",
+        )
+        self.service.save_settings({"manual_recon_cost": 1}, self.admin_id)
+        self.service.start_operation("Inference test", [self.player_id], self.admin_id)
+        with patch("app.operations.random.randrange", return_value=99):
+            self.service.recon(self.plot_ids[1], self.player_id, manual=True)
+        plot = next(p for p in self.service.list_plots(viewer_id=self.player_id)
+                    if p["id"] == self.plot_ids[1])
+        self.assertEqual(
+            plot["mission"]["inferential_report"],
+            "The target was likely transferred to the northern facility.",
+        )
+
+    def test_deleting_squad_removes_conversation_before_squad_foreign_key_parent(self):
+        member_ids = [self.player_id]
+        squad_id = self.service.create_squad("Delete Me", self.admin_id, member_ids, self.player_id)
+        with self.db.connect() as con:
+            conversation = con.execute(
+                "SELECT id FROM message_conversations WHERE squad_id=?", (squad_id,)
+            ).fetchone()
+        self.assertIsNotNone(conversation)
+        self.service.delete_conversation(int(conversation["id"]), self.admin_id)
+        with self.db.connect() as con:
+            self.assertIsNone(con.execute("SELECT id FROM operation_squads WHERE id=?", (squad_id,)).fetchone())
+            self.assertIsNone(con.execute("SELECT id FROM message_conversations WHERE id=?", (conversation["id"],)).fetchone())
+
+    def test_manual_and_faction_recon_always_cost_one_bp_even_with_legacy_setting(self):
+        self.service.save_settings({"manual_recon_cost": 9}, self.admin_id)
+        self.service.create_mission(
+            self.plot_ids[1], "One BP mission", "Briefing", "LOW", actor_id=self.admin_id
+        )
+        self.service.start_operation("Recon fixed cost", [self.player_id], self.admin_id)
+        result = self.service.recon(self.plot_ids[1], self.player_id, manual=True)
+        self.assertEqual(result["cost"], 1)
+
+    def test_government_intervention_never_targets_non_neutral_plots(self):
+        self.service.set_owner(self.plot_ids[1], "GOVERNMENT", self.admin_id)
+        self.service.set_owner(self.plot_ids[2], "ENEMY", self.admin_id)
+        self.service.save_settings({"government_interventions_per_operation": 5}, self.admin_id)
+        self.service.start_operation("Neutral-only intervention", [self.player_id], self.admin_id)
+        selected = self.service.government_intervention(self.admin_id)
+        self.assertTrue(all(row["id"] not in (self.plot_ids[1], self.plot_ids[2]) for row in selected))
 
 
 if __name__ == "__main__":

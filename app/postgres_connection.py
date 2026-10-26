@@ -6,9 +6,10 @@ import shutil
 import socket
 import ssl
 import sys
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 
 KEYRING_SERVICE = "LSH DATA BANK PostgreSQL"
@@ -162,27 +163,69 @@ def _is_installed_root_certificate(path):
         return False
 
 
-def postgresql_tcp_diagnostic(host, port, timeout=3):
+def _tailscale_cli():
+    """Find the Tailscale CLI without requiring it to be added to PATH."""
+    found = shutil.which("tailscale") or shutil.which("tailscale.exe")
+    if found:
+        return found
+    if os.name == "nt":
+        candidates = (
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe",
+            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Tailscale" / "tailscale.exe",
+        )
+        return str(next((candidate for candidate in candidates if candidate.is_file()), "")) or None
+    return None
+
+
+def _wake_tailscale_peer(host, timeout=4):
+    """Ask Tailscale to establish/refresh a peer path before declaring it offline."""
+    if not str(host).lower().endswith(".ts.net"):
+        return False
+    cli = _tailscale_cli()
+    if not cli:
+        return False
     try:
-        with socket.create_connection((host, int(port)), timeout=timeout):
-            return ""
-    except socket.gaierror:
-        return (
-            f"Cannot resolve {host}. Check the Tailscale DNS name and make sure this PC "
-            "is signed in to the authorized tailnet."
+        result = subprocess.run(
+            [cli, "ping", "--timeout=4s", str(host)],
+            capture_output=True, text=True, timeout=max(2, int(timeout) + 1), check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
         )
-    except (TimeoutError, socket.timeout):
-        return (
-            f"No response from {host}:{port}. Check that Tailscale is connected and the "
-            "database host/firewall allows inbound TCP on this port."
-        )
-    except ConnectionRefusedError:
-        return (
-            f"{host} is reachable, but TCP {port} is refusing connections. Check the "
-            "PostgreSQL service and its listening address/port."
-        )
-    except (OSError, ValueError):
-        return f"Could not connect to {host}:{port}. Check the Tailscale route and host firewall."
+        return result.returncode == 0
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+
+
+def postgresql_tcp_diagnostic(host, port, timeout=3):
+    """Check TCP and automatically nudge a sleeping Tailscale peer once on failure."""
+    def attempt():
+        try:
+            with socket.create_connection((host, int(port)), timeout=timeout):
+                return ""
+        except socket.gaierror:
+            return (
+                f"Cannot resolve {host}. Check the Tailscale DNS name and make sure this PC "
+                "is signed in to the authorized tailnet."
+            )
+        except (TimeoutError, socket.timeout):
+            return (
+                f"No response from {host}:{port}. Check that Tailscale is connected and the "
+                "database host/firewall allows inbound TCP on this port."
+            )
+        except ConnectionRefusedError:
+            return (
+                f"{host} is reachable, but TCP {port} is refusing connections. Check the "
+                "PostgreSQL service and its listening address/port."
+            )
+        except (OSError, ValueError):
+            return f"Could not connect to {host}:{port}. Check the Tailscale route and host firewall."
+
+    error = attempt()
+    if error and str(host).lower().endswith(".ts.net"):
+        _wake_tailscale_peer(host)
+        # The CLI may take a moment to discover/activate the route. Retry once; never
+        # loop indefinitely or hide the underlying DNS/TCP/TLS/authentication failure.
+        error = attempt()
+    return error
 
 
 def saved_connection_settings():
@@ -238,6 +281,29 @@ def save_connection_settings(host, port, database, username, password, sslmode, 
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(settings, ensure_ascii=False), encoding="utf-8")
     os.replace(temporary, path)
+
+
+def forget_connection_settings(username=""):
+    """Remove the persisted connection profile and its stored password."""
+    path = _settings_path()
+    try:
+        if path.exists():
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            username = username or str(saved.get("username", ""))
+    except (OSError, json.JSONDecodeError, TypeError):
+        pass
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        raise ValueError("Saved PostgreSQL parameters could not be removed.") from exc
+    if username:
+        try:
+            import keyring
+            keyring.delete_password(KEYRING_SERVICE, username)
+        except Exception:
+            # Removing the profile is sufficient to stop automatic use; stale keyring
+            # entries are not referenced by any saved connection configuration.
+            pass
 
 
 class PostgreSQLConnectionError(RuntimeError):
@@ -347,6 +413,16 @@ def check_postgresql_connection(environ=None, timeout=5):
         raise ValueError(
             f"The CA certificate at {sslrootcert} is missing, unreadable, or not a valid PEM certificate bundle."
         )
+    try:
+        parsed = urlsplit(dsn)
+        host = parsed.hostname or ""
+        port = parsed.port or 5432
+    except ValueError:
+        host, port = "", 5432
+    if host.lower().endswith(".ts.net"):
+        network_error = postgresql_tcp_diagnostic(host, port, timeout=min(3, timeout))
+        if network_error:
+            raise PostgreSQLConnectionError(network_error)
 
     try:
         import psycopg

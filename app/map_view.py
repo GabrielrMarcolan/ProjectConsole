@@ -9,6 +9,11 @@ from tkinter import messagebox
 from PIL import Image, ImageTk
 
 if __package__:
+    from .discord_webhooks import send_webhook
+else:
+    from discord_webhooks import send_webhook
+
+if __package__:
     from .operations import (
         OWNERS,
         RISKS,
@@ -48,6 +53,50 @@ OWNER_LABELS = {
 }
 
 
+class LSHScrollbar(tk.Canvas):
+    """Compact LSH-themed vertical scrollbar for Windows custom dialogs."""
+    def __init__(self, parent, command, **kwargs):
+        super().__init__(parent, width=12, highlightthickness=0, bd=0,
+                         bg=BACKGROUND, **kwargs)
+        self.command = command
+        self.first, self.last = 0.0, 1.0
+        self.drag_y = None
+        self.thumb_top, self.thumb_bottom = 0, 1
+        self.bind("<Configure>", self._draw)
+        self.bind("<Button-1>", self._press)
+        self.bind("<B1-Motion>", self._drag)
+        self.bind("<ButtonRelease-1>", lambda _e: setattr(self, "drag_y", None))
+
+    def set(self, first, last):
+        self.first, self.last = float(first), float(last)
+        self._draw()
+
+    def _draw(self, _event=None):
+        self.delete("all")
+        height = max(1, self.winfo_height())
+        self.create_rectangle(3, 0, 9, height, fill=PANEL, outline="")
+        span = max(0.08, self.last - self.first)
+        self.thumb_top = int(self.first * height)
+        self.thumb_bottom = min(height, max(self.thumb_top + 22, int((self.first + span) * height)))
+        self.create_rectangle(2, self.thumb_top, 10, self.thumb_bottom,
+                              fill=GREEN_DIM, outline=GREEN_DIM, tags=("thumb",))
+
+    def _press(self, event):
+        if self.thumb_top <= event.y <= self.thumb_bottom:
+            self.drag_y = event.y
+        else:
+            fraction = max(0.0, min(1.0, event.y / max(1, self.winfo_height())))
+            self.command("moveto", fraction)
+            self.drag_y = event.y
+
+    def _drag(self, event):
+        if self.drag_y is None:
+            return
+        delta = event.y - self.drag_y
+        self.drag_y = event.y
+        self.command("moveto", max(0.0, min(1.0, self.first + delta / max(1, self.winfo_height()))))
+
+
 class MapWindow:
     def __init__(self, parent, database, user, admin_map=False, chrome=None):
         self.parent = parent
@@ -74,6 +123,8 @@ class MapWindow:
         self.npc_var = None
         self.npc_menu = None
         self.npc_ids = {}
+        self.start_operation_button = None
+        self._starting_operation = False
 
         self.window = tk.Toplevel(parent)
         self.window.title(
@@ -86,18 +137,21 @@ class MapWindow:
                 "ADMINISTRATOR MAP" if self.admin_map else "OPERATIONS MAP",
                 resizable=True,
             )
-        width = min(1280, max(900, parent.winfo_screenwidth() - 60))
-        height = min(850, max(640, parent.winfo_screenheight() - 90))
+        width = max(760, min(1280, parent.winfo_screenwidth() - 60))
+        height = max(540, min(850, parent.winfo_screenheight() - 90))
         x = max(0, (parent.winfo_screenwidth() - width) // 2)
         y = max(0, (parent.winfo_screenheight() - height) // 2)
         self.window.geometry(f"{width}x{height}+{x}+{y}")
-        self.window.minsize(min(900, width), min(640, height))
+        self.window.minsize(min(760, width), min(540, height))
         self.window.transient(parent)
         self.window.protocol("WM_DELETE_WINDOW", self.window.destroy)
 
         self._build()
         self.refresh()
-        self.window.after(10000, self._refresh_periodically)
+        try: self.service.mark_online(self.user["id"])
+        except Exception: pass
+        self.window.after(30000, self._presence_heartbeat)
+        self.window.after(3000, self._refresh_periodically)
 
     @classmethod
     def open_messages(cls, parent, database, user, chrome=None):
@@ -117,6 +171,17 @@ class MapWindow:
         window.message_entry = None
         window.open_social_hub()
         return window._social_dialog
+
+    def _option_menu(self, parent, variable, *values):
+        menu = tk.OptionMenu(parent, variable, *values)
+        menu.configure(bg=PANEL_LIGHT, fg=TEXT, activebackground="#26382E",
+                       activeforeground=GREEN, relief="flat", bd=0,
+                       highlightthickness=1, highlightbackground=GREEN_DIM,
+                       font=("Consolas", 9), anchor="w")
+        menu["menu"].configure(bg=PANEL, fg=TEXT, activebackground="#24553D",
+                               activeforeground=GREEN, relief="flat",
+                               font=("Consolas", 9), bd=0)
+        return menu
 
     def _button(self, parent, label, command, color=GREEN):
         return tk.Button(
@@ -151,25 +216,45 @@ class MapWindow:
 
         toolbar = tk.Frame(self.window, bg=BACKGROUND)
         toolbar.pack(fill="x", padx=10, pady=(0, 6))
+        toolbar_grid = tk.Frame(toolbar, bg=BACKGROUND)
+        toolbar_grid.pack(fill="x")
+        toolbar_buttons = [("CENTER MAP", self.center_map, CYAN)]
         if self.admin_map:
             if self.admin:
-                self._button(toolbar, "DRAW PLOT", self.begin_drawing).pack(side="left", padx=5)
-                self._button(toolbar, "STARTER POLYGON", self.make_starter_polygon, CYAN).pack(side="left", padx=5)
-                self._button(toolbar, "SAVE PLOT", self.save_plot).pack(side="left", padx=5)
-                self._button(toolbar, "CANCEL EDIT", self.cancel_drawing, YELLOW).pack(side="left", padx=5)
-                self._button(toolbar, "VIEW GOV PLACEMENTS", self.government_intervention, "#C69AFF").pack(side="left", padx=5)
-                self._button(toolbar, "POINT SETTINGS", self.edit_settings, CYAN).pack(side="right", padx=5)
-                self._button(toolbar, "NPC POINTS", self.edit_npc_points, CYAN).pack(side="right", padx=5)
+                toolbar_buttons.extend([
+                    ("DRAW PLOT", self.begin_drawing, GREEN),
+                    ("STARTER POLYGON", self.make_starter_polygon, CYAN),
+                    ("SAVE PLOT", self.save_plot, GREEN),
+                    ("CANCEL EDIT", self.cancel_drawing, YELLOW),
+                    ("VIEW GOV PLACEMENTS", self.government_intervention, "#C69AFF"),
+                    ("ECONOMY / ARSENAL", self.manage_economy_arsenal, GREEN),
+                    ("NPC POINTS", self.edit_npc_points, CYAN),
+                    ("POINT SETTINGS", self.edit_settings, CYAN),
+                ])
         else:
-            self._button(toolbar, "OPERATIONS", self.list_operations, CYAN).pack(side="left", padx=5)
-            self._button(toolbar, "REQUEST TO JOIN", self.request_operation, CYAN).pack(side="left", padx=5)
-            self._button(toolbar, "LEAVE OPERATION", self.leave_operation, YELLOW).pack(side="left", padx=5)
-            self._button(toolbar, "MESSAGES / SQUADS", self.open_social_hub, GREEN).pack(side="left", padx=5)
+            toolbar_buttons.extend([
+                ("OPERATIONS", self.list_operations, CYAN),
+                ("REQUEST TO JOIN", self.request_operation, CYAN),
+                ("LEAVE OPERATION", self.leave_operation, YELLOW),
+                ("MESSAGES / SQUADS", self.open_social_hub, GREEN),
+                ("MY RESOURCES / LOADOUT", self.open_player_economy, CYAN),
+            ])
             if self.admin:
-                self._button(toolbar, "START OPERATION", self.start_operation, CYAN).pack(side="left", padx=(0, 5))
-                self._button(toolbar, "CLOSE OPERATION", self.close_operation, YELLOW).pack(side="left", padx=5)
-                self._button(toolbar, "ADMIN MAP", self.open_admin_map, CYAN).pack(side="left", padx=5)
-                self._button(toolbar, "JOIN REQUESTS", self.review_operation_requests, YELLOW).pack(side="right", padx=5)
+                toolbar_buttons.extend([
+                    ("START OPERATION", self.start_operation, CYAN),
+                    ("CLOSE OPERATION", self.close_operation, YELLOW),
+                    ("ADMIN MAP", self.open_admin_map, CYAN),
+                    ("JOIN REQUESTS", self.review_operation_requests, YELLOW),
+                ])
+        toolbar_columns = 4
+        for column in range(toolbar_columns):
+            toolbar_grid.columnconfigure(column, weight=1, uniform="toolbar")
+        for index, (label, command, color) in enumerate(toolbar_buttons):
+            button = self._button(toolbar_grid, label, command, color)
+            button.grid(row=index // toolbar_columns, column=index % toolbar_columns,
+                        sticky="ew", padx=3, pady=2)
+            if label == "START OPERATION":
+                self.start_operation_button = button
 
         body = tk.Frame(self.window, bg=BACKGROUND)
         body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
@@ -207,6 +292,7 @@ class MapWindow:
         )
         self._render_map()
         self.canvas.bind("<Button-1>", self.on_map_click)
+        self.canvas.bind("<Double-Button-1>", self.delete_polygon_vertex)
         self.canvas.bind("<B1-Motion>", self.on_map_drag)
         self.canvas.bind("<ButtonRelease-1>", self.on_map_release)
         self.canvas.bind("<MouseWheel>", self.on_mouse_wheel)
@@ -216,10 +302,22 @@ class MapWindow:
         self.canvas.bind("<B2-Motion>", self._pan_motion_event)
         self.canvas.bind("<ButtonPress-3>", self._right_press_event)
         self.canvas.bind("<B3-Motion>", self._right_motion_event)
+        self.canvas.bind("<Double-Button-3>", self._delete_plot_by_double_right_click)
 
-        side = tk.Frame(body, bg=PANEL, width=260, padx=12, pady=12)
-        side.grid(row=0, column=1, sticky="ns")
-        side.grid_propagate(False)
+        side_shell = tk.Frame(body, bg=PANEL, width=282)
+        side_shell.grid(row=0, column=1, sticky="ns")
+        side_shell.grid_propagate(False)
+        side_canvas = tk.Canvas(side_shell, bg=PANEL, width=280, highlightthickness=0, bd=0)
+        side_scrollbar = LSHScrollbar(side_shell, command=side_canvas.yview)
+        side_canvas.configure(yscrollcommand=side_scrollbar.set)
+        side_scrollbar.pack(side="right", fill="y")
+        side_canvas.pack(side="left", fill="both", expand=True)
+        side = tk.Frame(side_canvas, bg=PANEL, width=260, padx=12, pady=12)
+        side_window = side_canvas.create_window((0, 0), window=side, anchor="nw", tags=("side-content",))
+        side.bind("<Configure>", lambda _event: side_canvas.configure(scrollregion=side_canvas.bbox("all")))
+        side_canvas.bind("<Configure>", lambda event: side_canvas.itemconfigure(side_window, width=event.width))
+        side_canvas.bind("<MouseWheel>", lambda event: side_canvas.yview_scroll(-1 if event.delta > 0 else 1, "units"))
+        side.bind("<MouseWheel>", lambda event: side_canvas.yview_scroll(-1 if event.delta > 0 else 1, "units"))
         tk.Label(side, text="SELECTED PLOT", bg=PANEL, fg=CYAN,
                  font=("Consolas", 10, "bold")).pack(anchor="w")
         self.plot_label = tk.Label(side, text="Click a plot to inspect it.",
@@ -228,7 +326,7 @@ class MapWindow:
         self.plot_label.pack(fill="x", anchor="w", pady=(6, 10))
 
         if self.admin_map:
-            self._button(side, "CREATE MISSION", self.create_mission, CYAN).pack(fill="x", pady=3)
+            self._button(side, "MISSION AUTHORING", self.create_bank_mission, CYAN).pack(fill="x", pady=3)
             self._button(side, "MISSION BANK", self.create_bank_mission, CYAN).pack(fill="x", pady=3)
             self._button(side, "EDIT BOUNDARY", self.edit_boundary, YELLOW).pack(fill="x", pady=3)
             self._button(side, "RENAME / COLOR", self.edit_plot_details, CYAN).pack(fill="x", pady=3)
@@ -236,7 +334,7 @@ class MapWindow:
             owner_frame = tk.Frame(side, bg=PANEL)
             owner_frame.pack(fill="x", pady=(8, 3))
             self.owner_var = tk.StringVar(value="LSH")
-            tk.OptionMenu(owner_frame, self.owner_var, *OWNERS).pack(side="left", fill="x", expand=True)
+            self._option_menu(owner_frame, self.owner_var, *OWNERS).pack(side="left", fill="x", expand=True)
             self._button(owner_frame, "SET OWNER", self.set_owner).pack(side="right", padx=(5, 0))
 
         if not self.admin_map:
@@ -244,7 +342,7 @@ class MapWindow:
                 tk.Label(side, text="GM ACTING NPC", bg=PANEL, fg=YELLOW,
                          font=("Consolas", 9, "bold")).pack(anchor="w", pady=(8, 2))
                 self.npc_var = tk.StringVar(value="")
-                self.npc_menu = tk.OptionMenu(side, self.npc_var, "")
+                self.npc_menu = self._option_menu(side, self.npc_var, "")
                 self.npc_menu.pack(fill="x", pady=(0, 4))
             tk.Label(side, text="MISSIONS", bg=PANEL, fg=CYAN,
                      font=("Consolas", 10, "bold")).pack(anchor="w", pady=(10, 3))
@@ -257,8 +355,8 @@ class MapWindow:
                      font=("Consolas", 10, "bold")).pack(anchor="w", pady=(10, 4))
             self.action_buttons = []
             for label, command in (
-                ("AUTO RECON", lambda: self.recon(False)),
-                ("MANUAL RECON", lambda: self.recon(True)),
+                ("RECON // GOVERNMENT", lambda: self.recon_faction("GOVERNMENT")),
+                ("RECON // ENEMY ORG", lambda: self.recon_faction("ENEMY")),
                 ("COMPLETE MISSION", self.complete_selected_mission),
                 ("CONQUER PLOT", lambda: self.territory_action("CONQUER")),
                 ("DEFEND LSH PLOT", lambda: self.territory_action("DEFEND")),
@@ -297,8 +395,38 @@ class MapWindow:
                 self._image_cache.pop(next(iter(self._image_cache)))
         return self._scaled_image
 
+    @staticmethod
+    def _blend_color(foreground, background, opacity=0.30):
+        """Blend hex colors so canvas polygons look translucent without stipple dots."""
+        try:
+            fg = tuple(int(foreground[i:i + 2], 16) for i in (1, 3, 5))
+            bg = tuple(int(background[i:i + 2], 16) for i in (1, 3, 5))
+            mixed = tuple(round(f * opacity + b * (1 - opacity)) for f, b in zip(fg, bg))
+            return "#{:02X}{:02X}{:02X}".format(*mixed)
+        except (TypeError, ValueError):
+            return foreground
+
     def _render_map(self):
         scale = self.zoom_scale
+        try:
+            visual_signature = (
+                round(scale, 5), self.canvas.winfo_width(), self.canvas.winfo_height(),
+                int(self.selected_plot["id"]) if self.selected_plot else None,
+                tuple((int(plot["id"]), str(plot.get("name", "")),
+                       tuple(tuple(round(float(v), 3) for v in point) for point in plot.get("polygon", ())),
+                       str(plot.get("owner", "NEUTRAL")), plot.get("custom_color"),
+                       (plot.get("mission") or {}).get("revealed"),
+                       (plot.get("mission") or {}).get("system_recon"),
+                       (plot.get("mission") or {}).get("relocation_risk"),
+                       (plot.get("mission") or {}).get("title")) for plot in getattr(self, "plots", ())),
+                bool(self.drawing), bool(self.editing_boundary),
+                tuple(tuple(point) for point in self.draw_points),
+            )
+            if visual_signature == getattr(self, "_last_render_signature", None):
+                return
+            self._last_render_signature = visual_signature
+        except (tk.TclError, TypeError, ValueError, KeyError):
+            pass
         image = self._make_scaled_image()
         width, height = image.width(), image.height()
         viewport_width = max(1, self.canvas.winfo_width())
@@ -319,17 +447,23 @@ class MapWindow:
                 coordinate * scale + (self.map_offset_x if axis % 2 == 0 else self.map_offset_y)
                 for point in plot["polygon"] for axis, coordinate in enumerate(point)
             ]
-            color = "#FF69B4" if self.selected_plot and self.selected_plot["id"] == plot["id"] else (
-                plot.get("custom_color") or OWNER_COLORS[plot["owner"]]
+            selected = bool(self.selected_plot and self.selected_plot["id"] == plot["id"])
+            owner = str(plot.get("actual_owner") if self.admin_map else plot.get("owner", "NEUTRAL")).upper()
+            # Faction ownership must remain immediately recognizable even when a plot
+            # previously had a custom palette color. Selected plots use the pink highlight.
+            base_color = OWNER_COLORS[owner] if owner in ("ENEMY", "GOVERNMENT") else (
+                plot.get("custom_color") or OWNER_COLORS.get(owner, OWNER_COLORS["NEUTRAL"])
             )
+            color = "#FF69B4" if selected else base_color
             mission = plot.get("mission")
             marker = (
-                "  • SYSTEM MISSION" if mission and mission.get("system_recon")
-                else "  • MISSION" if mission and mission["revealed"] else ""
+                "  • [AUTO]" if mission and mission.get("system_recon")
+                else "  • [MANUAL]" if mission and mission.get("revealed") and str(mission.get("intel_recon_type") or "").upper() == "MANUAL"
+                else "  • [MISSION]" if mission and mission.get("revealed") else ""
             )
             item = self.canvas.create_polygon(
-                *points, fill=color, stipple="gray50", outline=color,
-                width=3 if self.selected_plot and self.selected_plot["id"] == plot["id"] else 2,
+                *points, fill=color, stipple="", outline=color,
+                width=0,
                 tags=("plot",),
             )
             self.plot_items[item] = plot
@@ -351,7 +485,7 @@ class MapWindow:
             if mission and (mission.get("revealed") or mission.get("system_recon")):
                 self.canvas.create_oval(
                     cx - 6, cy - 6, cx + 6, cy + 6,
-                    fill={"LOW": GREEN, "MEDIUM": YELLOW, "HIGH": "#FF6868"}.get(
+                    fill={"LOW": GREEN, "MEDIUM": YELLOW, "HIGH": "#FF9D45", "EXTREME": "#FF4D5A"}.get(
                         mission.get("relocation_risk"), GREEN
                     ),
                     outline="#101010", tags=("plot",),
@@ -375,8 +509,8 @@ class MapWindow:
         ]
         if len(self.draw_points) >= 3:
             self.canvas.create_polygon(
-                *coords, fill=CYAN, stipple="gray25", outline=CYAN,
-                width=2, tags=("draft",),
+                *coords, fill=CYAN, stipple="", outline=CYAN,
+                width=1, tags=("draft",),
             )
         elif len(self.draw_points) > 1:
             self.canvas.create_line(*coords, fill=CYAN, width=2, tags=("draft",))
@@ -410,7 +544,7 @@ class MapWindow:
                         danger=active["system_mission"]["danger"],
                         relocation_risk=active["system_mission"]["relocation_risk"],
                         revealed=True,
-                        intel_level="SYSTEM",
+                        intel_level="AUTO",
                         system_recon=True,
                     )
         if self.selected_plot:
@@ -418,6 +552,8 @@ class MapWindow:
                 (plot for plot in self.plots if plot["id"] == self.selected_plot["id"]), None
             )
         self._render_map()
+        if self.start_operation_button:
+            self.start_operation_button.configure(state="disabled" if active or self._starting_operation else "normal")
         if self.admin_map:
             self.operation_label.configure(text="ADMINISTRATOR MAP SETUP")
             self.show_plot()
@@ -441,9 +577,11 @@ class MapWindow:
                     f"{row['display_name']} ({row['balance']} BP)" for row in active["attendees"]
                 )
                 leader = active.get("leader")
+                leader_npc = active.get("leader_npc")
+                leader_name = leader["display_name"] if leader else (leader_npc["display_name"] if leader_npc else None)
                 self.operation_label.configure(
                     text=f"ACTIVE: {active['title']}  //  "
-                    + (f"LEADER: {leader['display_name']}  //  " if leader else "")
+                    + (f"LEADER: {leader_name}  //  " if leader_name else "")
                     + attendees
                 )
             else:
@@ -451,14 +589,14 @@ class MapWindow:
             if present and active.get("system_mission"):
                 mission = active["system_mission"]
                 briefing = (
-                    f"SYSTEM AUTO-RECON // {mission['plot_name']}\n"
+                    f"AUTO RECON // {mission['plot_name']}\n"
                     f"{mission['title']}\n{mission['description']}\n"
                     f"Danger: {mission['danger']} // Relocation: {mission['relocation_risk']}"
                 )
             else:
                 briefing = (
                     "You were not marked present for this operation."
-                    if not present else "No mission was available for system auto-recon."
+                    if not present else "No mission was available for AUTO recon."
                 )
             known = [
                 f"{plot['name']}: {plot['mission']['title']} "
@@ -473,29 +611,8 @@ class MapWindow:
             self.operation_label.configure(text="NO ACTIVE OPERATION")
             self.missions_label.configure(text="No active operation briefing.")
             present = False
-        for button in self.action_buttons:
-            label, widget = button
-            plot = self.selected_plot
-            mission = plot.get("mission") if plot else None
-            actionable = present
-            if label in ("AUTO RECON", "MANUAL RECON"):
-                actionable = actionable and bool(plot)
-            elif label == "COMPLETE MISSION":
-                actionable = actionable and bool(
-                    mission and mission.get("revealed") and not mission.get("completed")
-                )
-            elif label == "CONQUER PLOT":
-                actionable = actionable and bool(
-                    plot and plot["owner"] != "LSH" and mission and mission.get("completed")
-                )
-            elif label == "DEFEND LSH PLOT":
-                actionable = actionable and bool(plot and plot["owner"] == "LSH")
-            elif label == "EXTRACT PLOT":
-                actionable = actionable and bool(
-                    plot and plot["owner"] == "LSH" and mission
-                    and mission.get("completed") and not mission.get("extracted")
-                )
-            widget.configure(state="normal" if actionable else "disabled")
+        self._present_in_active_operation = present
+        self._update_action_button_states()
         point_lines = [
             f"{row['display_name']}: {row['balance']} BP"
             for row in self.service.point_balances()
@@ -518,17 +635,54 @@ class MapWindow:
             )
         self.show_plot()
 
+    def _update_action_button_states(self):
+        present = bool(getattr(self, "_present_in_active_operation", False))
+        for label, widget in getattr(self, "action_buttons", []):
+            plot = self.selected_plot
+            mission = plot.get("mission") if plot else None
+            actionable = present
+            if label in ("RECON // GOVERNMENT", "RECON // ENEMY ORG"):
+                # Faction-wide recon is not tied to the currently selected plot.
+                actionable = actionable
+            elif label == "COMPLETE MISSION":
+                actionable = actionable and bool(
+                    mission and mission.get("revealed") and not mission.get("completed")
+                )
+            elif label == "CONQUER PLOT":
+                actionable = actionable and bool(
+                    plot and plot["owner"] != "LSH" and mission and mission.get("completed")
+                )
+            elif label == "DEFEND LSH PLOT":
+                actionable = actionable and bool(plot and plot["owner"] == "LSH")
+            elif label == "EXTRACT PLOT":
+                actionable = actionable and bool(
+                    plot and plot["owner"] == "LSH" and mission
+                    and mission.get("completed") and not mission.get("extracted")
+                )
+            try:
+                widget.configure(state="normal" if actionable else "disabled")
+            except tk.TclError:
+                pass
+
+    def _presence_heartbeat(self):
+        try:
+            if not self.window.winfo_exists(): return
+            self.service.mark_online(self.user["id"])
+            self.window.after(30000, self._presence_heartbeat)
+        except (tk.TclError, Exception):
+            return
+
     def _refresh_periodically(self):
         try:
             if not self.window.winfo_exists():
                 return
             self.refresh()
-            self.window.after(10000, self._refresh_periodically)
+            self.window.after(3000, self._refresh_periodically)
         except tk.TclError:
             return
         except Exception as exc:
             self.help_label.configure(text=f"Shared map refresh failed: {exc}")
-            self.window.after(10000, self._refresh_periodically)
+            self.window.after(3000, self._refresh_periodically)
 
     def on_map_click(self, event):
         scale = self.zoom_scale
@@ -560,7 +714,39 @@ class MapWindow:
             (plot for plot in reversed(self.plots) if point_in_polygon(point, plot["polygon"])),
             None,
         )
-        self.refresh()
+        # Selection is purely local UI state; avoid querying PostgreSQL and rebuilding
+        # operation history/balances for every mouse click. The normal timer refreshes data.
+        self._render_map()
+        self.show_plot()
+        self._update_action_button_states()
+
+    def delete_polygon_vertex(self, event):
+        """Delete the nearest polygon vertex on double-click while editing."""
+        if not (self.drawing and self.editing_boundary):
+            return "break"
+        if len(self.draw_points) <= 3:
+            messagebox.showinfo(
+                "Minimum polygon size",
+                "A polygon must retain at least three vertices.",
+                parent=self.window,
+            )
+            return "break"
+        scale = self.zoom_scale
+        point = (self.canvas.canvasx(event.x), self.canvas.canvasy(event.y))
+        candidates = []
+        for index, (x, y) in enumerate(self.draw_points):
+            sx = x * scale + self.map_offset_x
+            sy = y * scale + self.map_offset_y
+            candidates.append((math.dist(point, (sx, sy)), index))
+        if candidates:
+            distance, index = min(candidates)
+            if distance <= 16:
+                del self.draw_points[index]
+                self._draw_draft()
+                self.help_label.configure(
+                    text=f"Vertex removed. {len(self.draw_points)} vertices remain; SAVE PLOT to apply."
+                )
+        return "break"
 
     def add_polygon_vertex(self, event):
         if not self.drawing or len(self.draw_points) < 2:
@@ -610,12 +796,27 @@ class MapWindow:
         for _ in range(notches):
             self.zoom_at(event, direction)
 
+    def center_map(self):
+        """Center the scaled map in the visible canvas without changing zoom."""
+        self._render_map()
+        self.canvas.update_idletasks()
+        region = self.canvas.cget("scrollregion").split()
+        if len(region) == 4:
+            width = max(1.0, float(region[2]) - float(region[0]))
+            height = max(1.0, float(region[3]) - float(region[1]))
+            view_w = max(1, self.canvas.winfo_width())
+            view_h = max(1, self.canvas.winfo_height())
+            self.canvas.xview_moveto(max(0.0, min(1.0, (width - view_w) / (2 * width))))
+            self.canvas.yview_moveto(max(0.0, min(1.0, (height - view_h) / (2 * height))))
+
     def zoom_at(self, event, direction):
         old_scale = self.zoom_scale
         image_x = (self.canvas.canvasx(event.x) - self.map_offset_x) / old_scale
         image_y = (self.canvas.canvasy(event.y) - self.map_offset_y) / old_scale
+        # Keep a practical lower bound: extreme zoom-out made plots impossible to
+        # select and encouraged repeated redraws while the map was nearly invisible.
         self.zoom_scale = min(
-            3.0, max(0.1, old_scale * (1.12 if direction > 0 else 1 / 1.12))
+            3.0, max(0.20, old_scale * (1.12 if direction > 0 else 1 / 1.12))
         )
         self._render_map()
         self.canvas.update_idletasks()
@@ -632,6 +833,36 @@ class MapWindow:
 
     def _pan_motion_event(self, event):
         self.canvas.scan_dragto(event.x, event.y, gain=1)
+
+    def _delete_plot_by_double_right_click(self, event):
+        """Safe admin-only polygon deletion shortcut, with an explicit confirmation."""
+        if not self.admin_map or not self.admin or self.drawing:
+            return "break"
+        point = (
+            (self.canvas.canvasx(event.x) - self.map_offset_x) / self.zoom_scale,
+            (self.canvas.canvasy(event.y) - self.map_offset_y) / self.zoom_scale,
+        )
+        plot = next(
+            (candidate for candidate in reversed(self.plots)
+             if point_in_polygon(point, candidate["polygon"])),
+            None,
+        )
+        if plot is None:
+            return "break"
+        if not messagebox.askyesno(
+            "Delete plot",
+            f"Delete plot {plot['name']} (#{plot['id']})?\n\n"
+            "This is only allowed when the plot has no missions or operation history.",
+            parent=self.window,
+        ):
+            return "break"
+        try:
+            self.service.delete_plot(plot["id"], self.user["id"])
+            self.selected_plot = None
+            self.refresh()
+        except Exception as exc:
+            messagebox.showerror("Could not delete plot", str(exc), parent=self.window)
+        return "break"
 
     def _right_press_event(self, event):
         if self.drawing:
@@ -667,6 +898,7 @@ class MapWindow:
             if mission.get("intel_level") == "MANUAL":
                 text += f"\nThreats: {mission.get('threats') or 'No additional findings'}"
                 text += f"\nFindings: {mission.get('intel') or 'No additional findings'}"
+                text += f"\nInference: {mission.get('inferential_report') or 'No inferential report'}"
                 text += f"\nRewards: {mission.get('rewards') or 'Unknown'}"
             text += (
                 f"\nMission completed: {'YES' if mission.get('completed') else 'NO'}"
@@ -797,11 +1029,14 @@ class MapWindow:
         )
         if name is None:
             return
-        color = self.choose_color(
+        conquered = str(self.selected_plot.get("owner", "")).upper() == "LSH"
+        color = (self.choose_color(
             self.selected_plot.get("custom_color") or OWNER_COLORS[self.selected_plot["owner"]]
-        )
-        if color is None:
+        ) if conquered else None)
+        if conquered and color is None:
             return
+        if not conquered:
+            color = ""
         try:
             plot_id = self.selected_plot["id"]
             self.service.update_plot_details(plot_id, name, color, self.user["id"])
@@ -939,6 +1174,28 @@ class MapWindow:
         dialog.geometry(f"{width}x{height}+{x}+{y}")
         return dialog
 
+    def _ask_decision(self, title, prompt, parent=None, allow_cancel=True):
+        owner = parent or self.window
+        dialog = self._dialog(title, 520, 250)
+        dialog.transient(owner)
+        result = {"value": None}
+        tk.Label(dialog, text=title.upper(), bg=PANEL, fg=CYAN,
+                 font=("Consolas", 11, "bold"), padx=16, pady=12).pack(fill="x", padx=10, pady=(10, 6))
+        tk.Label(dialog, text=prompt, bg=BACKGROUND, fg=TEXT, wraplength=480,
+                 justify="left", font=("Consolas", 9)).pack(fill="both", expand=True, padx=16, pady=8)
+        footer = tk.Frame(dialog, bg=BACKGROUND); footer.pack(fill="x", padx=16, pady=14)
+        def choose(value):
+            result["value"] = value
+            dialog.destroy()
+        if allow_cancel:
+            self._button(footer, "CANCEL", lambda: choose(None), YELLOW).pack(side="right", padx=(6, 0))
+        self._button(footer, "REJECT / NO", lambda: choose(False), YELLOW).pack(side="right", padx=(6, 0))
+        self._button(footer, "APPROVE / YES", lambda: choose(True), GREEN).pack(side="right")
+        dialog.protocol("WM_DELETE_WINDOW", lambda: choose(None))
+        dialog.grab_set()
+        owner.wait_window(dialog)
+        return result["value"]
+
     def _ask_text(self, title, prompt, initial="", parent=None):
         owner = parent or self.window
         dialog = self._dialog(title, 440, 210)
@@ -971,25 +1228,93 @@ class MapWindow:
         return result["value"]
 
     def start_operation(self):
-        users = self.service.list_users()
+        if self._starting_operation:
+            return
+        try:
+            if self.service.active_operation():
+                if self.start_operation_button:
+                    self.start_operation_button.configure(state="disabled")
+                messagebox.showinfo("Operation already active", "Close the current operation before starting another.", parent=self.window)
+                return
+        except Exception:
+            pass
+        self._starting_operation = True
+        if self.start_operation_button:
+            self.start_operation_button.configure(state="disabled")
+        try:
+            users = self.service.list_users()
+        except Exception as exc:
+            self._starting_operation = False
+            if self.start_operation_button: self.start_operation_button.configure(state="normal")
+            messagebox.showerror("Could not prepare operation", str(exc), parent=self.window)
+            return
         all_active_users = [user for user in users if user["active"]]
-        active_users = [
-            user for user in users
-            if user["active"] and str(user["role"]).upper() not in ("ADMIN", "MOON")
-        ]
-        squads = self.service.squads()
+        active_users = list(all_active_users)
         dialog = self._dialog("Start operation", 650, 760)
+        dialog.protocol("WM_DELETE_WINDOW", lambda: (setattr(self, "_starting_operation", False), dialog.destroy(), self.refresh()))
+        title_bar = tk.Frame(dialog, bg=PANEL, highlightbackground=GREEN_DIM, highlightthickness=1)
+        title_bar.pack(fill="x", padx=10, pady=(10, 6))
+        tk.Label(title_bar, text="OPERATION CONTROL // NEW DEPLOYMENT", bg=PANEL, fg=GREEN,
+                 font=("Consolas", 12, "bold"), padx=12, pady=10).pack(anchor="w")
         tk.Label(dialog, text="OPERATION NAME", bg=BACKGROUND, fg=CYAN,
-                 font=("Consolas", 9, "bold")).pack(anchor="w", padx=16, pady=(14, 4))
-        name = tk.Entry(dialog, bg=PANEL, fg=TEXT, insertbackground=GREEN, relief="flat")
-        name.pack(fill="x", padx=16, ipady=6)
+                 font=("Consolas", 9, "bold")).pack(anchor="w", padx=16, pady=(8, 4))
+        name = tk.Entry(dialog, bg=PANEL, fg=TEXT, insertbackground=GREEN,
+                        relief="flat", highlightthickness=1,
+                        highlightbackground=GREEN_DIM, highlightcolor=GREEN,
+                        font=("Consolas", 10))
+        name.pack(fill="x", padx=16, ipady=7)
         list_shell = tk.Frame(dialog, bg=BACKGROUND)
         list_shell.pack(fill="both", expand=True, padx=10, pady=(5, 0))
         canvas = tk.Canvas(list_shell, bg=BACKGROUND, highlightthickness=0)
-        scrollbar = tk.Scrollbar(list_shell, orient="vertical", command=canvas.yview)
+        # Custom LSH scrollbar: avoid the native Windows scrollbar theme and
+        # keep the entire operation setup form visually consistent.
+        scrollbar = tk.Canvas(list_shell, width=12, bg=BACKGROUND,
+                              highlightthickness=0, bd=0, relief="flat")
+        scrollbar_state = {"first": 0.0, "last": 1.0, "drag_y": None, "drag_first": 0.0}
+        scrollbar_thumb = {"top": 0, "bottom": 1}
+        def redraw_scrollbar(_event=None):
+            h = max(1, scrollbar.winfo_height())
+            scrollbar.delete("all")
+            scrollbar.create_rectangle(0, 0, 12, h, fill=BACKGROUND, outline=BACKGROUND)
+            first, last = scrollbar_state["first"], scrollbar_state["last"]
+            if last - first >= 0.999:
+                top, bottom = 0, h
+            else:
+                top = int(first * h)
+                bottom = min(h, max(top + 24, int(last * h)))
+                top = max(0, min(top, bottom - 24))
+            scrollbar_thumb.update(top=top, bottom=bottom)
+            scrollbar.create_rectangle(3, top + 2, 9, max(top + 3, bottom - 2),
+                                       fill=GREEN_DIM, outline=GREEN_DIM, tags="thumb")
+        def set_scrollbar(first, last):
+            try:
+                scrollbar_state["first"], scrollbar_state["last"] = float(first), float(last)
+                redraw_scrollbar()
+            except (ValueError, tk.TclError):
+                pass
+        def scrollbar_press(event):
+            if scrollbar_thumb["top"] <= event.y <= scrollbar_thumb["bottom"]:
+                scrollbar_state["drag_y"] = event.y
+                scrollbar_state["drag_first"] = scrollbar_state["first"]
+            else:
+                canvas.yview_scroll(-1 if event.y < scrollbar_thumb["top"] else 1, "pages")
+        def scrollbar_drag(event):
+            if scrollbar_state["drag_y"] is None:
+                return
+            h = max(1, scrollbar.winfo_height())
+            delta = (event.y - scrollbar_state["drag_y"]) / h
+            canvas.yview_moveto(max(0.0, min(1.0, scrollbar_state["drag_first"] + delta)))
+        def scrollbar_release(_event=None):
+            scrollbar_state["drag_y"] = None
+        scrollbar.bind("<Configure>", redraw_scrollbar)
+        scrollbar.bind("<Button-1>", scrollbar_press)
+        scrollbar.bind("<B1-Motion>", scrollbar_drag)
+        scrollbar.bind("<ButtonRelease-1>", scrollbar_release)
+        scrollbar.bind("<Enter>", lambda _e: scrollbar.itemconfigure("thumb", fill=GREEN, outline=GREEN))
+        scrollbar.bind("<Leave>", lambda _e: scrollbar.itemconfigure("thumb", fill=GREEN_DIM, outline=GREEN_DIM))
         content = tk.Frame(canvas, bg=BACKGROUND)
         content_id = canvas.create_window((0, 0), window=content, anchor="nw")
-        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.configure(yscrollcommand=set_scrollbar)
         canvas.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
         content.bind(
@@ -1004,78 +1329,70 @@ class MapWindow:
             "<MouseWheel>",
             lambda event: canvas.yview_scroll(-1 * (event.delta // 120), "units"),
         )
-        tk.Label(content, text="INDIVIDUAL PLAYERS // EACH PRESENT USER GETS +1 BP",
-                 bg=BACKGROUND, fg=CYAN, font=("Consolas", 9, "bold")).pack(
+        tk.Label(content, text="ALL ACTIVE USERS // UNCHECK TO MARK ABSENT",
+                 bg=PANEL, fg=CYAN, font=("Consolas", 9, "bold"), padx=8, pady=6).pack(
                      anchor="w", padx=16, pady=(12, 4))
         selected = {}
         for user in active_users:
-            variable = tk.BooleanVar(value=False)
+            variable = tk.BooleanVar(value=True)
             selected[user["id"]] = variable
             tk.Checkbutton(
                 content,
                 text=f"{user['display_name']}  //  {user['username']}",
                 variable=variable, bg=BACKGROUND, fg=TEXT,
-                activebackground=BACKGROUND, activeforeground=GREEN,
-                selectcolor=PANEL, font=("Consolas", 9),
+                activebackground=PANEL, activeforeground=GREEN,
+                selectcolor=PANEL_LIGHT, font=("Consolas", 9),
+                relief="flat", bd=0, padx=6, pady=2,
             ).pack(anchor="w", padx=16, pady=1)
-        tk.Label(content, text="PRESENT SQUADS", bg=BACKGROUND, fg=CYAN,
-                 font=("Consolas", 9, "bold")).pack(anchor="w", padx=16, pady=(10, 3))
-        selected_squads = {}
-        for squad in squads:
-            variable = tk.BooleanVar(value=False)
-            selected_squads[squad["id"]] = variable
-            tk.Checkbutton(
-                content, text=f"{squad['name']}  //  {squad['member_count']} members",
-                variable=variable, bg=BACKGROUND, fg=TEXT,
-                activebackground=BACKGROUND, activeforeground=GREEN,
-                selectcolor=PANEL, font=("Consolas", 9),
-            ).pack(anchor="w", padx=16, pady=1)
-        tk.Label(content, text="ABSENT SQUAD MEMBERS // CHECK TO EXCLUDE",
-                 bg=BACKGROUND, fg=YELLOW, font=("Consolas", 9, "bold")).pack(
-                     anchor="w", padx=16, pady=(10, 3))
-        excluded = {}
-        for user in all_active_users:
-            variable = tk.BooleanVar(value=False)
-            excluded[user["id"]] = variable
-            tk.Checkbutton(
-                content, text=user["display_name"], variable=variable,
-                bg=BACKGROUND, fg=TEXT, activebackground=BACKGROUND,
-                activeforeground=YELLOW, selectcolor=PANEL, font=("Consolas", 9),
-            ).pack(anchor="w", padx=16, pady=1)
+        tk.Label(content, text="Uncheck users who will not participate. All active accounts are included by default.",
+                 bg=BACKGROUND, fg=MUTED, font=("Consolas", 8), wraplength=590,
+                 justify="left").pack(anchor="w", padx=16, pady=(5, 2))
         leader_var = tk.StringVar(value="No leader selected")
-        leader_ids = {
-            f"{user['display_name']}  //  @{user['username']}": user["id"]
-            for user in all_active_users
-        }
-        tk.Label(content, text="OPERATION LEADER", bg=BACKGROUND, fg=CYAN,
-                 font=("Consolas", 9, "bold")).pack(anchor="w", padx=16, pady=(10, 3))
-        tk.OptionMenu(content, leader_var, "No leader selected", *leader_ids).pack(
-            anchor="w", padx=16
-        )
-        tk.Label(content, text="Choose the squad leader or another present player; admins receive no player BP.",
+        leader_ids = {f"PLAYER // {user['display_name']}  //  @{user['username']}": user["id"] for user in active_users}
+        leader_npc_ids = {f"NPC // {row['name']}": int(row["id"]) for row in self.service.npc_point_balances()}
+        leader_options = ["No leader selected", *leader_ids, *leader_npc_ids]
+        tk.Label(content, text="OPERATION LEADER // PLAYER OR ADMIN NPC", bg=PANEL, fg=CYAN,
+                 font=("Consolas", 9, "bold"), padx=8, pady=6).pack(anchor="w", fill="x", padx=8, pady=(10, 3))
+        leader_menu = self._option_menu(content, leader_var, *leader_options)
+        leader_menu.configure(bg=PANEL, fg=TEXT, activebackground=PANEL_LIGHT,
+                              activeforeground=GREEN, highlightthickness=1,
+                              highlightbackground=GREEN_DIM, relief="flat", bd=0)
+        leader_menu["menu"].configure(bg=PANEL, fg=TEXT, activebackground=PANEL_LIGHT,
+                                       activeforeground=GREEN)
+        leader_menu.pack(anchor="w", padx=16, pady=(2, 6))
+        tk.Label(content, text="Choose the operation leader from the users selected above, or select an admin NPC.",
                  bg=BACKGROUND, fg=MUTED, font=("Consolas", 8), wraplength=600,
                  justify="left").pack(anchor="w", padx=16, pady=(5, 0))
 
         def save():
+            start_button.configure(state="disabled")
             try:
-                player_ids = {
-                    uid for uid, variable in selected.items() if variable.get()
-                }
+                player_ids = {uid for uid, variable in selected.items() if variable.get()}
+                leader_choice = leader_var.get()
                 self.service.start_operation(
                     name.get(), player_ids, self.user["id"],
-                    squad_ids=[sid for sid, variable in selected_squads.items() if variable.get()],
-                    excluded_user_ids=[uid for uid, variable in excluded.items() if variable.get()],
-                    leader_id=leader_ids.get(leader_var.get()),
+                    leader_id=leader_ids.get(leader_choice),
+                    leader_npc_id=leader_npc_ids.get(leader_choice),
                 )
+                active = self.service.active_operation()
+                if active:
+                    missions = self.service.operation_briefing_missions(active["id"])
+                    balances = self.service.operation_economy_summary(active["id"])
+                    send_webhook("operation_briefing", {"missions": missions, **balances, "operation_title": active.get("title", "Operation")})
+                self._starting_operation = False
                 dialog.destroy()
                 self.refresh()
             except Exception as exc:
+                self._starting_operation = False
+                start_button.configure(state="normal")
                 messagebox.showerror("Could not start operation", str(exc), parent=dialog)
+                self.refresh()
 
         buttons = tk.Frame(dialog, bg=BACKGROUND)
         buttons.pack(fill="x", padx=16, pady=14)
-        self._button(buttons, "START", save).pack(side="right")
-        self._button(buttons, "CANCEL", dialog.destroy, YELLOW).pack(side="right", padx=6)
+        start_button = self._button(buttons, "START", save)
+        start_button.pack(side="right")
+        self._button(buttons, "CANCEL", lambda: (setattr(self, "_starting_operation", False), dialog.destroy(), self.refresh()), YELLOW).pack(side="right", padx=6)
         name.focus_set()
 
     def list_operations(self):
@@ -1101,8 +1418,7 @@ class MapWindow:
             if request_text is None:
                 return
             self.service.request_to_join_operation(active["id"], self.user["id"], request_text)
-            messagebox.showinfo("Request sent", "Your request was sent to the administrators.",
-                                parent=self.window)
+            self.operation_label.configure(text="JOIN REQUEST SENT", fg=GREEN)
         except Exception as exc:
             messagebox.showerror("Could not request to join", str(exc), parent=self.window)
 
@@ -1124,11 +1440,10 @@ class MapWindow:
                                     parent=self.window)
                 return
             request = requests[0]
-            answer = messagebox.askyesnocancel(
+            answer = self._ask_decision(
                 f"Join request // {request['title']}",
-                f"{request['display_name']} requests to join:\n\n{request['request_text']}\n\n"
-                "Yes = approve; No = reject; Cancel = leave pending.",
-                parent=self.window,
+                f"{request['display_name']} requests to join:\n\n{request['request_text']}\n\nChoose approve, reject, or cancel to leave pending.",
+                parent=self.window, allow_cancel=True,
             )
             if answer is not None:
                 self.service.respond_operation_request(request["id"], self.user["id"], answer)
@@ -1137,27 +1452,100 @@ class MapWindow:
             messagebox.showerror("Could not review requests", str(exc), parent=self.window)
 
     def _select_users(self, title, exclude=()):
+        """Pick recipients with explicit All / Selected lists and + / - controls."""
         excluded = set(map(int, exclude))
         users = [row for row in self.service.list_users()
                  if row["active"] and int(row["id"]) not in excluded]
-        dialog = self._dialog(title, 430, 500)
-        tk.Label(dialog, text="SELECT USERS", bg=BACKGROUND, fg=CYAN,
-                 font=("Consolas", 10, "bold")).pack(anchor="w", padx=16, pady=(14, 6))
-        listing = tk.Listbox(
-            dialog, selectmode="multiple", bg=PANEL, fg=TEXT,
-            selectbackground="#24553D", relief="flat", font=("Consolas", 9),
+        dialog = self._dialog(title, 760, 520)
+        dialog.minsize(650, 440)
+        tk.Label(
+            dialog, text="CHOOSE RECIPIENTS", bg=BACKGROUND, fg=CYAN,
+            font=("Consolas", 11, "bold"),
+        ).pack(anchor="w", padx=16, pady=(14, 8))
+
+        content = tk.Frame(dialog, bg=BACKGROUND)
+        content.pack(fill="both", expand=True, padx=16, pady=4)
+        content.columnconfigure(0, weight=1)
+        content.columnconfigure(2, weight=1)
+        content.rowconfigure(1, weight=1)
+        tk.Label(content, text="ALL USERS", bg=BACKGROUND, fg=MUTED,
+                 font=("Consolas", 9, "bold")).grid(row=0, column=0, sticky="w", pady=(0, 5))
+        tk.Label(content, text="SELECTED", bg=BACKGROUND, fg=MUTED,
+                 font=("Consolas", 9, "bold")).grid(row=0, column=2, sticky="w", pady=(0, 5))
+
+        list_style = dict(
+            selectmode="extended", bg=PANEL, fg=TEXT,
+            selectbackground="#24553D", selectforeground=TEXT,
+            relief="flat", borderwidth=0, font=("Consolas", 9),
+            activestyle="none", exportselection=False,
         )
-        listing.pack(fill="both", expand=True, padx=16, pady=5)
-        for user in users:
-            listing.insert(tk.END, f"{user['display_name']}  //  {user['username']}")
+        all_list = tk.Listbox(content, **list_style)
+        selected_list = tk.Listbox(content, **list_style)
+        all_list.grid(row=1, column=0, sticky="nsew")
+        selected_list.grid(row=1, column=2, sticky="nsew")
+        controls = tk.Frame(content, bg=BACKGROUND, padx=10)
+        controls.grid(row=1, column=1, sticky="ns")
+        all_users = {int(user["id"]): user for user in users}
+        available_ids = [int(user["id"]) for user in users]
+        selected_ids = []
+
+        def label_for(user_id):
+            user = all_users[user_id]
+            return f"{user['display_name']}  //  @{user['username']}"
+
+        def redraw():
+            all_list.delete(0, tk.END)
+            selected_list.delete(0, tk.END)
+            for user_id in available_ids:
+                all_list.insert(tk.END, label_for(user_id))
+            for user_id in selected_ids:
+                selected_list.insert(tk.END, label_for(user_id))
+
+        def add_selected(_event=None):
+            indexes = list(all_list.curselection())
+            if not indexes:
+                return
+            moved = [available_ids[index] for index in indexes]
+            for user_id in moved:
+                if user_id not in selected_ids:
+                    selected_ids.append(user_id)
+                if user_id in available_ids:
+                    available_ids.remove(user_id)
+            redraw()
+            if selected_ids:
+                selected_list.selection_set(max(0, len(selected_ids) - len(moved)), tk.END)
+
+        def remove_selected(_event=None):
+            indexes = list(selected_list.curselection())
+            if not indexes:
+                return
+            moved = [selected_ids[index] for index in indexes]
+            for user_id in moved:
+                if user_id in selected_ids:
+                    selected_ids.remove(user_id)
+                if user_id not in available_ids:
+                    available_ids.append(user_id)
+            available_ids.sort(key=lambda uid: (str(all_users[uid]['display_name']).casefold(), uid))
+            redraw()
+
+        self._button(controls, "+  ADD", add_selected, GREEN).pack(fill="x", pady=(80, 8))
+        self._button(controls, "−  REMOVE", remove_selected, YELLOW).pack(fill="x", pady=8)
+        all_list.bind("<Double-Button-1>", add_selected)
+        selected_list.bind("<Double-Button-1>", remove_selected)
+        redraw()
+
         result = {"ids": None}
+        footer = tk.Frame(dialog, bg=BACKGROUND)
+        footer.pack(fill="x", padx=16, pady=12)
+        tk.Label(footer, text="Tip: double-click a user to move them between lists.",
+                 bg=BACKGROUND, fg=MUTED, font=("Consolas", 8)).pack(side="left")
 
         def accept():
-            indices = listing.curselection()
-            result["ids"] = [int(users[index]["id"]) for index in indices]
+            result["ids"] = list(selected_ids)
             dialog.destroy()
 
-        self._button(dialog, "SELECT", accept).pack(anchor="e", padx=16, pady=12)
+        self._button(footer, "CANCEL", dialog.destroy, YELLOW).pack(side="right", padx=(8, 0))
+        self._button(footer, "CONFIRM SELECTION", accept, GREEN).pack(side="right")
         self.window.wait_window(dialog)
         return result["ids"]
 
@@ -1170,7 +1558,7 @@ class MapWindow:
             for user in users
         }
         choice = tk.StringVar(value=next(iter(labels)))
-        tk.OptionMenu(dialog, choice, *labels).pack(fill="x", padx=16, pady=(22, 10))
+        self._option_menu(dialog, choice, *labels).pack(fill="x", padx=16, pady=(22, 10))
         result = {"id": None}
 
         def accept():
@@ -1205,7 +1593,7 @@ class MapWindow:
                 return
             squad_id = self.service.create_squad(name, creator_id, chosen_ids, leader)
             self._refresh_conversations_if_open()
-            messagebox.showinfo("Squad created", f"Squad #{squad_id} is ready.", parent=self.window)
+
         except Exception as exc:
             messagebox.showerror("Could not create squad", str(exc), parent=self.window)
 
@@ -1215,22 +1603,30 @@ class MapWindow:
             if not squads:
                 messagebox.showinfo("Join a squad", "No squads are available to join.", parent=self.window)
                 return
-            labels = [f"{row['id']}  //  {row['name']}  ({row['member_count']} members)" for row in squads]
-            selected = self._ask_text(
-                "Request squad membership", "Enter a squad ID:\n" + "\n".join(labels)
-            )
-            if selected is None:
+            labels = {f"#{row['id']} // {row['name']} ({row['member_count']} members)": row for row in squads}
+            chooser = self._dialog("Request squad membership", 520, 190)
+            selected = tk.StringVar(value=next(iter(labels)))
+            tk.Label(chooser, text="SELECT SQUAD", bg=BACKGROUND, fg=CYAN,
+                     font=("Consolas", 9, "bold")).pack(anchor="w", padx=16, pady=(18, 6))
+            self._option_menu(chooser, selected, *labels.keys()).pack(fill="x", padx=16)
+            selected_result = {"squad": None}
+            def confirm_squad():
+                selected_result["squad"] = labels[selected.get()]
+                chooser.destroy()
+            buttons = tk.Frame(chooser, bg=BACKGROUND); buttons.pack(fill="x", padx=16, pady=14)
+            self._button(buttons, "CANCEL", chooser.destroy, YELLOW).pack(side="right")
+            self._button(buttons, "CONTINUE", confirm_squad).pack(side="right", padx=(0, 6))
+            self.window.wait_window(chooser)
+            squad = selected_result["squad"]
+            if squad is None:
                 return
-            squad = next((row for row in squads if str(row["id"]) == selected.strip()), None)
-            if not squad:
-                raise ValueError("Enter one of the listed squad IDs.")
             request_text = self._ask_text(
                 "Squad request", "Write a short reason for joining:"
             )
             if request_text is None:
                 return
             self.service.request_squad_join(squad["id"], self.user["id"], request_text)
-            messagebox.showinfo("Request sent", "Your squad request was sent.", parent=self.window)
+            self.operation_label.configure(text=f"SQUAD REQUEST SENT // {squad['name']}", fg=GREEN)
         except Exception as exc:
             messagebox.showerror("Could not request membership", str(exc), parent=self.window)
 
@@ -1242,11 +1638,10 @@ class MapWindow:
                                     parent=self.window)
                 return
             row = rows[0]
-            answer = messagebox.askyesnocancel(
+            answer = self._ask_decision(
                 f"Squad request // {row['squad_name']}",
-                f"{row['display_name']} requests to join:\n\n{row['request_text']}\n\n"
-                "Yes = approve; No = reject; Cancel = leave pending.",
-                parent=self.window,
+                f"{row['display_name']} requests to join:\n\n{row['request_text']}\n\nChoose approve, reject, or cancel to leave pending.",
+                parent=self.window, allow_cancel=True,
             )
             if answer is not None:
                 self.service.respond_squad_join(row["id"], self.user["id"], answer)
@@ -1265,7 +1660,7 @@ class MapWindow:
         try:
             self.service.create_group_chat(name, self.user["id"], members)
             self._refresh_conversations_if_open()
-            messagebox.showinfo("Group created", "The group is ready in Messages.", parent=self.window)
+
         except Exception as exc:
             messagebox.showerror("Could not create group", str(exc), parent=self.window)
 
@@ -1310,6 +1705,9 @@ class MapWindow:
             top, text="LSH // MESSENGER", bg=PANEL, fg=GREEN,
             font=("Consolas", 13, "bold"),
         ).pack(side="left", padx=(2, 16))
+        self.notification_button = self._button(top, "NOTIFICATIONS", self.open_notifications, YELLOW)
+        self.notification_button.pack(side="left", padx=3)
+        self._update_notification_badge()
         self._button(top, "NEW DM", self.create_dm, CYAN).pack(side="left", padx=3)
         self._button(top, "NEW GROUP", self.create_group_chat, CYAN).pack(side="left", padx=3)
         self._button(top, "CREATE SQUAD", self.create_squad, GREEN).pack(side="left", padx=3)
@@ -1402,6 +1800,15 @@ class MapWindow:
             font=("Consolas", 8), anchor="w",
         )
         self.chat_subtitle.pack(fill="x", pady=(3, 0))
+        self._button(self.chat_header, "MEMBERS", self.show_conversation_members, CYAN).pack(
+            side="right", padx=(8, 0)
+        )
+        self._button(self.chat_header, "LEAVE", self.leave_active_conversation, YELLOW).pack(
+            side="right", padx=(8, 0)
+        )
+        self._button(self.chat_header, "DELETE", self.delete_active_conversation, "#FF6868").pack(
+            side="right", padx=(8, 0)
+        )
         tk.Label(
             self.chat_header, text="● ACTIVE CHANNEL", bg=PANEL_LIGHT, fg=GREEN,
             font=("Consolas", 8, "bold"),
@@ -1430,10 +1837,22 @@ class MapWindow:
             widget.bind("<MouseWheel>", self._scroll_message_transcript)
             widget.bind("<Button-4>", lambda _event: self.message_canvas.yview_scroll(-3, "units"))
             widget.bind("<Button-5>", lambda _event: self.message_canvas.yview_scroll(3, "units"))
-        self._show_chat_placeholder()
+        self._placeholder_frame = tk.Frame(transcript_shell, bg=BACKGROUND)
+        self._placeholder_frame.grid(row=0, column=0, sticky="nsew")
+        self._clock_label = tk.Label(
+            self._placeholder_frame, text="00:00:00", bg=BACKGROUND, fg=GREEN,
+            font=("Consolas", 34, "bold"),
+        )
+        self._clock_label.place(relx=0.5, rely=0.45, anchor="center")
+        tk.Label(
+            self._placeholder_frame, text="LSH // SECURE OPERATIONS NETWORK",
+            bg=BACKGROUND, fg=MUTED, font=("Consolas", 9, "bold"),
+        ).place(relx=0.5, rely=0.55, anchor="center")
+        self._update_placeholder_clock()
 
         composer = tk.Frame(message_frame, bg=PANEL_LIGHT, padx=10, pady=9)
         composer.grid(row=2, column=0, sticky="ew")
+        self._composer_frame = composer
         composer.columnconfigure(0, weight=1)
         self.message_entry = tk.Entry(
             composer, bg=BACKGROUND, fg=TEXT, insertbackground=GREEN,
@@ -1441,12 +1860,15 @@ class MapWindow:
         )
         self.message_entry.grid(row=0, column=0, sticky="ew", ipady=8, padx=(0, 8))
         self.message_entry.bind("<Return>", self.send_chat_message)
+        self.message_entry.bind("<KeyRelease>", self._typing_key_release)
+        self.message_entry.bind("<FocusOut>", self._typing_focus_out)
         self.send_button = self._button(
             composer, "SEND  ➤", self.send_chat_message, GREEN
         )
         self.send_button.grid(row=0, column=1, sticky="e")
         self.message_entry.configure(state="disabled")
         self.send_button.configure(state="disabled")
+        composer.grid_remove()
 
         self._social_dialog = dialog
         self._active_conversation_id = None
@@ -1475,7 +1897,10 @@ class MapWindow:
     def _schedule_chat_refresh(self, dialog):
         try:
             if dialog.winfo_exists():
+                try: self.service.mark_online(self.user["id"])
+                except Exception: pass
                 self._populate_conversations()
+                self._update_notification_badge()
                 if self._active_conversation_id is not None:
                     self._load_conversation(
                         self._active_conversation_id, show_error=False
@@ -1490,6 +1915,16 @@ class MapWindow:
                             text=f"{conversation['conversation_type']} // SECURE LSH CHANNEL",
                             fg=MUTED,
                         )
+                    try:
+                        typing = self.service.typing_users(self._active_conversation_id, self.user["id"])
+                        names = [str(row["display_name"]) for row in typing]
+                        if names:
+                            self.chat_subtitle.configure(
+                                text=", ".join(names[:3]) + ("…" if len(names) > 3 else "") + " typing…",
+                                fg=CYAN,
+                            )
+                    except Exception:
+                        pass
                 dialog.after(5000, lambda: self._schedule_chat_refresh(dialog))
         except tk.TclError:
             return
@@ -1508,9 +1943,6 @@ class MapWindow:
         active_id = getattr(self, "_active_conversation_id", None)
         if not getattr(self, "conversation_rows", None):
             return
-        for child in self.conversation_rows.winfo_children():
-            child.destroy()
-        self._conversation_ids = []
         search_term = (
             self.conversation_search.get().strip().casefold()
             if hasattr(self, "conversation_search") else ""
@@ -1525,8 +1957,10 @@ class MapWindow:
                 ).casefold()
             ]
         self._conversation_rows_data = rows
+        try: online_ids = self.service.online_user_ids()
+        except Exception: online_ids = set()
         signature = (
-            search_term,
+            tuple(sorted(online_ids)), search_term,
             active_id,
             tuple(
                 (int(row["id"]), row["conversation_type"], row["name"], row["dm_name"])
@@ -1535,6 +1969,12 @@ class MapWindow:
         )
         if signature == getattr(self, "_conversation_render_signature", None):
             return
+        # Only rebuild widgets when the rendered conversation list actually changes.
+        # Destroying children before checking the signature caused contacts to vanish
+        # on the next periodic refresh while the cached signature stayed unchanged.
+        for child in self.conversation_rows.winfo_children():
+            child.destroy()
+        self._conversation_ids = []
         self._conversation_render_signature = signature
         if not rows:
             tk.Label(
@@ -1585,15 +2025,17 @@ class MapWindow:
                     font=("Consolas", 9, "bold"), anchor="w",
                 )
                 title.pack(fill="x")
+                presence_text = ("● ONLINE" if kind == "DM" and row["dm_user_id"] is not None and int(row["dm_user_id"]) in online_ids else ("○ OFFLINE" if kind == "DM" else kind))
+                presence_color = GREEN if presence_text == "● ONLINE" else (MUTED if kind == "DM" else MUTED)
                 subtitle = tk.Label(
-                    text_frame, text=kind, bg=card["bg"], fg=MUTED,
+                    text_frame, text=presence_text, bg=card["bg"], fg=presence_color,
                     font=("Consolas", 7), anchor="w",
                 )
                 subtitle.pack(fill="x", pady=(2, 0))
                 for widget in (card, avatar, text_frame, title, subtitle):
                     widget.bind(
                         "<Button-1>",
-                        lambda _event, cid=conversation_id: self._load_conversation(cid),
+                        lambda _event, cid=conversation_id: self._toggle_conversation(cid),
                     )
                     widget.bind("<MouseWheel>", self._scroll_conversations)
                     widget.bind(
@@ -1625,15 +2067,104 @@ class MapWindow:
             )
         return "break"
 
-    def _show_chat_placeholder(self, text="Choose a contact to open a conversation.\nYour LSH channels appear here."):
+    def _update_placeholder_clock(self):
+        try:
+            if getattr(self, "_clock_label", None) and self._clock_label.winfo_exists():
+                from datetime import datetime
+                self._clock_label.configure(text=datetime.now().strftime("%H:%M:%S"))
+                self._clock_label.after(1000, self._update_placeholder_clock)
+        except tk.TclError:
+            return
+
+    def _show_chat_placeholder(self, text=None):
+        if getattr(self, "_placeholder_frame", None):
+            self._placeholder_frame.grid()
         for child in self.message_rows.winfo_children():
             child.destroy()
-        tk.Label(
-            self.message_rows,
-            text=text,
-            bg=BACKGROUND, fg=MUTED, justify="center",
-            font=("Consolas", 10), pady=24,
-        ).pack(fill="x", padx=20, pady=80)
+        if getattr(self, "_composer_frame", None):
+            self._composer_frame.grid_remove()
+        if getattr(self, "chat_title", None):
+            self.chat_title.configure(text="NO CONVERSATION SELECTED")
+            self.chat_subtitle.configure(text="SELECT A CHANNEL TO BEGIN", fg=MUTED)
+            self.chat_avatar.configure(text="◷")
+        self._active_conversation_id = None
+        self._last_message_id = 0
+        if getattr(self, "message_entry", None):
+            self.message_entry.configure(state="disabled")
+        if getattr(self, "send_button", None):
+            self.send_button.configure(state="disabled")
+
+    def leave_active_conversation(self):
+        conversation_id = getattr(self, "_active_conversation_id", None)
+        if conversation_id is None:
+            messagebox.showinfo("No conversation selected", "Select a group or squad first.", parent=self._social_dialog)
+            return
+        conversation = next((row for row in self.service.conversations(self.user["id"])
+                             if int(row["id"]) == int(conversation_id)), None)
+        if not conversation or conversation["conversation_type"] not in ("GROUP", "SQUAD"):
+            messagebox.showinfo("Cannot leave", "Only groups and squads can be left.", parent=self._social_dialog)
+            return
+        if not messagebox.askyesno("Leave channel", "Leave this group or squad?", parent=self._social_dialog):
+            return
+        try:
+            self.service.leave_conversation(conversation_id, self.user["id"])
+            self._show_chat_placeholder()
+            self._populate_conversations()
+        except Exception as exc:
+            messagebox.showerror("Could not leave channel", str(exc), parent=self._social_dialog)
+
+    def delete_active_conversation(self):
+        conversation_id = getattr(self, "_active_conversation_id", None)
+        if conversation_id is None:
+            messagebox.showinfo("No conversation selected", "Select a group or squad first.", parent=self._social_dialog)
+            return
+        conversation = next((row for row in self.service.conversations(self.user["id"])
+                             if int(row["id"]) == int(conversation_id)), None)
+        if not conversation or conversation["conversation_type"] not in ("GROUP", "SQUAD"):
+            messagebox.showinfo("Cannot delete", "Only groups and squads can be deleted.", parent=self._social_dialog)
+            return
+        if not messagebox.askyesno("Delete channel", "Permanently delete this group or squad and its messages?",
+                                   icon="warning", parent=self._social_dialog):
+            return
+        try:
+            self.service.delete_conversation(conversation_id, self.user["id"])
+            self._show_chat_placeholder()
+            self._populate_conversations()
+        except Exception as exc:
+            messagebox.showerror("Could not delete channel", str(exc), parent=self._social_dialog)
+
+    def show_conversation_members(self):
+        conversation_id = getattr(self, "_active_conversation_id", None)
+        if conversation_id is None:
+            messagebox.showinfo(
+                "No conversation selected", "Select a group or squad first.",
+                parent=self._social_dialog,
+            )
+            return
+        try:
+            members = self.service.conversation_members(conversation_id, self.user["id"])
+        except Exception as exc:
+            messagebox.showerror("Could not load members", str(exc), parent=self._social_dialog)
+            return
+        dialog = self._dialog("Conversation members", 420, 480)
+        tk.Label(dialog, text="CHANNEL ROSTER", bg=BACKGROUND, fg=CYAN,
+                 font=("Consolas", 12, "bold")).pack(anchor="w", padx=16, pady=(16, 8))
+        body = tk.Frame(dialog, bg=PANEL)
+        body.pack(fill="both", expand=True, padx=16, pady=(0, 16))
+        if not members:
+            tk.Label(body, text="No members found.", bg=PANEL, fg=MUTED,
+                     font=("Consolas", 9)).pack(anchor="w", padx=12, pady=12)
+        for member in members:
+            name = str(member["display_name"] or member["username"])
+            detail = "  //  ".join(
+                value for value in (str(member["division"] or ""), str(member["rank"] or "")) if value
+            )
+            row = tk.Frame(body, bg=PANEL_LIGHT, padx=10, pady=8)
+            row.pack(fill="x", padx=8, pady=4)
+            tk.Label(row, text=name, bg=PANEL_LIGHT, fg=TEXT,
+                     font=("Consolas", 10, "bold")).pack(anchor="w")
+            tk.Label(row, text=detail or "LSH MEMBER", bg=PANEL_LIGHT, fg=MUTED,
+                     font=("Consolas", 8)).pack(anchor="w", pady=(3, 0))
 
     def _append_message_bubble(self, row):
         mine = int(row.get("sender_id", -1)) == int(self.user["id"])
@@ -1663,6 +2194,14 @@ class MapWindow:
             widget.bind("<Button-4>", lambda _event: self.message_canvas.yview_scroll(-3, "units"))
             widget.bind("<Button-5>", lambda _event: self.message_canvas.yview_scroll(3, "units"))
 
+    def _toggle_conversation(self, conversation_id):
+        if self._active_conversation_id == int(conversation_id):
+            self._show_chat_placeholder()
+            self._populate_conversations()
+            return "break"
+        self._load_conversation(conversation_id)
+        return "break"
+
     def _load_conversation(self, conversation_id, show_error=True):
         if not getattr(self, "message_canvas", None):
             return
@@ -1680,9 +2219,11 @@ class MapWindow:
             if changed:
                 self._active_conversation_id = conversation_id
                 self._last_message_id = 0
-                self._show_chat_placeholder(
-                    "No messages yet.\nStart the conversation."
-                )
+                if getattr(self, "_placeholder_frame", None):
+                    self._placeholder_frame.grid_remove()
+                for child in self.message_rows.winfo_children():
+                    child.destroy()
+                self._composer_frame.grid()
                 self._populate_conversations()
                 self.message_entry.configure(state="normal")
                 self.send_button.configure(state="normal")
@@ -1730,38 +2271,503 @@ class MapWindow:
                 conversation_id, self.user["id"], self.message_entry.get()
             )
             self.message_entry.delete(0, "end")
+            self.service.set_typing(conversation_id, self.user["id"], False)
+            self._update_notification_badge()
             self._load_conversation(conversation_id)
         except Exception as exc:
             if self._social_dialog and self._social_dialog.winfo_exists():
                 messagebox.showerror("Could not send message", str(exc), parent=self._social_dialog)
         return "break"
 
+    def _update_notification_badge(self):
+        button = getattr(self, "notification_button", None)
+        if not button:
+            return
+        try:
+            count = self.service.unread_notification_count(self.user["id"])
+            button.configure(text=f"NOTIFICATIONS ({count})" if count else "NOTIFICATIONS",
+                             fg="#FF6868" if count else YELLOW)
+        except Exception:
+            pass
+
+    def open_notifications(self):
+        dialog = self._dialog("Notifications", 620, 520)
+        outer = tk.Frame(dialog, bg=BACKGROUND, padx=14, pady=12)
+        outer.pack(fill="both", expand=True)
+        tk.Label(outer, text="INCOMING / SYSTEM NOTIFICATIONS", bg=BACKGROUND, fg=CYAN,
+                 font=("Consolas", 10, "bold")).pack(anchor="w", pady=(0, 8))
+        rows = self.service.notifications(self.user["id"], limit=100)
+        listing = tk.Listbox(outer, bg=PANEL, fg=TEXT, selectbackground="#24553D",
+                             relief="flat", font=("Consolas", 9), activestyle="none")
+        listing.pack(fill="both", expand=True)
+        for row in rows:
+            status = "NEW" if not row["read_at"] else "READ"
+            listing.insert("end", f"[{status}] {row['created_at']} // {row['title']}")
+        detail = tk.Text(outer, height=5, bg=PANEL, fg=TEXT, insertbackground=GREEN,
+                         relief="flat", wrap="word", font=("Consolas", 9))
+        detail.pack(fill="x", pady=(8, 0))
+        def show_detail(_event=None):
+            selection = listing.curselection()
+            if not selection:
+                return
+            row = rows[selection[0]]
+            detail.configure(state="normal")
+            detail.delete("1.0", "end")
+            detail.insert("1.0", f"{row['title']}\n{row['body']}\nCategory: {row['category']}\nCreated: {row['created_at']}")
+            detail.configure(state="disabled")
+        listing.bind("<<ListboxSelect>>", show_detail)
+        def mark_read():
+            selected = listing.curselection()
+            ids = [int(rows[i]["id"]) for i in selected] if selected else None
+            self.service.mark_notifications_read(self.user["id"], ids)
+            dialog.destroy()
+            self._update_notification_badge()
+        self._button(outer, "MARK SELECTED READ  /  NONE = ALL", mark_read, GREEN).pack(anchor="e", pady=(8, 0))
+        dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+
+    def _typing_key_release(self, event=None):
+        if event and getattr(event, "keysym", "") in ("Return", "Escape", "Tab"):
+            return
+        conversation_id = getattr(self, "_active_conversation_id", None)
+        if conversation_id is not None:
+            try:
+                self.service.set_typing(conversation_id, self.user["id"], bool(self.message_entry.get().strip()))
+            except Exception:
+                pass
+
+    def _typing_focus_out(self, _event=None):
+        conversation_id = getattr(self, "_active_conversation_id", None)
+        if conversation_id is not None:
+            try:
+                self.service.set_typing(conversation_id, self.user["id"], False)
+            except Exception:
+                pass
+
+    def open_player_economy(self):
+        dialog = self._dialog("Resources / Data / Arsenal", 780, 650)
+        outer = tk.Frame(dialog, bg=BACKGROUND, padx=14, pady=12)
+        outer.pack(fill="both", expand=True)
+        balance = self.service.economy_balances(self.user["id"])
+        tk.Label(outer, text=f"OPERATOR: {balance['display_name']}  //  CREDIT GRADE: {balance['credit_grade']}\nRESOURCES: {balance['resources_balance']}     DATA: {balance['data_balance']}",
+                 bg=BACKGROUND, fg=GREEN, justify="left", font=("Consolas", 10, "bold")).pack(anchor="w", pady=(0, 10))
+        tk.Label(outer, text="AVAILABLE ARSENAL — ACQUIRE ITEMS WITH RESOURCES / DATA", bg=BACKGROUND, fg=CYAN,
+                 font=("Consolas", 9, "bold")).pack(anchor="w")
+        listing = tk.Listbox(outer, bg=PANEL, fg=TEXT, selectbackground="#24553D", relief="flat",
+                             font=("Consolas", 9), activestyle="none", height=12)
+        listing.pack(fill="both", expand=True, pady=(6, 8))
+        items = list(self.service.arsenal_items())
+        for item in items:
+            listing.insert("end", f"T{item['tier']} // {item['name']} // grade {item['required_grade']} // R{item['resource_cost']} D{item['data_cost']}")
+        tk.Label(outer, text="MY LOADOUT", bg=BACKGROUND, fg=CYAN, font=("Consolas", 9, "bold")).pack(anchor="w")
+        loadout = tk.Listbox(outer, bg=PANEL, fg=TEXT, selectbackground="#24553D", relief="flat",
+                             font=("Consolas", 9), activestyle="none", height=5)
+        loadout.pack(fill="both", expand=True, pady=(6, 8))
+        def refresh_loadout():
+            loadout.delete(0, "end")
+            for item in self.service.user_loadout(self.user["id"]):
+                loadout.insert("end", f"#{item['id']} // T{item['tier']} {item['name']} x{item['quantity']}")
+        def acquire():
+            selected = listing.curselection()
+            if not selected:
+                return
+            try:
+                self.service.acquire_arsenal_item(self.user["id"], items[selected[0]]["id"])
+                refresh_loadout()
+
+            except Exception as exc:
+                messagebox.showerror("Arsenal", str(exc), parent=dialog)
+        def release():
+            selected = loadout.curselection()
+            if not selected:
+                return
+            row = self.service.user_loadout(self.user["id"])[selected[0]]
+            if self.service.release_arsenal_item(self.user["id"], row["id"]):
+                refresh_loadout()
+        preset_row = tk.Frame(outer, bg=BACKGROUND)
+        preset_row.pack(fill="x", pady=(0, 6))
+        def save_standard():
+            try:
+                count = self.service.save_standard_loadout(self.user["id"])
+                preset_status.configure(text=f"STANDARD LOADOUT SAVED // {count} ITEMS")
+            except Exception as exc:
+                messagebox.showerror("Standard loadout", str(exc), parent=dialog)
+        def apply_standard():
+            try:
+                count = self.service.apply_standard_loadout(self.user["id"])
+                refresh_loadout()
+                preset_status.configure(text=f"STANDARD LOADOUT APPLIED // {count} ITEMS")
+            except Exception as exc:
+                messagebox.showerror("Standard loadout", str(exc), parent=dialog)
+        self._button(preset_row, "SAVE CURRENT AS STANDARD", save_standard, CYAN).pack(side="left")
+        self._button(preset_row, "APPLY STANDARD LOADOUT", apply_standard, GREEN).pack(side="left", padx=(6, 0))
+        preset_status = tk.Label(outer, text="STANDARD LOADOUT PRESET", bg=BACKGROUND, fg=MUTED,
+                                 font=("Consolas", 8, "bold"))
+        preset_status.pack(anchor="w", pady=(0, 6))
+        controls = tk.Frame(outer, bg=BACKGROUND)
+        controls.pack(fill="x")
+        self._button(controls, "ACQUIRE SELECTED", acquire, GREEN).pack(side="left", padx=(0, 6))
+        self._button(controls, "REMOVE FROM LOADOUT", release, YELLOW).pack(side="left")
+        refresh_loadout()
+        dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+
+    def manage_economy_arsenal(self):
+        if not self.admin:
+            messagebox.showerror("Access denied", "Administrator privileges are required.", parent=self.window)
+            return
+        dialog = self._dialog("Economy / Arsenal Administration", 900, 760)
+        outer = tk.Frame(dialog, bg=BACKGROUND, padx=14, pady=12)
+        outer.pack(fill="both", expand=True)
+        tk.Label(outer, text="RESOURCES / DATA BALANCE ADJUSTMENTS", bg=BACKGROUND, fg=CYAN,
+                 font=("Consolas", 10, "bold")).pack(anchor="w")
+        accounts = list(self.service.economy_balances())
+        people = tk.Listbox(outer, bg=PANEL, fg=TEXT, selectbackground="#24553D", relief="flat", height=6,
+                            font=("Consolas", 9), activestyle="none")
+        people.pack(fill="x", pady=(6, 8))
+        for account in accounts:
+            people.insert("end", f"{account['display_name']} // {account['credit_grade']} // R{account['resources_balance']} D{account['data_balance']}")
+        form = tk.Frame(outer, bg=PANEL, padx=10, pady=8)
+        form.pack(fill="x")
+        currency = tk.StringVar(value="RESOURCES")
+        self._option_menu(form, currency, "RESOURCES", "DATA").pack(side="left", padx=4)
+        amount = tk.Entry(form, bg=BACKGROUND, fg=TEXT, insertbackground=GREEN, relief="flat", width=10)
+        amount.insert(0, "10")
+        amount.pack(side="left", padx=4, ipady=5)
+        reason = tk.Entry(form, bg=BACKGROUND, fg=TEXT, insertbackground=GREEN, relief="flat")
+        reason.insert(0, "GM adjustment")
+        reason.pack(side="left", fill="x", expand=True, padx=4, ipady=5)
+        def adjust():
+            selected = people.curselection()
+            if not selected:
+                messagebox.showinfo("Economy", "Select an operator first.", parent=dialog); return
+            try:
+                value = int(amount.get().strip())
+                self.service.adjust_economy(accounts[selected[0]]["id"], currency.get(), value, reason.get(), self.user["id"])
+                messagebox.showinfo("Economy", "Balance adjustment saved.", parent=dialog)
+                dialog.destroy()
+                self.manage_economy_arsenal()
+            except Exception as exc:
+                messagebox.showerror("Economy", str(exc), parent=dialog)
+        self._button(form, "APPLY +/-", adjust, GREEN).pack(side="right", padx=4)
+        tk.Label(outer, text="ARSENAL CATALOGUE", bg=BACKGROUND, fg=CYAN,
+                 font=("Consolas", 10, "bold")).pack(anchor="w", pady=(12, 4))
+        catalog = list(self.service.arsenal_items(include_inactive=True))
+        catalog_list = tk.Listbox(outer, bg=PANEL, fg=TEXT, selectbackground="#24553D", relief="flat", height=5,
+                                  font=("Consolas", 9), activestyle="none")
+        catalog_list.pack(fill="x", pady=(0, 6))
+        for item in catalog:
+            catalog_list.insert("end", f"{'ON' if item['active'] else 'OFF'} // T{item['tier']} // {item['name']} // {item['required_grade']} // R{item['resource_cost']} D{item['data_cost']}")
+        grid = tk.Frame(outer, bg=BACKGROUND)
+        grid.pack(fill="x")
+        fields = {}
+        specs = (("name", "Item name", "Field Kit"), ("description", "Description", "General-purpose kit"),
+                 ("tier", "Catalogue tier (display only)", "1"), ("grade", "Minimum credit grade", "RECRUTA"),
+                 ("resources", "Resource cost", "0"), ("data", "Data cost", "0"))
+        for index, (key, label, default) in enumerate(specs):
+            cell = tk.Frame(grid, bg=BACKGROUND)
+            cell.grid(row=index // 2, column=index % 2, sticky="ew", padx=4, pady=3)
+            grid.columnconfigure(index % 2, weight=1)
+            tk.Label(cell, text=label, bg=BACKGROUND, fg=MUTED, font=("Consolas", 8)).pack(anchor="w")
+            entry = tk.Entry(cell, bg=PANEL, fg=TEXT, insertbackground=GREEN, relief="flat")
+            entry.insert(0, default)
+            entry.pack(fill="x", ipady=5)
+            fields[key] = entry
+        active_var = tk.IntVar(value=1)
+        tk.Checkbutton(grid, text="ACTIVE", variable=active_var, bg=BACKGROUND, fg=GREEN, selectcolor=PANEL,
+                       activebackground=BACKGROUND).grid(row=4, column=0, sticky="w", padx=4, pady=4)
+        def save_item():
+            try:
+                selected = catalog_list.curselection()
+                item_id = catalog[selected[0]]["id"] if selected else None
+                self.service.save_arsenal_item(fields["name"].get(), fields["description"].get(), fields["tier"].get(),
+                    fields["grade"].get(), active_var.get(), fields["resources"].get(), fields["data"].get(),
+                    2147483647, self.user["id"], item_id=item_id)
+                messagebox.showinfo("Arsenal", "Item saved.", parent=dialog)
+                dialog.destroy(); self.manage_economy_arsenal()
+            except Exception as exc:
+                messagebox.showerror("Arsenal", str(exc), parent=dialog)
+        def load_item(_event=None):
+            selected = catalog_list.curselection()
+            if not selected: return
+            item = catalog[selected[0]]
+            for key, value in (("name",item["name"]),("description",item["description"]),("tier",item["tier"]),
+                               ("grade",item["required_grade"]),("resources",item["resource_cost"]),
+                               ("data",item["data_cost"])):
+                fields[key].delete(0,"end"); fields[key].insert(0,str(value))
+            active_var.set(int(item["active"]))
+        catalog_list.bind("<<ListboxSelect>>", load_item)
+        self._button(outer, "SAVE ITEM / UPDATE SELECTED", save_item, GREEN).pack(anchor="e", pady=(8, 4))
+        tk.Label(outer, text="LOADOUT RULE: no weight, tier-count, or per-item quantity caps. Operators may acquire an item when their credit grade meets its minimum requirement and they can pay its cost.",
+                 bg=BACKGROUND, fg=MUTED, font=("Consolas", 8), wraplength=680,
+                 justify="left").pack(anchor="w", pady=(8, 0))
+        dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+
+    def edit_grade_loadout_profiles(self):
+        dialog = self._dialog("Credit-grade loadout profiles", 760, 500)
+        outer = tk.Frame(dialog, bg=BACKGROUND, padx=14, pady=12)
+        outer.pack(fill="both", expand=True)
+        tk.Label(outer, text="MAXIMUM ITEMS PER TIER FOR EACH CREDIT GRADE", bg=BACKGROUND, fg=CYAN,
+                 font=("Consolas", 10, "bold")).pack(anchor="w", pady=(0, 8))
+        tk.Label(outer, text="A zero blocks that tier. The effective cap is the lower of the global tier cap and this grade profile.",
+                 bg=BACKGROUND, fg=MUTED, font=("Consolas", 8), wraplength=700, justify="left").pack(anchor="w", pady=(0, 10))
+        grades = list(self.service.CREDIT_GRADES)
+        limits = {(str(row["credit_grade"]), int(row["tier"])): int(row["max_items"])
+                  for row in self.service.arsenal_grade_tier_limits()}
+        grid = tk.Frame(outer, bg=BACKGROUND)
+        grid.pack(fill="both", expand=True)
+        tk.Label(grid, text="CREDIT GRADE", bg=BACKGROUND, fg=GREEN, font=("Consolas", 8, "bold")).grid(row=0, column=0, padx=5, pady=5, sticky="w")
+        for tier in range(1, 6):
+            tk.Label(grid, text=f"TIER {tier}", bg=BACKGROUND, fg=GREEN, font=("Consolas", 8, "bold")).grid(row=0, column=tier, padx=5, pady=5)
+        entries = {}
+        for row_index, grade in enumerate(grades, start=1):
+            tk.Label(grid, text=grade, bg=BACKGROUND, fg=TEXT, font=("Consolas", 8)).grid(row=row_index, column=0, padx=5, pady=4, sticky="w")
+            for tier in range(1, 6):
+                entry = tk.Entry(grid, bg=PANEL, fg=TEXT, insertbackground=GREEN, width=5, relief="flat", justify="center")
+                entry.insert(0, str(limits.get((grade, tier), 0)))
+                entry.grid(row=row_index, column=tier, padx=5, pady=4)
+                entries[(grade, tier)] = entry
+        def save_profiles():
+            try:
+                for (grade, tier), entry in entries.items():
+                    self.service.set_arsenal_grade_tier_limit(grade, tier, entry.get(), self.user["id"])
+                messagebox.showinfo("Loadout profiles", "Credit-grade loadout profiles saved.", parent=dialog)
+                dialog.destroy()
+            except Exception as exc:
+                messagebox.showerror("Loadout profiles", str(exc), parent=dialog)
+        self._button(outer, "SAVE ALL PROFILES", save_profiles, GREEN).pack(anchor="e", pady=(10, 0))
+        dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+
+    def manage_enemy_registry(self):
+        dialog = self._dialog("Enemy register // catalogue", 650, 560)
+        outer = tk.Frame(dialog, bg=BACKGROUND, padx=14, pady=12)
+        outer.pack(fill="both", expand=True)
+        tk.Label(outer, text="REGISTER ENEMIES, VEHICLES, AND SUPERNATURAL ENTITIES", bg=PANEL, fg=CYAN,
+                 font=("Consolas", 10, "bold"), padx=8, pady=8).pack(fill="x")
+        listing = tk.Listbox(outer, height=8, bg=PANEL, fg=TEXT, selectbackground="#24553D", relief="flat")
+        listing.pack(fill="both", expand=True, pady=(8, 8))
+        rows = []
+        def refresh():
+            listing.delete(0, tk.END); rows.clear()
+            for row in self.service.enemy_registry():
+                rows.append(int(row["id"]))
+                listing.insert(tk.END, f"{row['name']}  //  {row['category']}  //  {row['equipment']}")
+        fields = {}
+        for key, label in (("name", "NAME"), ("equipment", "EQUIPMENT / WEAPONS"), ("notes", "NOTES")):
+            tk.Label(outer, text=label, bg=BACKGROUND, fg=CYAN, font=("Consolas", 8, "bold")).pack(anchor="w")
+            entry = tk.Entry(outer, bg=PANEL, fg=TEXT, insertbackground=GREEN, relief="flat")
+            entry.pack(fill="x", ipady=4, pady=(1, 4)); fields[key] = entry
+        category = tk.StringVar(value="ARMED")
+        menu = tk.OptionMenu(outer, category, "ARMED", "VEHICLE", "SUPERHUMAN", "OTHER")
+        menu.configure(bg=PANEL, fg=TEXT, activebackground=PANEL_LIGHT, activeforeground=GREEN, relief="flat", bd=0)
+        menu.pack(anchor="w", pady=(2, 8))
+        def save():
+            try:
+                self.service.save_enemy(fields["name"].get(), category.get(), fields["equipment"].get(), fields["notes"].get(), self.user["id"])
+                refresh()
+            except Exception as exc: messagebox.showerror("Enemy register", str(exc), parent=dialog)
+        def delete():
+            selected = listing.curselection()
+            if not selected: return
+            try: self.service.delete_enemy(rows[selected[0]], self.user["id"]); refresh()
+            except Exception as exc: messagebox.showerror("Enemy register", str(exc), parent=dialog)
+        actions = tk.Frame(outer, bg=BACKGROUND); actions.pack(fill="x")
+        self._button(actions, "SAVE / UPDATE ENTRY", save).pack(side="left")
+        self._button(actions, "DELETE SELECTED", delete, YELLOW).pack(side="left", padx=6)
+        self._button(actions, "CLOSE", dialog.destroy, CYAN).pack(side="right")
+        refresh()
+        dialog.grab_set()
+        self.window.wait_window(dialog)
+
     def create_bank_mission(self):
-        dialog = self._dialog("Mission bank entry", 700, 700)
-        form = tk.Frame(dialog, bg=BACKGROUND, padx=16, pady=12)
-        form.pack(fill="both", expand=True)
+        dialog = self._dialog("Mission bank // authoring", 1080, 820)
+        outer = tk.Frame(dialog, bg=BACKGROUND, padx=16, pady=12)
+        outer.pack(fill="both", expand=True)
+        bank_frame = tk.Frame(outer, bg=PANEL, padx=8, pady=6)
+        bank_frame.pack(fill="x", pady=(0, 8))
+        tk.Label(bank_frame, text="EXISTING BANK ENTRIES", bg=PANEL, fg=CYAN,
+                 font=("Consolas", 9, "bold")).pack(anchor="w")
+        bank_list = tk.Listbox(bank_frame, height=3, bg=BACKGROUND, fg=TEXT,
+                               selectbackground="#24553D", relief="flat",
+                               font=("Consolas", 9), activestyle="none")
+        bank_list.pack(side="left", fill="x", expand=True, pady=(5, 0))
+        bank_ids = []
+
+        def refresh_bank_list():
+            bank_list.delete(0, tk.END)
+            bank_ids.clear()
+            for item in self.service.mission_bank():
+                bank_ids.append(int(item["id"]))
+                bank_list.insert(tk.END, f"#{item['id']}  [{item['danger']}]  {item['title']}")
+
+        def delete_bank_entry():
+            selection = bank_list.curselection()
+            if not selection:
+                messagebox.showinfo("Mission bank", "Select a bank entry to delete.", parent=dialog)
+                return
+            mission_id = bank_ids[selection[0]]
+            if not messagebox.askyesno(
+                "Delete bank entry", "Delete this template from future operation selection?\n"
+                "Already-created missions will remain unchanged.", parent=dialog
+            ):
+                return
+            try:
+                self.service.delete_bank_mission(mission_id, self.user["id"])
+                refresh_bank_list()
+            except Exception as exc:
+                messagebox.showerror("Could not delete mission", str(exc), parent=dialog)
+
+        self._button(bank_frame, "DELETE", delete_bank_entry, YELLOW).pack(side="right", padx=(8, 0), pady=(5, 0))
+        self._button(bank_frame, "LOAD / EDIT", lambda: load_bank_entry(), CYAN).pack(side="right", padx=(8, 0), pady=(5, 0))
+        refresh_bank_list()
+        preview_panel = tk.Frame(outer, bg=PANEL, padx=10, pady=8, width=300)
+        preview_panel.pack(side="right", fill="y", padx=(10, 0))
+        preview_panel.pack_propagate(False)
+        tk.Label(preview_panel, text="PLAYER WEBHOOK PREVIEW", bg=PANEL, fg=CYAN,
+                 font=("Consolas", 9, "bold")).pack(anchor="w")
+        preview_text = tk.Text(preview_panel, bg=BACKGROUND, fg=TEXT, insertbackground=GREEN,
+                               relief="flat", wrap="word", font=("Consolas", 8), state="disabled")
+        preview_text.pack(fill="both", expand=True, pady=(6, 6))
+        tk.Label(preview_panel, text="Preview is local only; saving sends the template to the developer webhook.",
+                 bg=PANEL, fg=MUTED, font=("Consolas", 8), wraplength=270, justify="left").pack(anchor="w")
+        def refresh_webhook_preview():
+            try:
+                from .discord_webhooks import build_payload
+            except ImportError:
+                from discord_webhooks import build_payload
+            def current_value(key):
+                widget = entries.get(key)
+                if widget is None: return ""
+                return widget.get("1.0", "end-1c") if isinstance(widget, tk.Text) else widget.get()
+            def current_count(key):
+                try: return max(0, int(count_entries[key].get() or 0))
+                except (ValueError, TypeError): return 0
+            payload = build_payload("mission_available", {
+                "title": current_value("title"), "description": current_value("description"),
+                "danger": {"BAIXO":"LOW", "MÉDIO":"MEDIUM", "ALTO":"HIGH", "ALTÍSSIMO":"EXTREME"}.get(choices["danger"].get(), "MEDIUM"),
+                "threats": current_value("threats"), "recommended_team": current_value("recommended_team"),
+                "intel": current_value("intel"), "inferential_report": current_value("inferential_report"),
+                "rewards": current_value("rewards"),
+                "relocation_risk": {"BAIXO":"LOW", "MÉDIO":"MEDIUM", "ALTO":"HIGH", "ALTÍSSIMO":"EXTREME"}.get(choices["relocation_risk"].get(), "LOW"),
+                "enemy_entries_json": __import__("json").dumps([
+                    {"name": enemy["name"], "category": enemy["category"], "equipment": enemy["equipment"], "notes": enemy["notes"]}
+                    for index, enemy in enumerate(self.service.enemy_registry()) if index in enemy_box.curselection()
+                ], ensure_ascii=False),
+                "image_url": image_entries.get("image_url").get(),
+                "thumbnail_url": image_entries.get("thumbnail_url").get(),
+                "recon_vehicle_count": current_count("recon_vehicle_count"),
+                "recon_armed_count": current_count("recon_armed_count"),
+                "recon_superhuman_count": current_count("recon_superhuman_count"),
+            })
+            preview_text.configure(state="normal"); preview_text.delete("1.0", "end")
+            preview_text.insert("1.0", __import__("json").dumps(payload, ensure_ascii=False, indent=2))
+            preview_text.configure(state="disabled")
+        self._button(preview_panel, "REFRESH PREVIEW", refresh_webhook_preview, CYAN).pack(fill="x", pady=(0, 6))
+        canvas = tk.Canvas(outer, bg=BACKGROUND, highlightthickness=0)
+        scrollbar = LSHScrollbar(outer, command=canvas.yview)
+        form = tk.Frame(canvas, bg=BACKGROUND)
+        form.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=form, anchor="nw", tags=("form",))
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure("form", width=e.width))
         entries = {}
         for key, label, multiline, height in (
             ("title", "Mission title", False, 0),
-            ("description", "Mission briefing", True, 4),
-            ("threats", "Threats / entities", True, 3),
-            ("recommended_team", "Recommended team", False, 0),
-            ("intel", "Manual recon findings", True, 3),
-            ("rewards", "Rewards", True, 2),
+            ("description", "Mission briefing / objective", True, 4),
+            ("threats", "Threats / entities / equipment", True, 3),
+            ("recommended_team", "Recommended squad / loadout", True, 2),
+            ("intel", "Recon report / observed findings", True, 3),
+            ("inferential_report", "Inferential report / analyst assessment", True, 3),
+            ("rewards", "Rewards (Resources, Data, equipment, narrative outcomes)", True, 2),
         ):
             tk.Label(form, text=label, bg=BACKGROUND, fg=CYAN,
-                     font=("Consolas", 9, "bold")).pack(anchor="w", pady=(5, 2))
+                     font=("Consolas", 9, "bold")).pack(anchor="w", pady=(6, 2))
             widget = tk.Text(form, height=height, bg=PANEL, fg=TEXT,
-                             insertbackground=GREEN, relief="flat", wrap="word") if multiline else (
+                             insertbackground=GREEN, relief="flat", wrap="word",
+                             font=("Consolas", 9)) if multiline else (
                 tk.Entry(form, bg=PANEL, fg=TEXT, insertbackground=GREEN, relief="flat")
             )
             widget.pack(fill="x", ipady=5 if not multiline else 0)
             entries[key] = widget
-        danger = tk.StringVar(value="MEDIUM")
-        tk.Label(form, text="Mission danger", bg=BACKGROUND, fg=CYAN,
+        tk.Label(form, text="ENEMY REGISTER // SELECT ONE OR MORE ENTRIES", bg=BACKGROUND, fg=CYAN,
                  font=("Consolas", 9, "bold")).pack(anchor="w", pady=(8, 2))
-        tk.OptionMenu(form, danger, *RISKS).pack(anchor="w")
-        tk.Label(form, text=f"Bank entries available: {len(self.service.mission_bank())}",
+        enemy_box = tk.Listbox(form, height=5, selectmode="extended", bg=PANEL, fg=TEXT,
+                               selectbackground="#24553D", relief="flat", font=("Consolas", 9), activestyle="none")
+        enemy_box.pack(fill="x")
+        enemy_rows = []
+        def refresh_enemy_choices():
+            selected_names = {enemy_box.get(i).split("  //  ", 1)[0] for i in enemy_box.curselection()}
+            enemy_box.delete(0, tk.END)
+            enemy_rows.clear()
+            for enemy in self.service.enemy_registry():
+                enemy_rows.append(int(enemy["id"]))
+                enemy_box.insert(tk.END, f"{enemy['name']}  //  {enemy['category']}")
+                if enemy["name"] in selected_names:
+                    enemy_box.selection_set(tk.END)
+        refresh_enemy_choices()
+        self._button(form, "MANAGE ENEMY REGISTER", lambda: (self.manage_enemy_registry(), refresh_enemy_choices()), CYAN).pack(anchor="w", pady=(4, 8))
+        counts_frame = tk.Frame(form, bg=BACKGROUND)
+        counts_frame.pack(fill="x", pady=(3, 5))
+        count_entries = {}
+        for key, label in (("recon_vehicle_count", "VEHICLES"), ("recon_armed_count", "ARMED PERSONNEL"), ("recon_superhuman_count", "SUPERHUMANS")):
+            cell = tk.Frame(counts_frame, bg=BACKGROUND)
+            cell.pack(side="left", fill="x", expand=True, padx=(0, 5))
+            tk.Label(cell, text=label, bg=BACKGROUND, fg=CYAN, font=("Consolas", 8, "bold")).pack(anchor="w")
+            entry = tk.Entry(cell, bg=PANEL, fg=TEXT, insertbackground=GREEN, relief="flat", justify="center")
+            entry.insert(0, "0")
+            entry.pack(fill="x", ipady=4)
+            count_entries[key] = entry
+        image_entries = {}
+        for key, label in (("image_url", "DISCORD EMBED IMAGE URL"), ("thumbnail_url", "DISCORD EMBED THUMBNAIL URL")):
+            tk.Label(form, text=label, bg=BACKGROUND, fg=CYAN, font=("Consolas", 9, "bold")).pack(anchor="w", pady=(5, 2))
+            entry = tk.Entry(form, bg=PANEL, fg=TEXT, insertbackground=GREEN, relief="flat")
+            entry.pack(fill="x", ipady=4)
+            image_entries[key] = entry
+
+        choices = {}
+        risk_labels = {"LOW": "BAIXO", "MEDIUM": "MÉDIO", "HIGH": "ALTO", "EXTREME": "ALTÍSSIMO"}
+        for key, label, default in (("danger", "PERICULOSIDADE", "MEDIUM"),
+                                    ("relocation_risk", "RISCO DE REALOCAÇÃO (DADO DO BANCO)", "LOW")):
+            tk.Label(form, text=label, bg=BACKGROUND, fg=CYAN,
+                     font=("Consolas", 9, "bold")).pack(anchor="w", pady=(8, 2))
+            variable = tk.StringVar(value=risk_labels[default])
+            menu = tk.OptionMenu(form, variable, *risk_labels.values())
+            menu.configure(bg=PANEL, fg=TEXT, activebackground=PANEL_LIGHT, activeforeground=GREEN,
+                           highlightthickness=1, highlightbackground=GREEN_DIM, relief="flat", bd=0)
+            menu["menu"].delete(0, "end")
+            for risk in RISKS:
+                menu["menu"].add_command(label=risk_labels[risk], command=lambda val=risk, var=variable: var.set(risk_labels[val]))
+            menu.pack(anchor="w")
+            choices[key] = variable
+        editing = {"id": None}
+        def load_bank_entry(_event=None):
+            selection = bank_list.curselection()
+            if not selection:
+                messagebox.showinfo("Mission template", "Select a template from the list first.", parent=dialog)
+                return
+            item = self.service.bank_mission_details(bank_ids[selection[0]])
+            if not item: return
+            editing["id"] = int(item["id"])
+            for key, widget in entries.items():
+                content = str(item.get(key) or "")
+                if isinstance(widget, tk.Text): widget.delete("1.0", "end"); widget.insert("1.0", content)
+                else: widget.delete(0, "end"); widget.insert(0, content)
+            for key in ("danger", "relocation_risk"):
+                choices[key].set(risk_labels.get(str(item.get(key) or "LOW").upper(), "BAIXO"))
+            for key in count_entries:
+                count_entries[key].delete(0, "end"); count_entries[key].insert(0, str(item.get(key) or 0))
+            for key, widget in image_entries.items():
+                widget.delete(0, "end"); widget.insert(0, str(item.get(key) or ""))
+            try: saved_enemies = __import__("json").loads(item.get("enemy_entries_json") or "[]")
+            except (ValueError, TypeError): saved_enemies = []
+            enemy_names = {entry.get("name") for entry in saved_enemies if isinstance(entry, dict)}
+            enemy_box.selection_clear(0, "end")
+            for index, enemy in enumerate(self.service.enemy_registry()):
+                if enemy["name"] in enemy_names: enemy_box.selection_set(index)
+            save_button.configure(text="UPDATE MISSION TEMPLATE")
+            refresh_webhook_preview()
+
+        tk.Label(form, text=f"Mission bank entries available: {len(self.service.mission_bank())}",
                  bg=BACKGROUND, fg=MUTED, font=("Consolas", 8)).pack(anchor="w", pady=(8, 0))
 
         def value(key):
@@ -1770,18 +2776,61 @@ class MapWindow:
 
         def save():
             try:
-                self.service.create_bank_mission(
-                    value("title"), value("description"), danger.get(),
-                    value("threats"), value("recommended_team"), value("intel"),
-                    value("rewards"), self.user["id"],
+                args = dict(
+                    title=value("title"), description=value("description"), danger={v:k for k,v in risk_labels.items()}[choices["danger"].get()],
+                    threats=value("threats"), recommended_team=value("recommended_team"), intel=value("intel"),
+                    rewards=value("rewards"), actor_id=self.user["id"],
+                    relocation_risk={v:k for k,v in risk_labels.items()}[choices["relocation_risk"].get()], inferential_report=value("inferential_report"),
+                    enemy_ids=[enemy_rows[i] for i in enemy_box.curselection()],
+                    recon_vehicle_count=count_entries["recon_vehicle_count"].get() or 0,
+                    recon_armed_count=count_entries["recon_armed_count"].get() or 0,
+                    recon_superhuman_count=count_entries["recon_superhuman_count"].get() or 0,
+                    image_url=image_entries["image_url"].get(), thumbnail_url=image_entries["thumbnail_url"].get(),
                 )
+                if editing["id"]:
+                    mission_id = self.service.update_bank_mission(editing["id"], **args)
+                    event_label = "Mission template updated"
+                else:
+                    mission_id = self.service.create_bank_mission(**args)
+                    event_label = "Mission template created"
+                refresh_webhook_preview()
+                send_webhook("mission_template_saved", {
+                    "title": args["title"], "description": args["description"],
+                    "danger": args["danger"], "relocation_risk": args["relocation_risk"],
+                    "rewards": args["rewards"], "mission_id": mission_id,
+                    "status": event_label,
+                }, channel="developer")
                 dialog.destroy()
-                messagebox.showinfo("Mission bank", "Mission saved for future operations.",
-                                    parent=self.window)
+                if not getattr(self, "_standalone_admin_tool", False):
+                    self.refresh()
+
             except Exception as exc:
                 messagebox.showerror("Could not save mission", str(exc), parent=dialog)
 
-        self._button(form, "SAVE TO MISSION BANK", save).pack(anchor="e", pady=(10, 0))
+        actions = tk.Frame(form, bg=BACKGROUND)
+        actions.pack(fill="x", pady=(12, 8))
+        save_button = self._button(actions, "SAVE MISSION TEMPLATE", save)
+        save_button.pack(side="right")
+        def new_template():
+            editing["id"] = None
+            bank_list.selection_clear(0, "end")
+            for widget in entries.values():
+                if isinstance(widget, tk.Text): widget.delete("1.0", "end")
+                else: widget.delete(0, "end")
+            choices["danger"].set("MÉDIO"); choices["relocation_risk"].set("BAIXO")
+            for widget in count_entries.values(): widget.delete(0, "end"); widget.insert(0, "0")
+            for widget in image_entries.values(): widget.delete(0, "end")
+            enemy_box.selection_clear(0, "end")
+            save_button.configure(text="SAVE MISSION TEMPLATE")
+            refresh_webhook_preview()
+        self._button(actions, "NEW TEMPLATE", new_template, CYAN).pack(side="left")
+        for widget in list(entries.values()) + list(count_entries.values()) + list(image_entries.values()):
+            widget.bind("<KeyRelease>", lambda _event: refresh_webhook_preview(), add="+")
+        choices["danger"].trace_add("write", lambda *_: refresh_webhook_preview())
+        choices["relocation_risk"].trace_add("write", lambda *_: refresh_webhook_preview())
+        enemy_box.bind("<<ListboxSelect>>", lambda _event: refresh_webhook_preview(), add="+")
+        refresh_webhook_preview()
+
     def close_operation(self):
         if not messagebox.askyesno("Close operation", "Close the active operation?", parent=self.window):
             return
@@ -1792,62 +2841,8 @@ class MapWindow:
             messagebox.showerror("Could not close operation", str(exc), parent=self.window)
 
     def create_mission(self):
-        if not self.selected_plot:
-            messagebox.showinfo("Select a plot", "Select a plot before creating a mission.", parent=self.window)
-            return
-        dialog = self._dialog("Mission maker", 760, 790)
-        form = tk.Frame(dialog, bg=BACKGROUND, padx=16, pady=12)
-        form.pack(fill="both", expand=True)
-        form.columnconfigure(0, weight=1)
-        entries = {}
-
-        def add_entry(key, label, multiline=False, height=4):
-            tk.Label(form, text=label, bg=BACKGROUND, fg=CYAN,
-                     font=("Consolas", 9, "bold")).pack(anchor="w", pady=(4, 3))
-            if multiline:
-                widget = tk.Text(
-                    form, height=height, bg=PANEL, fg=TEXT, insertbackground=GREEN,
-                    relief="flat", wrap="word", font=("Consolas", 9),
-                )
-            else:
-                widget = tk.Entry(form, bg=PANEL, fg=TEXT, insertbackground=GREEN, relief="flat")
-            widget.pack(fill="x", ipady=5 if not multiline else 0)
-            entries[key] = widget
-
-        add_entry("title", f"Mission title // Plot: {self.selected_plot['name']}")
-        add_entry("description", "Mission briefing", True, 4)
-        add_entry("threats", "Threats / observed entities", True, 3)
-        add_entry("intel", "Manual reconnaissance findings", True, 3)
-        add_entry("rewards", "Rewards", True, 2)
-        add_entry("recommended_team", "Recommended team")
-        choices = {}
-        for key, label, default in (
-            ("danger", "Mission danger", "MEDIUM"),
-        ):
-            tk.Label(form, text=label, bg=BACKGROUND, fg=CYAN,
-                     font=("Consolas", 9, "bold")).pack(anchor="w", pady=(6, 2))
-            variable = tk.StringVar(value=default)
-            tk.OptionMenu(form, variable, *RISKS).pack(anchor="w")
-            choices[key] = variable
-
-        def value(key):
-            widget = entries[key]
-            return widget.get("1.0", "end-1c") if isinstance(widget, tk.Text) else widget.get()
-
-        def save():
-            try:
-                self.service.create_mission(
-                    self.selected_plot["id"], value("title"), value("description"),
-                    choices["danger"].get(), value("threats"),
-                    value("recommended_team"), value("intel"), value("rewards"),
-                    "LOW", self.user["id"],
-                )
-                dialog.destroy()
-                self.refresh()
-            except Exception as exc:
-                messagebox.showerror("Could not save mission", str(exc), parent=dialog)
-
-        self._button(form, "SAVE MISSION", save).pack(anchor="e", pady=(10, 0))
+        """Compatibility entry point: mission authoring is global, never plot-bound."""
+        self.create_bank_mission()
 
     def edit_settings(self):
         settings = self.service.settings()
@@ -1856,6 +2851,8 @@ class MapWindow:
         form.pack(fill="both", expand=True)
         entries = {}
         for key, label in SETTING_LABELS.items():
+            if key in ("auto_recon_cost", "manual_recon_cost"):
+                continue  # Recon costs are intentionally fixed at 1 BP.
             tk.Label(form, text=label, bg=BACKGROUND, fg=CYAN,
                      font=("Consolas", 9, "bold")).pack(anchor="w", pady=(8, 3))
             entry = tk.Entry(form, bg=PANEL, fg=TEXT, insertbackground=GREEN, relief="flat")
@@ -1915,6 +2912,28 @@ class MapWindow:
                 messagebox.showerror("Could not save NPC points", str(exc), parent=dialog)
 
         self._button(dialog, "SAVE BALANCES", save).pack(anchor="e", padx=16, pady=12)
+
+    def recon_faction(self, faction):
+        label = "GOVERNMENT" if faction == "GOVERNMENT" else "ENEMY ORGANIZATION"
+        if not messagebox.askyesno(
+            f"Faction reconnaissance // {label}",
+            f"Spend one recon action to reveal every {label.lower()} plot for this operation?\n\n"
+            "This is not limited to neighboring plots.", parent=self.window,
+        ):
+            return
+        try:
+            result = self.service.faction_recon(
+                faction, self.user["id"], npc_id=self._selected_npc_id() if self.admin else None
+            )
+            self.refresh()
+            messagebox.showinfo(
+                "Faction recon complete",
+                f"{label} reconnaissance complete.\n"
+                f"Plots revealed: {result['plots_revealed']}\nBP spent: {result['cost']}",
+                parent=self.window,
+            )
+        except Exception as exc:
+            messagebox.showerror("Faction recon unavailable", str(exc), parent=self.window)
 
     def recon(self, manual):
         if not self.selected_plot:
@@ -1990,6 +3009,14 @@ class MapWindow:
                 self.selected_plot["id"], self.user["id"], result,
                 npc_id=self._selected_npc_id() if self.admin else None,
             )
+            mission_data = self.service.mission_details_for_plot(self.selected_plot["id"]) or (self.selected_plot.get("mission") or {})
+            mission_data = dict(mission_data)
+            mission_data.update({
+                "plot_name": self.selected_plot.get("name", "Unknown plot"),
+                "plot_owner": self.selected_plot.get("actual_owner", self.selected_plot.get("owner")),
+                "outcome": "SUCCESS" if result else "FAILED",
+            })
+            send_webhook("mission_resolved" if result else "mission_failed", mission_data)
             self.refresh()
             messagebox.showinfo(
                 "Mission resolution",
@@ -2037,3 +3064,27 @@ class MapWindow:
             )
         except Exception as exc:
             messagebox.showerror("Intervention unavailable", str(exc), parent=self.window)
+
+
+class StandaloneAdminTools(MapWindow):
+    """Reuse the themed mission/Arsenal dialogs without opening a map window."""
+    def __init__(self, parent, database, user, chrome=None):
+        self.parent = parent
+        self.chrome = chrome
+        self.user = dict(user)
+        self.admin = str(self.user.get("role", "")).upper() in ("ADMIN", "MOON")
+        self.admin_map = True
+        self.service = OperationService(database)
+        self.window = parent
+        self._standalone_admin_tool = True
+
+    def open_missions(self):
+        if not self.admin:
+            raise PermissionError("Administrator privileges are required.")
+        self.create_bank_mission()
+
+    def open_arsenal(self):
+        if self.admin:
+            self.manage_economy_arsenal()
+        else:
+            self.open_player_economy()

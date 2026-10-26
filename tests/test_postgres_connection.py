@@ -17,6 +17,7 @@ from postgres_connection import (
     install_root_certificate,
     is_allowed_without_database,
     save_connection_settings,
+    postgresql_tcp_diagnostic,
 )
 from setup_wizard import DEFAULT_CONNECTION_SETTINGS
 
@@ -31,6 +32,15 @@ class PostgreSQLConnectionTests(unittest.TestCase):
             "sslmode": "verify-full",
         })
         self.assertNotIn("password", DEFAULT_CONNECTION_SETTINGS)
+
+    def test_tailscale_tcp_check_pings_peer_and_retries_once(self):
+        class FakeSocket:
+            def __enter__(self): return self
+            def __exit__(self, *_args): return False
+        with patch("postgres_connection.socket.create_connection", side_effect=[TimeoutError(), FakeSocket()]), \
+             patch("postgres_connection._wake_tailscale_peer", return_value=True) as wake:
+            self.assertEqual(postgresql_tcp_diagnostic("cloudhost.tail138cf8.ts.net", 5432, timeout=1), "")
+        wake.assert_called_once_with("cloudhost.tail138cf8.ts.net")
 
     def test_connection_settings_default_to_tls_and_do_not_require_a_url(self):
         self.assertEqual(
