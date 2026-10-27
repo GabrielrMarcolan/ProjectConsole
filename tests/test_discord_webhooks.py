@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from app.discord_webhooks import build_developer_payload, build_payload, send_webhook
+from app.discord_webhooks import build_developer_payload, build_payload, build_payloads, send_webhook
 
 
 class DiscordWebhookTests(unittest.TestCase):
@@ -31,6 +31,41 @@ class DiscordWebhookTests(unittest.TestCase):
         self.assertEqual(len(payload["embeds"]), 2)
         self.assertTrue(payload["embeds"][0]["title"].startswith("[AUTO]"))
         self.assertIn("Frequência de dados", payload["embeds"][1]["title"])
+
+    def test_operation_briefing_chunks_all_missions_into_discord_valid_messages(self):
+        missions = [{"title": f"Mission {i}", "description": "Briefing", "danger": "LOW",
+                     "plot_name": f"Plot {i}", "briefing_type": "MISSION"} for i in range(23)]
+        payloads = build_payloads("operation_briefing", {"missions": missions})
+        published_titles = [embed["title"] for payload in payloads for embed in payload["embeds"]]
+        self.assertEqual(len(published_titles), 23)
+        self.assertTrue(all(len(payload["embeds"]) <= 10 for payload in payloads))
+
+    def test_auto_and_manual_recon_embeds_use_red_and_blue_colors(self):
+        auto = build_payload("operation_briefing", {"missions": [{
+            "title": "Auto report", "description": "Briefing", "danger": "LOW", "briefing_type": "AUTO"
+        }]})["embeds"][0]
+        manual = build_payload("operation_briefing", {"missions": [{
+            "title": "Manual report", "description": "Briefing", "danger": "LOW", "briefing_type": "MANUAL"
+        }]})["embeds"][0]
+        self.assertEqual(auto["color"], 0xED4245)
+        self.assertEqual(manual["color"], 0x3498DB)
+
+    def test_recon_embed_uses_selected_registry_quantities_only(self):
+        payload = build_payload("mission_available", {"title": "Recon", "description": "Observe",
+            "enemy_entries_json": '[{"name":"Armored van","category":"VEHICLE","quantity":3}]'})
+        description = payload["embeds"][0]["description"]
+        self.assertIn("3 × **Armored van**", description)
+        self.assertNotIn("Homens armados", description)
+
+    def test_recommended_label_and_each_threat_line_are_formatted_individually(self):
+        payload = build_payload("mission_available", {
+            "title": "Formatting", "description": "Briefing", "danger": "HIGH",
+            "threats": "Armed personnel\nUnidentified vehicle", "recommended_team": "2-3 agents",
+        })
+        description = payload["embeds"][0]["description"]
+        self.assertIn("+ Armed personnel\n+ Unidentified vehicle", description)
+        self.assertIn("= Recomendado 2-3 agents.", description)
+        self.assertNotIn("Recomendado Esquadrão", description)
 
     def test_developer_webhook_uses_a_distinct_status_summary(self):
         payload = build_developer_payload("operation_briefing", {

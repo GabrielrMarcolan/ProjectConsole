@@ -63,25 +63,23 @@ def _mission_embed(mission, resolved=False):
         try: enemies = json.loads(enemies)
         except (ValueError, TypeError): enemies = []
     if not isinstance(enemies, list): enemies = []
-    enemy_lines = []
+    recon_lines = []
     for enemy in enemies:
         if not isinstance(enemy, dict): continue
-        line = f"• **{enemy.get('name', 'Entidade')}**"
-        if enemy.get("equipment"): line += f" ({enemy['equipment']})"
+        quantity = max(1, int(enemy.get("quantity") or 1))
+        line = f"{quantity} × **{enemy.get('name', 'Entidade')}**"
+        if enemy.get("category"): line += f" · _{enemy['category']}_"
+        if enemy.get("equipment"): line += f" · {enemy['equipment']}"
         if enemy.get("notes"): line += f" — {enemy['notes']}"
-        enemy_lines.append(line)
-    recon_lines = [
-        f"{int(mission.get('recon_vehicle_count') or 0)} x _Veículos de fuga e armazenamento_",
-        f"{int(mission.get('recon_armed_count') or 0)} x _Homens armados_",
-        f"{int(mission.get('recon_superhuman_count') or 0)} x _Sobre-Humanos_",
-    ]
-    if enemy_lines: recon_lines.extend(enemy_lines)
+        recon_lines.append(line)
+    if not recon_lines: recon_lines = ["Nenhuma entidade registrada para reconhecimento."]
     recommended = str(mission.get("recommended_team") or "Não definido")
     relocation = _risk_emoji(mission.get("relocation_risk"))
+    threat_lines = str(mission.get("threats") or "Ameaças ainda não confirmadas.").splitlines() or ["Ameaças ainda não confirmadas."]
     lines = [
         briefing, "", "**Periculosidade:**", "```diff", f"- RISCO {danger}",
-        f"+ {str(mission.get('threats') or 'Ameaças ainda não confirmadas.')}",
-        f"= Recomendado Esquadrão: {recommended}.", "```",
+        *(f"+ {line}" for line in threat_lines),
+        f"= Recomendado {recommended}.", "```",
         "▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬", "**RECONHECIMENTO -**", *recon_lines,
         "▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬", "**RECOMPENSA -**",
         str(mission.get("rewards") or "• Recompensas não confirmadas.").replace(";", "\n• "),
@@ -89,10 +87,17 @@ def _mission_embed(mission, resolved=False):
     ]
     briefing_type = str(mission.get("briefing_type") or "").upper()
     prefix = "[AUTO] " if briefing_type == "AUTO" else ("[MANUAL] " if briefing_type.startswith("MANUAL") else "")
+    if briefing_type == "AUTO":
+        embed_color = 0xED4245  # red: automatic reconnaissance
+    elif briefing_type.startswith("MANUAL"):
+        embed_color = 0x3498DB  # blue: manual reconnaissance
+    else:
+        embed_color = (16711680 if str(mission.get("danger", "")).upper() in ("HIGH", "EXTREME")
+                       else (16776444 if str(mission.get("danger", "")).upper() == "MEDIUM" else 5763719))
     embed = {
         "title": (prefix + title + (" — Concluída ✅" if resolved else ""))[:256],
         "description": "\n".join(lines)[:4000],
-        "color": 16711680 if str(mission.get("danger", "")).upper() in ("HIGH", "EXTREME") else (16776444 if str(mission.get("danger", "")).upper() == "MEDIUM" else 5763719),
+        "color": embed_color,
         "footer": {"text": f"CCTV - {mission.get('plot_name') or mission.get('location') or 'Local não informado'} • {mission.get('timestamp') or ''}".strip()},
     }
     if mission.get("image_url"): embed["image"] = {"url": str(mission["image_url"])[:1000]}
@@ -117,25 +122,37 @@ def _status_embed(mission, failed=False):
             **({"thumbnail": {"url": str(mission["thumbnail_url"])[:1000]}} if mission.get("thumbnail_url") else {})}
 
 
-def build_payload(event, mission):
-    """Build CCTV-style mission embeds from the user's example format."""
+def build_payloads(event, mission):
+    """Return one or more valid Discord webhook messages, preserving every active mission."""
     if event == "operation_briefing":
-        missions = mission.get("missions") or []
-        embeds = []
+        missions = list(mission.get("missions") or [])
+        # Discord allows at most 10 embeds per message. Chunk missions without dropping any.
+        chunks, current = [], []
         for item in missions:
-            if len(embeds) >= 10: break
-            embeds.append(_mission_embed(item))
-            if item.get("completed_at") and len(embeds) < 10:
-                embeds.append(_status_embed(item))
-        if not embeds:
-            embeds = [{"title": "LSH // OPERAÇÃO INICIADA", "description": "Nenhuma missão disponível para esta operação.", "color": 5763719}]
-        return {"content": f"@everyone\n**Informações atuais.**\n**__Dados:__** {int(mission.get('data') or 0)}\n**__Recursos:__** {int(mission.get('resources') or 0)}", "embeds": embeds}
+            needed = 2 if item.get("completed_at") else 1
+            if current and len(current) + needed > 10:
+                chunks.append(current); current = []
+            current.append(_mission_embed(item))
+            if item.get("completed_at") and len(current) < 10:
+                current.append(_status_embed(item))
+        if current: chunks.append(current)
+        if not chunks:
+            chunks = [[{"title": "LSH // OPERAÇÃO INICIADA", "description": "Nenhuma missão disponível para esta operação.", "color": 5763719}]]
+        content = f"@everyone\n**Informações atuais.**\n**__Dados:__** {int(mission.get('data') or 0)}\n**__Recursos:__** {int(mission.get('resources') or 0)}"
+        continuation = f"**Continuação das missões disponíveis.**\n**__Dados:__** {int(mission.get('data') or 0)}\n**__Recursos:__** {int(mission.get('resources') or 0)}"
+        return [{"content": content if index == 0 else continuation, "embeds": chunk}
+                for index, chunk in enumerate(chunks)]
     if event in ("mission_created", "mission_resolved", "mission_failed", "mission_available"):
         embeds = [_mission_embed(mission)]
         if event == "mission_resolved": embeds.append(_status_embed(mission))
         if event == "mission_failed": embeds.append(_status_embed(mission, failed=True))
-        return {"content": f"@everyone\n**Informações atuais.**\n**__Dados:__** {int(mission.get('data') or 0)}\n**__Recursos:__** {int(mission.get('resources') or 0)}", "embeds": embeds}
-    return {"embeds": [{"title": str(mission.get("title") or "LSH update")[:256], "description": str(mission.get("description") or event)[:4000], "color": 0xA66EF0}]}
+        return [{"content": f"@everyone\n**Informações atuais.**\n**__Dados:__** {int(mission.get('data') or 0)}\n**__Recursos:__** {int(mission.get('resources') or 0)}", "embeds": embeds}]
+    return [{"embeds": [{"title": str(mission.get("title") or "LSH update")[:256], "description": str(mission.get("description") or event)[:4000], "color": 0xA66EF0}]}]
+
+
+def build_payload(event, mission):
+    """Compatibility helper returning the first webhook message."""
+    return build_payloads(event, mission)[0]
 
 
 def _post(url, payload):
@@ -170,8 +187,8 @@ def send_webhook(event, mission, url=None, channel="missions"):
     explicit_url = bool(url)
     url = (url or get_webhook_url(channel)).strip()
     if not url: return False
-    payload = build_developer_payload(event, mission) if channel == "developer" else build_payload(event, mission)
-    threading.Thread(target=_safe_post, args=(url, payload), daemon=True, name="LSH-Discord-Webhook").start()
+    payloads = [build_developer_payload(event, mission)] if channel == "developer" else build_payloads(event, mission)
+    threading.Thread(target=_safe_post_batch, args=(url, payloads), daemon=True, name="LSH-Discord-Webhook-Batch").start()
     if not explicit_url and channel == "missions":
         dev_url = get_webhook_url("developer")
         if dev_url and dev_url != url:
@@ -183,6 +200,15 @@ def send_webhook(event, mission, url=None, channel="missions"):
 def _safe_post(url, payload):
     try: _post(url, payload)
     except (URLError, HTTPError, OSError, ValueError): return
+
+
+def _safe_post_batch(url, payloads):
+    """Post chunks sequentially so mission announcements stay in order."""
+    for payload in payloads:
+        try:
+            _post(url, payload)
+        except (URLError, HTTPError, OSError, ValueError):
+            return
 
 
 def test_webhook(url, channel="missions"):

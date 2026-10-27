@@ -355,6 +355,7 @@ class MapWindow:
                      font=("Consolas", 10, "bold")).pack(anchor="w", pady=(10, 4))
             self.action_buttons = []
             for label, command in (
+                ("MANUAL RECON // MISSION (1 BP)", lambda: self.recon(True)),
                 ("RECON // GOVERNMENT", lambda: self.recon_faction("GOVERNMENT")),
                 ("RECON // ENEMY ORG", lambda: self.recon_faction("ENEMY")),
                 ("COMPLETE MISSION", self.complete_selected_mission),
@@ -377,7 +378,7 @@ class MapWindow:
             self.history.pack(fill="both", expand=True, pady=(5, 0))
         self.help_label = tk.Label(
             self.window,
-            text="Mouse wheel: zoom at cursor  |  Yellow = unconquered  |  Green = LSH  |  Red = Enemy  |  Purple = Government",
+            text="Wheel: zoom map / scroll panels  |  Yellow = neutral  |  Green = LSH  |  Red = Enemy / AUTO recon  |  Purple = Government  |  Blue = MANUAL recon",
             bg=BACKGROUND, fg=MUTED, font=("Consolas", 8), anchor="w",
         )
         self.help_label.pack(fill="x", padx=12, pady=(0, 8))
@@ -485,9 +486,11 @@ class MapWindow:
             if mission and (mission.get("revealed") or mission.get("system_recon")):
                 self.canvas.create_oval(
                     cx - 6, cy - 6, cx + 6, cy + 6,
-                    fill={"LOW": GREEN, "MEDIUM": YELLOW, "HIGH": "#FF9D45", "EXTREME": "#FF4D5A"}.get(
-                        mission.get("relocation_risk"), GREEN
-                    ),
+                    fill=("#ED4245" if mission.get("system_recon") else
+                          "#3498DB" if str(mission.get("intel_level") or "").upper() == "MANUAL" else
+                          {"LOW": GREEN, "MEDIUM": YELLOW, "HIGH": "#FF9D45", "EXTREME": "#FF4D5A"}.get(
+                              mission.get("relocation_risk"), GREEN
+                          )),
                     outline="#101010", tags=("plot",),
                 )
         self._draw_draft()
@@ -530,11 +533,13 @@ class MapWindow:
 
     def refresh(self):
         self.plots = self.service.list_plots(
-            include_unrevealed=self.admin, viewer_id=self.user["id"]
+            include_unrevealed=self.admin_map, viewer_id=self.user["id"]
         )
+        self._manual_recon_done = False
         active = self.service.active_operation(
             None if self.admin else self.user["id"]
         )
+        self._manual_recon_done = bool(active and active.get("manual_recon_done"))
         if active and active.get("system_mission"):
             for plot in self.plots:
                 if plot["id"] == active["system_mission"]["plot_id"] and plot["mission"]:
@@ -630,8 +635,8 @@ class MapWindow:
         for row in self.service.action_history(12) if present else ():
             self.history.insert(
                 tk.END,
-                f"{row['display_name']}: {row['action'].replace('_', ' ')}"
-                + (f" / {row['plot_name']}" if row["plot_name"] else ""),
+                f"{row['display_name']}: {({'FACTION_RECON': 'FACTION RECON (all plots) · 1 BP', 'MANUAL_RECON': 'MANUAL RECON · 1 BP', 'AUTO_RECON': 'AUTO RECON · FREE'}.get(row['action'], row['action'].replace('_', ' ')))}"
+                + (f" / {row['plot_name']}" if row["plot_name"] and row["action"] != "FACTION_RECON" else ""),
             )
         self.show_plot()
 
@@ -641,7 +646,9 @@ class MapWindow:
             plot = self.selected_plot
             mission = plot.get("mission") if plot else None
             actionable = present
-            if label in ("RECON // GOVERNMENT", "RECON // ENEMY ORG"):
+            if label == "MANUAL RECON // MISSION (1 BP)":
+                actionable = actionable and not bool(getattr(self, "_manual_recon_done", False))
+            elif label in ("RECON // GOVERNMENT", "RECON // ENEMY ORG"):
                 # Faction-wide recon is not tied to the currently selected plot.
                 actionable = actionable
             elif label == "COMPLETE MISSION":
@@ -1172,6 +1179,34 @@ class MapWindow:
         x = max(0, self.window.winfo_rootx() + (self.window.winfo_width() - width) // 2)
         y = max(0, self.window.winfo_rooty() + (self.window.winfo_height() - height) // 2)
         dialog.geometry(f"{width}x{height}+{x}+{y}")
+        def wheel_scroll(event):
+            try:
+                widget = event.widget
+                # Only handle widgets inside this dialog; map-window wheel behavior is untouched.
+                current = widget
+                inside = False
+                while current is not None:
+                    if current == dialog:
+                        inside = True; break
+                    current = getattr(current, "master", None)
+                if not inside:
+                    return
+                if isinstance(widget, (tk.Text, tk.Listbox)):
+                    return  # Tk's class binding already scrolls these directly.
+                current = widget
+                while current is not None and current != dialog:
+                    if isinstance(current, (tk.Text, tk.Listbox)):
+                        current.yview_scroll(-1 if event.delta > 0 else 1, "units")
+                        return "break"
+                    if isinstance(current, tk.Canvas):
+                        current.yview_scroll(-1 if event.delta > 0 else 1, "units")
+                        return "break"
+                    current = getattr(current, "master", None)
+            except tk.TclError:
+                return
+        dialog.bind("<MouseWheel>", wheel_scroll, add="+")
+        dialog.bind("<Button-4>", lambda event: wheel_scroll(type("Wheel", (), {"widget": event.widget, "delta": 120})()), add="+")
+        dialog.bind("<Button-5>", lambda event: wheel_scroll(type("Wheel", (), {"widget": event.widget, "delta": -120})()), add="+")
         return dialog
 
     def _ask_decision(self, title, prompt, parent=None, allow_cancel=True):
@@ -1329,6 +1364,44 @@ class MapWindow:
             "<MouseWheel>",
             lambda event: canvas.yview_scroll(-1 * (event.delta // 120), "units"),
         )
+        try:
+            available_templates = self.service.available_mission_bank()
+        except Exception:
+            available_templates = []
+        template_labels = {
+            f"#{row['id']} // {row['title']} [{row['danger']}]": int(row['id'])
+            for row in available_templates
+        }
+        auto_random_label = "RANDOM // AUTOMATIC MISSION"
+        manual_random_label = "RANDOM // MANUAL MISSION IF AVAILABLE"
+        manual_none_label = "NONE // SKIP EXTRA MANUAL MISSION"
+        mission_pick_frame = tk.Frame(content, bg=PANEL, highlightbackground=GREEN_DIM, highlightthickness=1)
+        mission_pick_frame.pack(fill="x", padx=12, pady=(10, 5))
+        tk.Label(mission_pick_frame, text="MISSION ALLOCATION // OPTIONAL OVERRIDE", bg=PANEL,
+                 fg=CYAN, font=("Consolas", 9, "bold"), padx=8, pady=5).pack(anchor="w")
+        tk.Label(mission_pick_frame, text="Automatic mission", bg=PANEL, fg=TEXT,
+                 font=("Consolas", 8, "bold")).pack(anchor="w", padx=8, pady=(3, 1))
+        auto_var = tk.StringVar(value=auto_random_label)
+        auto_menu = self._option_menu(mission_pick_frame, auto_var, auto_random_label, *template_labels)
+        auto_menu.configure(bg=BACKGROUND, fg=TEXT, activebackground=PANEL_LIGHT,
+                            activeforeground=GREEN, relief="flat", bd=0, highlightthickness=0)
+        auto_menu["menu"].configure(bg=PANEL, fg=TEXT, activebackground=PANEL_LIGHT, activeforeground=GREEN)
+        auto_menu.pack(fill="x", padx=8, pady=(0, 5))
+        tk.Label(mission_pick_frame, text="Manual-recon mission", bg=PANEL, fg=TEXT,
+                 font=("Consolas", 8, "bold")).pack(anchor="w", padx=8, pady=(3, 1))
+        manual_var = tk.StringVar(value=manual_random_label)
+        manual_menu = self._option_menu(
+            mission_pick_frame, manual_var, manual_random_label, manual_none_label, *template_labels
+        )
+        manual_menu.configure(bg=BACKGROUND, fg=TEXT, activebackground=PANEL_LIGHT,
+                              activeforeground=GREEN, relief="flat", bd=0, highlightthickness=0)
+        manual_menu["menu"].configure(bg=PANEL, fg=TEXT, activebackground=PANEL_LIGHT, activeforeground=GREEN)
+        manual_menu.pack(fill="x", padx=8, pady=(0, 7))
+        tk.Label(mission_pick_frame,
+                 text="Leave RANDOM selected for normal random allocation. A template can only be bound to one active plot.",
+                 bg=PANEL, fg=MUTED, font=("Consolas", 8), wraplength=560, justify="left").pack(
+                     anchor="w", padx=8, pady=(0, 6))
+
         tk.Label(content, text="ALL ACTIVE USERS // UNCHECK TO MARK ABSENT",
                  bg=PANEL, fg=CYAN, font=("Consolas", 9, "bold"), padx=8, pady=6).pack(
                      anchor="w", padx=16, pady=(12, 4))
@@ -1369,10 +1442,16 @@ class MapWindow:
             try:
                 player_ids = {uid for uid, variable in selected.items() if variable.get()}
                 leader_choice = leader_var.get()
+                auto_choice = auto_var.get()
+                manual_choice = manual_var.get()
                 self.service.start_operation(
                     name.get(), player_ids, self.user["id"],
                     leader_id=leader_ids.get(leader_choice),
                     leader_npc_id=leader_npc_ids.get(leader_choice),
+                    auto_mission_template_id=template_labels.get(auto_choice),
+                    manual_mission_template_id=(
+                        0 if manual_choice == manual_none_label else template_labels.get(manual_choice)
+                    ),
                 )
                 active = self.service.active_operation()
                 if active:
@@ -1809,11 +1888,11 @@ class MapWindow:
         self._button(self.chat_header, "DELETE", self.delete_active_conversation, "#FF6868").pack(
             side="right", padx=(8, 0)
         )
-        tk.Label(
+        self.active_channel_badge = tk.Label(
             self.chat_header, text="● ACTIVE CHANNEL", bg=PANEL_LIGHT, fg=GREEN,
             font=("Consolas", 8, "bold"),
-        ).pack(side="right", padx=(8, 0))
-
+        )
+        self.active_channel_badge.pack(side="right", padx=(8, 0))
         transcript_shell = tk.Frame(message_frame, bg=BACKGROUND)
         transcript_shell.grid(row=1, column=0, sticky="nsew", padx=8, pady=8)
         transcript_shell.rowconfigure(0, weight=1)
@@ -2079,6 +2158,8 @@ class MapWindow:
     def _show_chat_placeholder(self, text=None):
         if getattr(self, "_placeholder_frame", None):
             self._placeholder_frame.grid()
+        if getattr(self, "active_channel_badge", None):
+            self.active_channel_badge.pack_forget()
         for child in self.message_rows.winfo_children():
             child.destroy()
         if getattr(self, "_composer_frame", None):
@@ -2221,6 +2302,8 @@ class MapWindow:
                 self._last_message_id = 0
                 if getattr(self, "_placeholder_frame", None):
                     self._placeholder_frame.grid_remove()
+                if getattr(self, "active_channel_badge", None):
+                    self.active_channel_badge.pack(side="right", padx=(8, 0))
                 for child in self.message_rows.winfo_children():
                     child.destroy()
                 self._composer_frame.grid()
@@ -2356,8 +2439,12 @@ class MapWindow:
                              font=("Consolas", 9), activestyle="none", height=12)
         listing.pack(fill="both", expand=True, pady=(6, 8))
         items = list(self.service.arsenal_items())
+        tier_grades = self.service.arsenal_tier_grade_requirements()
         for item in items:
-            listing.insert("end", f"T{item['tier']} // {item['name']} // grade {item['required_grade']} // R{item['resource_cost']} D{item['data_cost']}")
+            item_grade = str(item["required_grade"]).upper()
+            tier_grade = tier_grades.get(int(item["tier"]), "RECRUTA")
+            effective_grade = max((item_grade, tier_grade), key=lambda grade: self.service.CREDIT_GRADES.index(grade))
+            listing.insert("end", f"T{item['tier']} // {item['name']} // grade {effective_grade} // R{item['resource_cost']} D{item['data_cost']}")
         tk.Label(outer, text="MY LOADOUT", bg=BACKGROUND, fg=CYAN, font=("Consolas", 9, "bold")).pack(anchor="w")
         loadout = tk.Listbox(outer, bg=PANEL, fg=TEXT, selectbackground="#24553D", relief="flat",
                              font=("Consolas", 9), activestyle="none", height=5)
@@ -2460,7 +2547,7 @@ class MapWindow:
         grid.pack(fill="x")
         fields = {}
         specs = (("name", "Item name", "Field Kit"), ("description", "Description", "General-purpose kit"),
-                 ("tier", "Catalogue tier (display only)", "1"), ("grade", "Minimum credit grade", "RECRUTA"),
+                 ("tier", "Catalogue tier (access is configured by tier)", "1"),
                  ("resources", "Resource cost", "0"), ("data", "Data cost", "0"))
         for index, (key, label, default) in enumerate(specs):
             cell = tk.Frame(grid, bg=BACKGROUND)
@@ -2478,8 +2565,10 @@ class MapWindow:
             try:
                 selected = catalog_list.curselection()
                 item_id = catalog[selected[0]]["id"] if selected else None
-                self.service.save_arsenal_item(fields["name"].get(), fields["description"].get(), fields["tier"].get(),
-                    fields["grade"].get(), active_var.get(), fields["resources"].get(), fields["data"].get(),
+                selected_tier = int(fields["tier"].get())
+                tier_grade = self.service.arsenal_tier_grade_requirements()[selected_tier]
+                self.service.save_arsenal_item(fields["name"].get(), fields["description"].get(), selected_tier,
+                    tier_grade, active_var.get(), fields["resources"].get(), fields["data"].get(),
                     2147483647, self.user["id"], item_id=item_id)
                 messagebox.showinfo("Arsenal", "Item saved.", parent=dialog)
                 dialog.destroy(); self.manage_economy_arsenal()
@@ -2490,50 +2579,46 @@ class MapWindow:
             if not selected: return
             item = catalog[selected[0]]
             for key, value in (("name",item["name"]),("description",item["description"]),("tier",item["tier"]),
-                               ("grade",item["required_grade"]),("resources",item["resource_cost"]),
-                               ("data",item["data_cost"])):
+                               ("resources",item["resource_cost"]),("data",item["data_cost"])):
                 fields[key].delete(0,"end"); fields[key].insert(0,str(value))
             active_var.set(int(item["active"]))
         catalog_list.bind("<<ListboxSelect>>", load_item)
         self._button(outer, "SAVE ITEM / UPDATE SELECTED", save_item, GREEN).pack(anchor="e", pady=(8, 4))
-        tk.Label(outer, text="LOADOUT RULE: no weight, tier-count, or per-item quantity caps. Operators may acquire an item when their credit grade meets its minimum requirement and they can pay its cost.",
+        self._button(outer, "CONFIGURE CREDIT GRADE BY TIER", self.edit_grade_loadout_profiles, CYAN).pack(anchor="e", pady=(2, 4))
+        tk.Label(outer, text="LOADOUT RULE: no weight, tier-count, or per-item quantity caps. Each tier has one configurable minimum credit grade inherited by all its items. Purchases also require sufficient Resources / Data.",
                  bg=BACKGROUND, fg=MUTED, font=("Consolas", 8), wraplength=680,
                  justify="left").pack(anchor="w", pady=(8, 0))
         dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
 
     def edit_grade_loadout_profiles(self):
-        dialog = self._dialog("Credit-grade loadout profiles", 760, 500)
+        dialog = self._dialog("Arsenal tier access // credit grade", 660, 390)
         outer = tk.Frame(dialog, bg=BACKGROUND, padx=14, pady=12)
         outer.pack(fill="both", expand=True)
-        tk.Label(outer, text="MAXIMUM ITEMS PER TIER FOR EACH CREDIT GRADE", bg=BACKGROUND, fg=CYAN,
+        tk.Label(outer, text="MINIMUM CREDIT GRADE REQUIRED BY ITEM TIER", bg=BACKGROUND, fg=CYAN,
                  font=("Consolas", 10, "bold")).pack(anchor="w", pady=(0, 8))
-        tk.Label(outer, text="A zero blocks that tier. The effective cap is the lower of the global tier cap and this grade profile.",
-                 bg=BACKGROUND, fg=MUTED, font=("Consolas", 8), wraplength=700, justify="left").pack(anchor="w", pady=(0, 10))
-        grades = list(self.service.CREDIT_GRADES)
-        limits = {(str(row["credit_grade"]), int(row["tier"])): int(row["max_items"])
-                  for row in self.service.arsenal_grade_tier_limits()}
-        grid = tk.Frame(outer, bg=BACKGROUND)
-        grid.pack(fill="both", expand=True)
-        tk.Label(grid, text="CREDIT GRADE", bg=BACKGROUND, fg=GREEN, font=("Consolas", 8, "bold")).grid(row=0, column=0, padx=5, pady=5, sticky="w")
+        tk.Label(outer, text="These are the only credit-grade access thresholds: every item in a tier inherits that tier's minimum. They are not inventory limits. There are no weight, tier-count, or quantity caps.",
+                 bg=BACKGROUND, fg=MUTED, font=("Consolas", 8), wraplength=620, justify="left").pack(anchor="w", pady=(0, 14))
+        saved = self.service.arsenal_tier_grade_requirements()
+        choices = {}
         for tier in range(1, 6):
-            tk.Label(grid, text=f"TIER {tier}", bg=BACKGROUND, fg=GREEN, font=("Consolas", 8, "bold")).grid(row=0, column=tier, padx=5, pady=5)
-        entries = {}
-        for row_index, grade in enumerate(grades, start=1):
-            tk.Label(grid, text=grade, bg=BACKGROUND, fg=TEXT, font=("Consolas", 8)).grid(row=row_index, column=0, padx=5, pady=4, sticky="w")
-            for tier in range(1, 6):
-                entry = tk.Entry(grid, bg=PANEL, fg=TEXT, insertbackground=GREEN, width=5, relief="flat", justify="center")
-                entry.insert(0, str(limits.get((grade, tier), 0)))
-                entry.grid(row=row_index, column=tier, padx=5, pady=4)
-                entries[(grade, tier)] = entry
+            row = tk.Frame(outer, bg=PANEL, padx=10, pady=7)
+            row.pack(fill="x", pady=3)
+            tk.Label(row, text=f"TIER {tier}", bg=PANEL, fg=GREEN, font=("Consolas", 9, "bold"), width=12, anchor="w").pack(side="left")
+            variable = tk.StringVar(value=saved[tier])
+            menu = tk.OptionMenu(row, variable, *self.service.CREDIT_GRADES)
+            menu.configure(bg=BACKGROUND, fg=TEXT, activebackground=PANEL_LIGHT, activeforeground=GREEN,
+                           highlightthickness=0, relief="flat", bd=0, width=24)
+            menu.pack(side="left", padx=8)
+            choices[tier] = variable
         def save_profiles():
             try:
-                for (grade, tier), entry in entries.items():
-                    self.service.set_arsenal_grade_tier_limit(grade, tier, entry.get(), self.user["id"])
-                messagebox.showinfo("Loadout profiles", "Credit-grade loadout profiles saved.", parent=dialog)
+                for tier, variable in choices.items():
+                    self.service.set_arsenal_tier_grade_requirement(tier, variable.get(), self.user["id"])
+                messagebox.showinfo("Arsenal access", "Tier credit-grade requirements saved.", parent=dialog)
                 dialog.destroy()
             except Exception as exc:
-                messagebox.showerror("Loadout profiles", str(exc), parent=dialog)
-        self._button(outer, "SAVE ALL PROFILES", save_profiles, GREEN).pack(anchor="e", pady=(10, 0))
+                messagebox.showerror("Arsenal access", str(exc), parent=dialog)
+        self._button(outer, "SAVE TIER REQUIREMENTS", save_profiles, GREEN).pack(anchor="e", pady=(12, 0))
         dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
 
     def manage_enemy_registry(self):
@@ -2578,6 +2663,9 @@ class MapWindow:
         self.window.wait_window(dialog)
 
     def create_bank_mission(self):
+        if not self.admin:
+            messagebox.showerror("Administrator privileges required", "Only administrators can create or edit mission templates.", parent=self.window)
+            return
         dialog = self._dialog("Mission bank // authoring", 1080, 820)
         outer = tk.Frame(dialog, bg=BACKGROUND, padx=16, pady=12)
         outer.pack(fill="both", expand=True)
@@ -2623,9 +2711,12 @@ class MapWindow:
         preview_panel.pack_propagate(False)
         tk.Label(preview_panel, text="PLAYER WEBHOOK PREVIEW", bg=PANEL, fg=CYAN,
                  font=("Consolas", 9, "bold")).pack(anchor="w")
-        preview_text = tk.Text(preview_panel, bg=BACKGROUND, fg=TEXT, insertbackground=GREEN,
-                               relief="flat", wrap="word", font=("Consolas", 8), state="disabled")
-        preview_text.pack(fill="both", expand=True, pady=(6, 6))
+        preview_scroll = tk.Canvas(preview_panel, bg=BACKGROUND, highlightthickness=0, bd=0)
+        preview_scroll.pack(fill="both", expand=True, pady=(6, 6))
+        preview_inner = tk.Frame(preview_scroll, bg=BACKGROUND)
+        preview_window = preview_scroll.create_window((0, 0), window=preview_inner, anchor="nw")
+        preview_inner.bind("<Configure>", lambda _e: preview_scroll.configure(scrollregion=preview_scroll.bbox("all")))
+        preview_scroll.bind("<Configure>", lambda e: preview_scroll.itemconfigure(preview_window, width=e.width))
         tk.Label(preview_panel, text="Preview is local only; saving sends the template to the developer webhook.",
                  bg=PANEL, fg=MUTED, font=("Consolas", 8), wraplength=270, justify="left").pack(anchor="w")
         def refresh_webhook_preview():
@@ -2637,9 +2728,6 @@ class MapWindow:
                 widget = entries.get(key)
                 if widget is None: return ""
                 return widget.get("1.0", "end-1c") if isinstance(widget, tk.Text) else widget.get()
-            def current_count(key):
-                try: return max(0, int(count_entries[key].get() or 0))
-                except (ValueError, TypeError): return 0
             payload = build_payload("mission_available", {
                 "title": current_value("title"), "description": current_value("description"),
                 "danger": {"BAIXO":"LOW", "MÉDIO":"MEDIUM", "ALTO":"HIGH", "ALTÍSSIMO":"EXTREME"}.get(choices["danger"].get(), "MEDIUM"),
@@ -2647,19 +2735,42 @@ class MapWindow:
                 "intel": current_value("intel"), "inferential_report": current_value("inferential_report"),
                 "rewards": current_value("rewards"),
                 "relocation_risk": {"BAIXO":"LOW", "MÉDIO":"MEDIUM", "ALTO":"HIGH", "ALTÍSSIMO":"EXTREME"}.get(choices["relocation_risk"].get(), "LOW"),
-                "enemy_entries_json": __import__("json").dumps([
-                    {"name": enemy["name"], "category": enemy["category"], "equipment": enemy["equipment"], "notes": enemy["notes"]}
-                    for index, enemy in enumerate(self.service.enemy_registry()) if index in enemy_box.curselection()
-                ], ensure_ascii=False),
+                "enemy_entries_json": __import__("json").dumps((selected_enemy_data()[2] if all(
+                    (not var.get()) or (qty.get().strip().isdigit() and int(qty.get().strip()) >= 1)
+                    for enemy_id, var in enemy_vars.items() for qty in [enemy_qty_entries[enemy_id]]
+                ) else []), ensure_ascii=False),
                 "image_url": image_entries.get("image_url").get(),
                 "thumbnail_url": image_entries.get("thumbnail_url").get(),
-                "recon_vehicle_count": current_count("recon_vehicle_count"),
-                "recon_armed_count": current_count("recon_armed_count"),
-                "recon_superhuman_count": current_count("recon_superhuman_count"),
             })
-            preview_text.configure(state="normal"); preview_text.delete("1.0", "end")
-            preview_text.insert("1.0", __import__("json").dumps(payload, ensure_ascii=False, indent=2))
-            preview_text.configure(state="disabled")
+            for child in preview_inner.winfo_children(): child.destroy()
+            tk.Label(preview_inner, text="LSH OPERATIONS  •  MESSAGE", bg=BACKGROUND, fg="#FFFFFF",
+                     font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", pady=(0, 4))
+            for line in payload.get("content", "").splitlines():
+                if line.strip():
+                    tk.Label(preview_inner, text=line, bg=BACKGROUND, fg="#DCDDDE", wraplength=260,
+                             justify="left", anchor="w", font=("Segoe UI", 8)).pack(fill="x", pady=1)
+            embed = (payload.get("embeds") or [{}])[0]
+            card = tk.Frame(preview_inner, bg="#2B2D31", highlightbackground="#ED4245", highlightthickness=0, padx=10, pady=8)
+            card.pack(fill="x", pady=(8, 4))
+            tk.Label(card, text="CCTV  •  MISSION REPORT", bg="#2B2D31", fg="#B5BAC1",
+                     font=("Segoe UI", 8), anchor="w").pack(fill="x")
+            tk.Label(card, text=embed.get("title", "Mission title") or "Mission title", bg="#2B2D31", fg="#FFFFFF",
+                     font=("Segoe UI", 10, "bold"), anchor="w", justify="left", wraplength=245).pack(fill="x", pady=(5, 5))
+            for paragraph in embed.get("description", "").split("\n"):
+                if not paragraph.strip():
+                    tk.Frame(card, bg="#2B2D31", height=3).pack(fill="x")
+                    continue
+                tk.Label(card, text=paragraph.replace("**", "").replace("```diff", "").replace("```", ""),
+                         bg="#2B2D31", fg="#DBDEE1", font=("Segoe UI", 8), anchor="w", justify="left",
+                         wraplength=245).pack(fill="x", pady=1)
+            if embed.get("image"):
+                tk.Label(card, text="[ EMBED IMAGE ]\n" + embed["image"].get("url", ""), bg="#202225", fg="#B5BAC1",
+                         font=("Segoe UI", 8), wraplength=240, justify="left", padx=6, pady=8).pack(fill="x", pady=(6, 2))
+            if embed.get("thumbnail"):
+                tk.Label(card, text="Thumbnail URL: " + embed["thumbnail"].get("url", ""), bg="#2B2D31", fg="#B5BAC1",
+                         font=("Segoe UI", 7), wraplength=240, justify="left").pack(fill="x", pady=(4, 0))
+            tk.Label(card, text=embed.get("footer", {}).get("text", ""), bg="#2B2D31", fg="#949BA4",
+                     font=("Segoe UI", 7), anchor="w", wraplength=245, justify="left").pack(fill="x", pady=(7, 0))
         self._button(preview_panel, "REFRESH PREVIEW", refresh_webhook_preview, CYAN).pack(fill="x", pady=(0, 6))
         canvas = tk.Canvas(outer, bg=BACKGROUND, highlightthickness=0)
         scrollbar = LSHScrollbar(outer, command=canvas.yview)
@@ -2674,49 +2785,72 @@ class MapWindow:
         for key, label, multiline, height in (
             ("title", "Mission title", False, 0),
             ("description", "Mission briefing / objective", True, 4),
-            ("threats", "Threats / entities / equipment", True, 3),
-            ("recommended_team", "Recommended squad / loadout", True, 2),
+            ("threats", "PERICULOSIDADE / THREATS — one item per line", True, 3),
+            ("recommended_team", "RECOMMENDED TEAM SIZE (e.g. 1 agent / 2–3 agents / squad)", True, 2),
             ("intel", "Recon report / observed findings", True, 3),
             ("inferential_report", "Inferential report / analyst assessment", True, 3),
-            ("rewards", "Rewards (Resources, Data, equipment, narrative outcomes)", True, 2),
+            ("rewards", "Rewards — list each reward on its own line", True, 3),
         ):
-            tk.Label(form, text=label, bg=BACKGROUND, fg=CYAN,
-                     font=("Consolas", 9, "bold")).pack(anchor="w", pady=(6, 2))
+            if key == "intel":
+                tk.Frame(form, bg=CYAN, height=1).pack(fill="x", pady=(12, 5))
+                tk.Label(form, text="AFTER MISSION // REPORT, INFERENCE & REWARDS", bg=PANEL, fg=YELLOW,
+                         font=("Consolas", 10, "bold"), padx=7, pady=6).pack(fill="x", pady=(0, 5))
+            label_row = tk.Frame(form, bg=BACKGROUND)
+            label_row.pack(fill="x", pady=(6, 2))
+            tk.Label(label_row, text=label, bg=BACKGROUND, fg=CYAN,
+                     font=("Consolas", 9, "bold")).pack(side="left", anchor="w")
             widget = tk.Text(form, height=height, bg=PANEL, fg=TEXT,
                              insertbackground=GREEN, relief="flat", wrap="word",
                              font=("Consolas", 9)) if multiline else (
                 tk.Entry(form, bg=PANEL, fg=TEXT, insertbackground=GREEN, relief="flat")
             )
+            if multiline and key in ("threats", "intel", "inferential_report", "rewards"):
+                def add_line(target=widget):
+                    target.insert("insert", "\n")
+                    target.focus_set()
+                self._button(label_row, "+ LINE", add_line, GREEN).pack(side="right", padx=(6, 0))
             widget.pack(fill="x", ipady=5 if not multiline else 0)
             entries[key] = widget
-        tk.Label(form, text="ENEMY REGISTER // SELECT ONE OR MORE ENTRIES", bg=BACKGROUND, fg=CYAN,
+        tk.Label(form, text="RECON REGISTER // SELECT ENTITIES AND SET QUANTITY", bg=BACKGROUND, fg=CYAN,
                  font=("Consolas", 9, "bold")).pack(anchor="w", pady=(8, 2))
-        enemy_box = tk.Listbox(form, height=5, selectmode="extended", bg=PANEL, fg=TEXT,
-                               selectbackground="#24553D", relief="flat", font=("Consolas", 9), activestyle="none")
-        enemy_box.pack(fill="x")
         enemy_rows = []
-        def refresh_enemy_choices():
-            selected_names = {enemy_box.get(i).split("  //  ", 1)[0] for i in enemy_box.curselection()}
-            enemy_box.delete(0, tk.END)
-            enemy_rows.clear()
+        enemy_vars = {}
+        enemy_qty_entries = {}
+        enemy_register_frame = tk.Frame(form, bg=PANEL, padx=5, pady=4)
+        enemy_register_frame.pack(fill="x")
+        def refresh_enemy_choices(selected_quantities=None):
+            selected_quantities = selected_quantities or {}
+            for child in enemy_register_frame.winfo_children(): child.destroy()
+            enemy_rows.clear(); enemy_vars.clear(); enemy_qty_entries.clear()
             for enemy in self.service.enemy_registry():
-                enemy_rows.append(int(enemy["id"]))
-                enemy_box.insert(tk.END, f"{enemy['name']}  //  {enemy['category']}")
-                if enemy["name"] in selected_names:
-                    enemy_box.selection_set(tk.END)
+                enemy_id = int(enemy["id"])
+                row = tk.Frame(enemy_register_frame, bg=PANEL)
+                row.pack(fill="x", pady=2)
+                variable = tk.BooleanVar(value=enemy_id in selected_quantities)
+                tk.Checkbutton(row, text=f"{enemy['name']}  //  {enemy['category']}", variable=variable,
+                               bg=PANEL, fg=TEXT, selectcolor=BACKGROUND, activebackground=PANEL,
+                               activeforeground=GREEN, anchor="w").pack(side="left", fill="x", expand=True)
+                tk.Label(row, text="QTY", bg=PANEL, fg=MUTED, font=("Consolas", 8)).pack(side="left", padx=(6, 3))
+                quantity = tk.Entry(row, width=5, bg=BACKGROUND, fg=TEXT, insertbackground=GREEN,
+                                    relief="flat", justify="center")
+                quantity.insert(0, str(max(1, int(selected_quantities.get(enemy_id, 1)))))
+                quantity.pack(side="right", ipady=3)
+                enemy_rows.append(enemy_id); enemy_vars[enemy_id] = variable; enemy_qty_entries[enemy_id] = quantity
+        def selected_enemy_data():
+            ids, quantities, snapshots = [], {}, []
+            for enemy in self.service.enemy_registry():
+                enemy_id = int(enemy["id"])
+                if not enemy_vars.get(enemy_id) or not enemy_vars[enemy_id].get(): continue
+                try: quantity = int(enemy_qty_entries[enemy_id].get())
+                except (ValueError, TypeError): raise ValueError(f"Enter a whole-number quantity for {enemy['name']}.")
+                if quantity < 1: raise ValueError(f"Quantity for {enemy['name']} must be at least 1.")
+                ids.append(enemy_id); quantities[enemy_id] = quantity
+                snapshots.append({"name": enemy["name"], "category": enemy["category"], "equipment": enemy["equipment"],
+                                  "notes": enemy["notes"], "quantity": quantity})
+            return ids, quantities, snapshots
         refresh_enemy_choices()
         self._button(form, "MANAGE ENEMY REGISTER", lambda: (self.manage_enemy_registry(), refresh_enemy_choices()), CYAN).pack(anchor="w", pady=(4, 8))
-        counts_frame = tk.Frame(form, bg=BACKGROUND)
-        counts_frame.pack(fill="x", pady=(3, 5))
-        count_entries = {}
-        for key, label in (("recon_vehicle_count", "VEHICLES"), ("recon_armed_count", "ARMED PERSONNEL"), ("recon_superhuman_count", "SUPERHUMANS")):
-            cell = tk.Frame(counts_frame, bg=BACKGROUND)
-            cell.pack(side="left", fill="x", expand=True, padx=(0, 5))
-            tk.Label(cell, text=label, bg=BACKGROUND, fg=CYAN, font=("Consolas", 8, "bold")).pack(anchor="w")
-            entry = tk.Entry(cell, bg=PANEL, fg=TEXT, insertbackground=GREEN, relief="flat", justify="center")
-            entry.insert(0, "0")
-            entry.pack(fill="x", ipady=4)
-            count_entries[key] = entry
+        count_entries = {}  # Numeric recon categories are intentionally removed.
         image_entries = {}
         for key, label in (("image_url", "DISCORD EMBED IMAGE URL"), ("thumbnail_url", "DISCORD EMBED THUMBNAIL URL")):
             tk.Label(form, text=label, bg=BACKGROUND, fg=CYAN, font=("Consolas", 9, "bold")).pack(anchor="w", pady=(5, 2))
@@ -2754,18 +2888,18 @@ class MapWindow:
                 else: widget.delete(0, "end"); widget.insert(0, content)
             for key in ("danger", "relocation_risk"):
                 choices[key].set(risk_labels.get(str(item.get(key) or "LOW").upper(), "BAIXO"))
-            for key in count_entries:
-                count_entries[key].delete(0, "end"); count_entries[key].insert(0, str(item.get(key) or 0))
             for key, widget in image_entries.items():
                 widget.delete(0, "end"); widget.insert(0, str(item.get(key) or ""))
             try: saved_enemies = __import__("json").loads(item.get("enemy_entries_json") or "[]")
             except (ValueError, TypeError): saved_enemies = []
-            enemy_names = {entry.get("name") for entry in saved_enemies if isinstance(entry, dict)}
-            enemy_box.selection_clear(0, "end")
-            for index, enemy in enumerate(self.service.enemy_registry()):
-                if enemy["name"] in enemy_names: enemy_box.selection_set(index)
+            quantities_by_id = {}
+            registry = self.service.enemy_registry()
+            for enemy in registry:
+                saved = next((entry for entry in saved_enemies if isinstance(entry, dict) and entry.get("name") == enemy["name"]), None)
+                if saved: quantities_by_id[int(enemy["id"])] = max(1, int(saved.get("quantity") or 1))
+            refresh_enemy_choices(quantities_by_id)
+            for enemy_id in quantities_by_id: enemy_vars[enemy_id].set(True)
             save_button.configure(text="UPDATE MISSION TEMPLATE")
-            refresh_webhook_preview()
 
         tk.Label(form, text=f"Mission bank entries available: {len(self.service.mission_bank())}",
                  bg=BACKGROUND, fg=MUTED, font=("Consolas", 8)).pack(anchor="w", pady=(8, 0))
@@ -2781,10 +2915,8 @@ class MapWindow:
                     threats=value("threats"), recommended_team=value("recommended_team"), intel=value("intel"),
                     rewards=value("rewards"), actor_id=self.user["id"],
                     relocation_risk={v:k for k,v in risk_labels.items()}[choices["relocation_risk"].get()], inferential_report=value("inferential_report"),
-                    enemy_ids=[enemy_rows[i] for i in enemy_box.curselection()],
-                    recon_vehicle_count=count_entries["recon_vehicle_count"].get() or 0,
-                    recon_armed_count=count_entries["recon_armed_count"].get() or 0,
-                    recon_superhuman_count=count_entries["recon_superhuman_count"].get() or 0,
+                    enemy_ids=selected_enemy_data()[0], enemy_quantities=selected_enemy_data()[1],
+                    recon_vehicle_count=0, recon_armed_count=0, recon_superhuman_count=0,
                     image_url=image_entries["image_url"].get(), thumbnail_url=image_entries["thumbnail_url"].get(),
                 )
                 if editing["id"]:
@@ -2793,7 +2925,6 @@ class MapWindow:
                 else:
                     mission_id = self.service.create_bank_mission(**args)
                     event_label = "Mission template created"
-                refresh_webhook_preview()
                 send_webhook("mission_template_saved", {
                     "title": args["title"], "description": args["description"],
                     "danger": args["danger"], "relocation_risk": args["relocation_risk"],
@@ -2818,18 +2949,10 @@ class MapWindow:
                 if isinstance(widget, tk.Text): widget.delete("1.0", "end")
                 else: widget.delete(0, "end")
             choices["danger"].set("MÉDIO"); choices["relocation_risk"].set("BAIXO")
-            for widget in count_entries.values(): widget.delete(0, "end"); widget.insert(0, "0")
             for widget in image_entries.values(): widget.delete(0, "end")
-            enemy_box.selection_clear(0, "end")
+            refresh_enemy_choices()
             save_button.configure(text="SAVE MISSION TEMPLATE")
-            refresh_webhook_preview()
         self._button(actions, "NEW TEMPLATE", new_template, CYAN).pack(side="left")
-        for widget in list(entries.values()) + list(count_entries.values()) + list(image_entries.values()):
-            widget.bind("<KeyRelease>", lambda _event: refresh_webhook_preview(), add="+")
-        choices["danger"].trace_add("write", lambda *_: refresh_webhook_preview())
-        choices["relocation_risk"].trace_add("write", lambda *_: refresh_webhook_preview())
-        enemy_box.bind("<<ListboxSelect>>", lambda _event: refresh_webhook_preview(), add="+")
-        refresh_webhook_preview()
 
     def close_operation(self):
         if not messagebox.askyesno("Close operation", "Close the active operation?", parent=self.window):
@@ -2946,8 +3069,8 @@ class MapWindow:
             )
             self.refresh()
             detail = (
-                "Manual recon reports faction presence and any detailed mission findings."
-                if manual else "Auto recon provides the basic mission briefing."
+                "Manual recon investigates the operation's assigned manual mission, even when it is not on the selected plot."
+                if manual else "Automatic recon is free and allocated by the operation system."
             )
             messagebox.showinfo(
                 "Recon queued",

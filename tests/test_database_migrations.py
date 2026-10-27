@@ -57,6 +57,7 @@ class DatabaseMigrationTests(unittest.TestCase):
                 (10, "standalone_missions_and_standard_loadout_presets"),
                 (11, "enemy_registry_structured_recon_and_npc_leaders"),
                 (12, "online_presence_and_unique_mission_template_binding"),
+                (13, "configurable_arsenal_tier_credit_grade_requirements"),
             ],
         )
         self.assertIn("custom_color", plot_columns)

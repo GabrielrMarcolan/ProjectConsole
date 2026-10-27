@@ -61,6 +61,18 @@ class EconomyAndNotificationTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.service.acquire_arsenal_item(self.player, item_id)
 
+    def test_configured_tier_credit_grade_is_enforced_without_quantity_caps(self):
+        item_id = self.service.save_arsenal_item(
+            "Tier Three Item", "Tier access", 3, "RECRUTA", True, 0, 0, 1, self.admin
+        )
+        self.service.set_arsenal_tier_grade_requirement(3, "AGENTE ESPECIAL", self.admin)
+        with self.assertRaises(PermissionError):
+            self.service.acquire_arsenal_item(self.player, item_id)
+        promoted = self.db.create_user("special", "Special Agent", "secure-password-111",
+                                       rank="AGENTE ESPECIAL", credit_grade="AGENTE ESPECIAL")
+        for _ in range(4): self.service.acquire_arsenal_item(promoted, item_id)
+        self.assertEqual(self.service.user_loadout(promoted)[0]["quantity"], 4)
+
     def test_standalone_mission_is_independent_of_plot_and_operation(self):
         mission_id = self.service.create_standalone_mission(
             "Independent recovery", "Recover the archive", "HIGH",

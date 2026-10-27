@@ -7,10 +7,18 @@ from tkinter.scrolledtext import ScrolledText
 import ctypes
 import re
 import textwrap
+import threading
+import urllib.request
+import urllib.parse
+import concurrent.futures
+import gzip
+import json
+import time
 from datetime import datetime
+from PIL import Image, ImageSequence
 
 APP_NAME = "LSH DATA BANK"
-BUILD = "10.0.22"
+BUILD = "10.0.28"
 
 
 
@@ -157,9 +165,9 @@ def ensure_main_window_in_taskbar(window, main=True, resizable=True):
         # Remove the entire native caption/frame; Tk draws the themed title bar.
         # Keep WS_THICKFRAME separately for native resizing.
         style &= ~(WS_CAPTION | WS_BORDER | WS_DLGFRAME)
-        # Do not retain WS_THICKFRAME: Windows 11 paints its own bright
-        # non-client resize border even when DWMWA_BORDER_COLOR is ignored.
-        # Resizing is handled by our custom LSH edge/corner grips instead.
+        # Keep the custom borderless maximize behavior: the main window may
+        # cover the taskbar when maximized. Native thick-frame styling caused
+        # an unwanted white strip along the top on some Windows configurations.
         style &= ~WS_THICKFRAME
         style |= WS_SYSMENU
         if main:
@@ -518,7 +526,7 @@ def apply_custom_chrome(window, title, main=False, resizable=True):
     if resizable:
         # Borderless resize targets: broad enough to grab, but kept at the
         # outermost edge so they do not cover form controls or scrollbars.
-        # Native WS_THICKFRAME stays disabled to preserve the no-white-line fix.
+        # Custom borderless maximize behavior is intentional (may cover taskbar).
         handles = []
         specs = [
             ("n", "sb_v_double_arrow", dict(relx=0, rely=0, relwidth=1, height=2)),
@@ -2693,6 +2701,138 @@ class LSHApplication:
         self.output.see("end")
         self.output.configure(state="disabled")
 
+    def _play_console_easter_egg(self, kind):
+        """Play complete cached ASCII animations, downloading source data on first use."""
+        if getattr(self, "_easter_egg_running", False):
+            self.write("[INFO] An ASCII easter egg is already running.\n", "info")
+            return
+        self._easter_egg_running = True
+        kind = "BADAPPLE" if kind == "BADAPPLE" else "RICKROLL"
+        cache_dir = Path.home() / ".lsh_data_bank" / "easter_eggs"
+        cache_path = cache_dir / ("bad_apple_full_frames.json.gz" if kind == "BADAPPLE" else "rickroll_frames.py")
+        url = "https://raw.githubusercontent.com/johnsoupir/ASCII_Rickroll/main/Python/frames.py"
+        title = "BAD APPLE // FULL ASCII SIGNAL" if kind == "BADAPPLE" else "NEVER GONNA GIVE YOU UP // FULL ASCII SIGNAL"
+        self.stop_typewriter()
+        self.output.configure(state="normal")
+        self.output.delete("1.0", "end")
+        self.output.insert("end", f"\n{title}\n\nLoading full frame sequence...\n"
+                                  "First use downloads and caches the ASCII animation; later plays work offline.\n"
+                                  "Bad Apple loads every ASCII frame from the source frame directory.\n")
+        self.output.see("end")
+        self.output.configure(state="disabled")
+
+        def load_frames():
+            try:
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                def fetch_bytes(source_url, limit=30 * 1024 * 1024):
+                    last_error = None
+                    for attempt in range(3):
+                        try:
+                            request = urllib.request.Request(
+                                source_url, headers={"User-Agent": "LSH-Data-Bank/10.0.28"}
+                            )
+                            with urllib.request.urlopen(request, timeout=25) as response:
+                                data = response.read(limit + 1)
+                            if len(data) > limit:
+                                raise ValueError("ASCII animation source exceeded the 30 MB safety limit.")
+                            return data
+                        except Exception as error:
+                            last_error = error
+                            if attempt < 2:
+                                time.sleep(0.4 * (attempt + 1))
+                    raise last_error
+
+                if kind == "RICKROLL":
+                    if not cache_path.exists() or cache_path.stat().st_size == 0:
+                        cache_path.write_bytes(fetch_bytes(url))
+                    source = cache_path.read_text(encoding="utf-8", errors="replace")
+                    match = re.search(r'FRAMES\s*=\s*"""(.*?)"""', source, re.DOTALL)
+                    if not match:
+                        raise ValueError("The Rickroll frame data could not be parsed.")
+                    lines = match.group(1).strip("\n").splitlines()
+                    if len(lines) < 36:
+                        raise ValueError("The Rickroll frame data is incomplete.")
+                    frames = [("\n".join(lines[offset:offset + 36]), 115)
+                              for offset in range(0, len(lines) - 35, 36)]
+                else:
+                    if cache_path.exists() and cache_path.stat().st_size:
+                        with gzip.open(cache_path, "rt", encoding="utf-8") as cached:
+                            ascii_frames = json.load(cached)
+                    else:
+                        tree_url = "https://api.github.com/repos/trung-kieen/bad-apple-ascii/git/trees/main?recursive=1"
+                        tree_data = json.loads(fetch_bytes(tree_url).decode("utf-8"))
+                        paths = sorted(
+                            item["path"] for item in tree_data.get("tree", [])
+                            if item.get("type") == "blob" and item.get("path", "").startswith("frames-ascii/")
+                        )
+                        if tree_data.get("truncated") or not paths:
+                            raise ValueError("Could not retrieve the complete Bad Apple ASCII frame list.")
+                        if len(paths) > 20000:
+                            raise ValueError("Bad Apple frame count exceeded the safety limit.")
+                        ascii_frames = [None] * len(paths)
+                        total_bytes = 0
+                        completed = 0
+                        def fetch_frame(index_path):
+                            index, frame_path = index_path
+                            frame_url = "https://raw.githubusercontent.com/trung-kieen/bad-apple-ascii/main/" + urllib.parse.quote(frame_path)
+                            return index, fetch_bytes(frame_url, limit=64 * 1024)
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
+                            futures = [pool.submit(fetch_frame, item) for item in enumerate(paths)]
+                            for future in concurrent.futures.as_completed(futures):
+                                index, payload = future.result()
+                                total_bytes += len(payload)
+                                if total_bytes > 30 * 1024 * 1024:
+                                    raise ValueError("Bad Apple ASCII frame data exceeded the 30 MB cache limit.")
+                                ascii_frames[index] = payload.decode("utf-8", errors="replace").rstrip("\r\n")
+                                completed += 1
+                                if completed % 100 == 0 or completed == len(paths):
+                                    self.root.after(0, lambda done=completed, total=len(paths): update_loading(done, total))
+                        with gzip.open(cache_path, "wt", encoding="utf-8") as cached:
+                            json.dump(ascii_frames, cached, ensure_ascii=False, separators=(",", ":"))
+                    frames = [(frame, 24) for frame in ascii_frames if frame]
+                    if not frames:
+                        raise ValueError("The Bad Apple animation contained no ASCII frames.")
+                self.root.after(0, lambda: play_frames(frames))
+            except Exception as exc:
+                self.root.after(0, lambda error=str(exc): fail(error))
+
+        def update_loading(done, total):
+            try:
+                if self.root.winfo_exists() and self._easter_egg_running:
+                    self.output.configure(state="normal")
+                    self.output.delete("1.0", "end")
+                    self.output.insert("end", f"\n{title}\n\nDownloading complete ASCII sequence: {done:,}/{total:,} frames\n")
+                    self.output.see("end")
+                    self.output.configure(state="disabled")
+            except tk.TclError:
+                pass
+
+        def fail(error):
+            self._easter_egg_running = False
+            self.write(f"\n[ASCII SIGNAL FAILED] {error}\n"
+                       "Connect to the internet once and run the command again.\n", "error")
+
+        def play_frames(frames, index=0):
+            try:
+                if not self.root.winfo_exists():
+                    self._easter_egg_running = False
+                    return
+                if index >= len(frames):
+                    self._easter_egg_running = False
+                    self.write("\n[END OF TRANSMISSION]\n", "info")
+                    return
+                frame, delay = frames[index]
+                self.output.configure(state="normal")
+                self.output.delete("1.0", "end")
+                self.output.insert("end", f"\n{title}  // FRAME {index + 1}/{len(frames)}\n\n{frame}\n")
+                self.output.see("end")
+                self.output.configure(state="disabled")
+                self.root.after(delay, lambda: play_frames(frames, index + 1))
+            except tk.TclError:
+                self._easter_egg_running = False
+
+        threading.Thread(target=load_frames, name="lsh-ascii-easter-egg", daemon=True).start()
+
     def _recall_command(self, event):
         if not self.command_history:
             return "break"
@@ -4171,7 +4311,9 @@ class LSHApplication:
             )
             return "break"
 
-        if action == "HELP":
+        if action in ("BADAPPLE", "BAD-APPLE", "RICKROLL", "RICK-ROLL"):
+            self._play_console_easter_egg("BADAPPLE" if action in ("BADAPPLE", "BAD-APPLE") else "RICKROLL")
+        elif action == "HELP":
             map_help = (
                 "  MAP                          Open administrator map (work in progress)\n"
                 if self.current_user and is_admin_role(self.current_user["role"]) else ""

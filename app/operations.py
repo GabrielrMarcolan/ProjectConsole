@@ -18,7 +18,7 @@ MAP_HEIGHT = 831
 OWNERS = ("NEUTRAL", "LSH", "ENEMY", "GOVERNMENT")
 RISKS = ("LOW", "MEDIUM", "HIGH", "EXTREME")
 SETTING_LABELS = {
-    "auto_recon_cost": "Auto recon base-point cost (fixed at 1 BP)",
+    "auto_recon_cost": "Auto recon base-point cost (fixed at 0 BP)",
     "manual_recon_cost": "Manual recon base-point cost (fixed at 1 BP)",
     "defend_cost": "Defend base-point cost",
     "conquer_cost": "Conquer base-point cost",
@@ -251,8 +251,9 @@ class OperationService:
         required_grade = str(required_grade).upper().strip()
         if not name or len(name) > 100 or len(description) > 2000:
             raise ValueError("Enter an item name (max 100 characters) and description (max 2000).")
-        if not 1 <= tier <= 5 or required_grade not in self.CREDIT_GRADES:
-            raise ValueError("Choose a tier from I–V and a valid credit grade.")
+        if not 1 <= tier <= 5:
+            raise ValueError("Choose a tier from I–V.")
+        required_grade = self.arsenal_tier_grade_requirements()[tier]
         if min(resource_cost, data_cost) < 0 or max_per_user < 1:
             raise ValueError("Costs cannot be negative and per-user limit must be at least 1.")
         with self.db.connect() as con:
@@ -292,6 +293,25 @@ class OperationService:
                 "WHEN 'AGENTE CHEFE' THEN 4 WHEN 'ESPECIALISTA' THEN 5 WHEN 'SUPERINTENDENTE' THEN 6 ELSE 99 END,tier"
             ).fetchall()
 
+    def arsenal_tier_grade_requirements(self):
+        defaults = {1: "RECRUTA", 2: "AGENTE", 3: "AGENTE ESPECIAL", 4: "AGENTE CHEFE", 5: "ESPECIALISTA"}
+        with self.db.connect() as con:
+            rows = con.execute("SELECT tier,required_grade FROM arsenal_tier_grade_requirements ORDER BY tier").fetchall()
+        saved = {int(row["tier"]): str(row["required_grade"]) for row in rows}
+        return {tier: saved.get(tier, grade) for tier, grade in defaults.items()}
+
+    def set_arsenal_tier_grade_requirement(self, tier, required_grade, actor_id):
+        tier, required_grade = int(tier), str(required_grade).upper().strip()
+        if tier not in range(1, 6) or required_grade not in self.CREDIT_GRADES:
+            raise ValueError("Choose a valid tier and credit grade.")
+        with self.db.connect() as con:
+            self._admin(con, actor_id)
+            con.execute("""INSERT INTO arsenal_tier_grade_requirements(tier,required_grade,updated_by,updated_at)
+                VALUES(?,?,?,?) ON CONFLICT(tier) DO UPDATE SET required_grade=excluded.required_grade,
+                updated_by=excluded.updated_by,updated_at=excluded.updated_at""",
+                (tier, required_grade, int(actor_id), now_iso()))
+            con.execute("UPDATE arsenal_items SET required_grade=? WHERE tier=?", (required_grade, tier))
+
     def set_arsenal_grade_tier_limit(self, credit_grade, tier, max_items, actor_id):
         credit_grade, tier, max_items = str(credit_grade).upper().strip(), int(tier), int(max_items)
         if credit_grade not in self.CREDIT_GRADES or tier not in range(1, 6) or not 0 <= max_items <= 50:
@@ -319,8 +339,9 @@ class OperationService:
             if not user or not user["active"] or not item:
                 raise ValueError("The operator or item is unavailable.")
             grade = str(user["credit_grade"]).upper()
-            if self.CREDIT_GRADES.index(grade) < self.CREDIT_GRADES.index(str(item["required_grade"]).upper()):
-                raise PermissionError(f"This item requires credit grade {item['required_grade']}.")
+            required = self.arsenal_tier_grade_requirements().get(int(item["tier"]), "RECRUTA")
+            if self.CREDIT_GRADES.index(grade) < self.CREDIT_GRADES.index(required):
+                raise PermissionError(f"Tier {int(item['tier'])} requires credit grade {required}.")
             con.execute("INSERT INTO user_economy(user_id,updated_at) VALUES(?,?) ON CONFLICT(user_id) DO NOTHING", (int(user_id), now_iso()))
             balances = con.execute("SELECT resources_balance,data_balance FROM user_economy WHERE user_id=?", (int(user_id),)).fetchone()
             rc, dc = int(item["resource_cost"]), int(item["data_cost"])
@@ -393,29 +414,32 @@ class OperationService:
         with self.db.connect() as con:
             active = con.execute("SELECT id FROM operations WHERE status='ACTIVE'").fetchone()
             operation_id = int(active["id"]) if active else 0
-            if viewer_id is not None and active:
-                attendee = con.execute(
-                    "SELECT 1 FROM operation_attendees WHERE operation_id=? AND user_id=?",
-                    (operation_id, int(viewer_id)),
-                ).fetchone()
-                if not attendee:
-                    operation_id = 0
+            actor = None
             if include_unrevealed and viewer_id is not None:
                 actor = con.execute(
                     "SELECT role, active FROM users WHERE id=?", (int(viewer_id),)
                 ).fetchone()
                 if not actor or not actor["active"] or not is_admin_role(actor["role"]):
                     raise PermissionError("Administrator privileges are required.")
+            if viewer_id is not None and active:
+                attendee = con.execute(
+                    "SELECT 1 FROM operation_attendees WHERE operation_id=? AND user_id=?",
+                    (operation_id, int(viewer_id)),
+                ).fetchone()
+                # Admin Map is allowed to inspect current hidden placements even
+                # when the GM is not listed as an operation attendee.
+                if not attendee and not (include_unrevealed and actor and is_admin_role(actor["role"])):
+                    operation_id = 0
             visibility = (
                 "CASE WHEN gi.plot_id IS NOT NULL THEN 'GOVERNMENT' ELSE p.owner END"
                 if include_unrevealed else
                 """CASE
-                    WHEN gi.plot_id IS NOT NULL AND (i.plot_id IS NULL OR i.visible_from_operation_id>?) THEN 'NEUTRAL'
+                    WHEN gi.plot_id IS NOT NULL AND i.plot_id IS NULL THEN 'NEUTRAL'
                     WHEN gi.plot_id IS NOT NULL THEN 'GOVERNMENT'
-                    WHEN p.owner IN ('ENEMY','GOVERNMENT') AND (i.plot_id IS NULL OR i.visible_from_operation_id>?) THEN 'NEUTRAL'
+                    WHEN p.owner IN ('ENEMY','GOVERNMENT') AND i.plot_id IS NULL THEN 'NEUTRAL'
                     ELSE p.owner END"""
             )
-            visibility_args = () if include_unrevealed else (operation_id, operation_id)
+            visibility_args = ()
             rows = con.execute(
                 f"""SELECT p.*, {visibility} AS visible_owner,
                           gi.plot_id AS intervention_plot_id,
@@ -438,19 +462,26 @@ class OperationService:
                    LEFT JOIN map_missions m ON m.plot_id=p.id AND m.active=1
                    LEFT JOIN government_interventions gi
                      ON gi.plot_id=p.id AND gi.operation_id=?
-                   LEFT JOIN map_plot_intel i ON i.plot_id=p.id AND (
+                   LEFT JOIN map_plot_intel i ON i.plot_id=p.id AND i.operation_id=? AND (
                        i.owner_at_recon=p.owner OR
                        (gi.plot_id IS NOT NULL AND i.owner_at_recon='GOVERNMENT'
                         AND i.operation_id=gi.operation_id))
                    LEFT JOIN map_mission_intel mi ON mi.mission_id=m.id
                     AND mi.visible_from_operation_id<=?
+                    AND mi.discovered_operation_id IN (
+                        ?, (SELECT MAX(prev.id) FROM operations prev
+                            WHERE prev.status='CLOSED' AND prev.id < ?))
                     AND mi.discovered_operation_id=(
                         SELECT MAX(mi2.discovered_operation_id) FROM map_mission_intel mi2
-                        WHERE mi2.mission_id=m.id AND mi2.visible_from_operation_id<=?)
+                        WHERE mi2.mission_id=m.id AND mi2.visible_from_operation_id<=?
+                          AND mi2.discovered_operation_id IN (
+                            ?, (SELECT MAX(prev2.id) FROM operations prev2
+                                WHERE prev2.status='CLOSED' AND prev2.id < ?)))
                    LEFT JOIN operation_mission_reports smr
                      ON smr.mission_id=m.id AND smr.operation_id=? AND smr.recon_type IN ('SYSTEM','AUTO')
                    ORDER BY p.id""",
-                (*visibility_args, operation_id, operation_id, operation_id, operation_id),
+                (*visibility_args, operation_id, operation_id, operation_id, operation_id, operation_id,
+                 operation_id, operation_id, operation_id, operation_id),
             ).fetchall()
             result = []
             for row in rows:
@@ -574,31 +605,35 @@ class OperationService:
             self._admin(con, actor_id)
             con.execute("DELETE FROM enemy_registry WHERE id=?", (int(enemy_id),))
 
-    def _enemy_snapshot(self, con, enemy_ids):
+    def _enemy_snapshot(self, con, enemy_ids, enemy_quantities=None):
         ids = sorted({int(value) for value in (enemy_ids or [])})
         if not ids:
             return "[]"
+        quantities = {int(key): max(1, int(value)) for key, value in (enemy_quantities or {}).items()}
         placeholders = ",".join("?" for _ in ids)
-        rows = con.execute(f"SELECT name,category,equipment,notes FROM enemy_registry WHERE id IN ({placeholders}) ORDER BY name", ids).fetchall()
-        return json.dumps([dict(row) for row in rows], ensure_ascii=False)
+        rows = con.execute(f"SELECT id,name,category,equipment,notes FROM enemy_registry WHERE id IN ({placeholders}) ORDER BY name", ids).fetchall()
+        snapshot = []
+        for row in rows:
+            item = dict(row)
+            item["quantity"] = quantities.get(int(item.pop("id")), 1)
+            snapshot.append(item)
+        return json.dumps(snapshot, ensure_ascii=False)
 
     def create_bank_mission(
         self, title, description, danger, threats="", recommended_team="",
         intel="", rewards="", actor_id=None, relocation_risk="LOW", inferential_report="",
-        enemy_ids=(), recon_vehicle_count=0, recon_armed_count=0, recon_superhuman_count=0,
+        enemy_ids=(), enemy_quantities=None, recon_vehicle_count=0, recon_armed_count=0, recon_superhuman_count=0,
         image_url="", thumbnail_url="",
     ):
         title, description, danger = str(title).strip(), str(description).strip(), str(danger).upper()
         relocation_risk = str(relocation_risk).upper()
         if not title or not description or danger not in RISKS or relocation_risk not in RISKS:
             raise ValueError("Mission title, briefing, danger, and relocation risk are required.")
-        counts = [int(recon_vehicle_count), int(recon_armed_count), int(recon_superhuman_count)]
-        if any(value < 0 for value in counts):
-            raise ValueError("Recon counts cannot be negative.")
+        counts = [0, 0, 0]  # Recon quantities are represented only by selected register entries.
         parse_economy_rewards(rewards)
         with self.db.connect() as con:
             self._admin(con, actor_id)
-            enemy_json = self._enemy_snapshot(con, enemy_ids)
+            enemy_json = self._enemy_snapshot(con, enemy_ids, enemy_quantities)
             cursor = con.execute(
                 """INSERT INTO operation_mission_bank
                    (title,description,danger,threats,recommended_team,intel,rewards,
@@ -620,19 +655,18 @@ class OperationService:
     def update_bank_mission(
         self, mission_id, title, description, danger, threats="", recommended_team="",
         intel="", rewards="", actor_id=None, relocation_risk="LOW", inferential_report="",
-        enemy_ids=(), recon_vehicle_count=0, recon_armed_count=0, recon_superhuman_count=0,
+        enemy_ids=(), enemy_quantities=None, recon_vehicle_count=0, recon_armed_count=0, recon_superhuman_count=0,
         image_url="", thumbnail_url="",
     ):
         title, description = str(title).strip(), str(description).strip()
         danger, relocation_risk = str(danger).upper(), str(relocation_risk).upper()
         if not title or not description or danger not in RISKS or relocation_risk not in RISKS:
             raise ValueError("Mission title, briefing, danger, and relocation risk are required.")
-        counts = [int(recon_vehicle_count), int(recon_armed_count), int(recon_superhuman_count)]
-        if any(value < 0 for value in counts): raise ValueError("Recon counts cannot be negative.")
+        counts = [0, 0, 0]  # Recon quantities are represented only by selected register entries.
         parse_economy_rewards(rewards)
         with self.db.connect() as con:
             self._admin(con, actor_id)
-            enemy_json = self._enemy_snapshot(con, enemy_ids)
+            enemy_json = self._enemy_snapshot(con, enemy_ids, enemy_quantities)
             cur = con.execute("""UPDATE operation_mission_bank SET title=?,description=?,danger=?,threats=?,
                 recommended_team=?,intel=?,rewards=?,relocation_risk=?,inferential_report=?,enemy_entries_json=?,
                 recon_vehicle_count=?,recon_armed_count=?,recon_superhuman_count=?,image_url=?,thumbnail_url=?
@@ -648,6 +682,13 @@ class OperationService:
             return con.execute(
                 "SELECT id,title,danger FROM operation_mission_bank ORDER BY id"
             ).fetchall()
+
+    def available_mission_bank(self):
+        """Return templates that do not currently have an active plot binding."""
+        with self.db.connect() as con:
+            return con.execute("""SELECT b.id,b.title,b.danger FROM operation_mission_bank b
+                WHERE NOT EXISTS (SELECT 1 FROM map_missions m WHERE m.template_id=b.id AND m.active=1)
+                ORDER BY b.id""").fetchall()
 
     def delete_bank_mission(self, mission_id, actor_id):
         with self.db.connect() as con:
@@ -1378,6 +1419,10 @@ class OperationService:
                         "present": False,
                     }
                 result["present"] = True
+            result["manual_recon_done"] = bool(con.execute(
+                "SELECT 1 FROM operation_actions WHERE operation_id=? AND action='MANUAL_RECON' LIMIT 1",
+                (result["id"],),
+            ).fetchone())
             result["attendees"] = con.execute(
                 """SELECT u.id, u.display_name, u.username, p.balance
                    FROM operation_attendees a
@@ -1418,7 +1463,8 @@ class OperationService:
                 result["system_mission"] = None
             return result
 
-    def start_operation(self, title, user_ids, actor_id, squad_ids=(), excluded_user_ids=(), leader_id=None, leader_npc_id=None):
+    def start_operation(self, title, user_ids, actor_id, squad_ids=(), excluded_user_ids=(), leader_id=None, leader_npc_id=None,
+                        auto_mission_template_id=None, manual_mission_template_id=None):
         title = str(title).strip()
         selected = set(int(user_id) for user_id in user_ids)
         excluded = {int(user_id) for user_id in excluded_user_ids}
@@ -1481,11 +1527,23 @@ class OperationService:
                 risk = str(mission["relocation_risk"]).upper()
                 chance = settings.get(RISK_CHANCE_KEYS.get(risk, "relocation_high_chance"), 75)
                 if random.randrange(100) < chance:
-                    destinations = con.execute(
+                    # Relocated missions must land on an unclaimed neutral plot
+                    # that is still adjacent to LSH territory. Otherwise they can
+                    # appear as white/unreachable markers in the next briefing.
+                    destination_rows = con.execute(
                         """SELECT p.id FROM map_plots p LEFT JOIN map_missions m
                            ON m.plot_id=p.id AND m.active=1
-                           WHERE m.id IS NULL AND p.id<>? ORDER BY p.id""", (mission["plot_id"],)
+                           WHERE m.id IS NULL AND p.owner='NEUTRAL' AND p.id<>?
+                           ORDER BY p.id""", (mission["plot_id"],)
                     ).fetchall()
+                    destinations = []
+                    for destination_row in destination_rows:
+                        destination_plot = self._plot(con, destination_row["id"])
+                        try:
+                            self._require_adjacent(con, destination_plot)
+                            destinations.append(destination_row)
+                        except ValueError:
+                            continue
                     if destinations:
                         target = random.choice(destinations)
                         con.execute(
@@ -1498,13 +1556,13 @@ class OperationService:
                         con.execute("DELETE FROM operation_mission_reports WHERE mission_id=?", (mission["id"],))
                     else:
                         next_risk = RISKS[min(RISKS.index(risk) + 1, len(RISKS) - 1)]
-                        con.execute("UPDATE map_missions SET relocation_risk=?,last_relocation_operation_id=? WHERE id=? AND active=1",
-                                    (next_risk, operation_id, mission["id"]))
+                        con.execute("UPDATE map_missions SET relocation_risk=? WHERE id=? AND active=1",
+                                    (next_risk, mission["id"]))
                 else:
                     next_risk = RISKS[min(RISKS.index(risk) + 1, len(RISKS) - 1)]
                     con.execute(
-                        "UPDATE map_missions SET relocation_risk=?,last_relocation_operation_id=? WHERE id=? AND active=1",
-                        (next_risk, operation_id, mission["id"]),
+                        "UPDATE map_missions SET relocation_risk=? WHERE id=? AND active=1",
+                        (next_risk, mission["id"]),
                     )
             for user in valid:
                 user_id = int(user["id"])
@@ -1551,31 +1609,73 @@ class OperationService:
                 except ValueError:
                     continue
             auto_mission_id = None
+            # Only unbound templates can be attached to a plot. A single template
+            # must never be copied into multiple active missions.
             bank = con.execute("""SELECT b.* FROM operation_mission_bank b
                 WHERE NOT EXISTS (SELECT 1 FROM map_missions m WHERE m.template_id=b.id AND m.active=1)
                 ORDER BY b.id""").fetchall()
-            if bank and available_plots:
-                bank_mission = random.choice(bank)
-                target_plot = random.choice(available_plots)
+            bank_by_id = {int(row["id"]): row for row in bank}
+            if auto_mission_template_id is not None:
+                auto_mission_template_id = int(auto_mission_template_id)
+                if auto_mission_template_id not in bank_by_id:
+                    raise ValueError("The selected automatic mission is unavailable or already assigned to a plot.")
+            if manual_mission_template_id not in (None, 0):
+                manual_mission_template_id = int(manual_mission_template_id)
+                if manual_mission_template_id not in bank_by_id:
+                    raise ValueError("The selected manual mission is unavailable or already assigned to a plot.")
+                if manual_mission_template_id == auto_mission_template_id:
+                    raise ValueError("Automatic and manual missions must use different templates.")
+                if auto_mission_template_id is None and len(bank_by_id) < 2:
+                    raise ValueError("Two different available mission templates are required to select both an automatic and a manual mission.")
+
+            # No selection means random allocation. A zero manual-template ID is
+            # an explicit choice to skip the extra manual-recon mission.
+            auto_template = bank_by_id.get(auto_mission_template_id)
+            if auto_template is None:
+                auto_candidates = [row for row in bank if manual_mission_template_id in (None, 0)
+                                   or int(row["id"]) != int(manual_mission_template_id)]
+                if auto_candidates:
+                    auto_template = random.choice(auto_candidates)
+            remaining_templates = [row for row in bank
+                                   if auto_template is None or int(row["id"]) != int(auto_template["id"])]
+            if manual_mission_template_id == 0:
+                manual_template = None
+            elif manual_mission_template_id is not None:
+                manual_template = bank_by_id.get(manual_mission_template_id)
+            else:
+                manual_template = random.choice(remaining_templates) if remaining_templates else None
+
+            def bind_template(template, plot):
                 created = con.execute(
                     """INSERT INTO map_missions
                        (plot_id,title,description,danger,threats,recommended_team,intel,rewards,
                         relocation_risk,inferential_report,created_by,created_at,template_id,enemy_entries_json,
                         recon_vehicle_count,recon_armed_count,recon_superhuman_count,image_url,thumbnail_url)
                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
-                    (target_plot["id"],bank_mission["title"],bank_mission["description"],
-                     bank_mission["danger"],bank_mission["threats"],bank_mission["recommended_team"],
-                     bank_mission["intel"],bank_mission["rewards"],bank_mission["relocation_risk"],
-                     bank_mission["inferential_report"],bank_mission["created_by"],now_iso(),bank_mission["id"],
-                     bank_mission["enemy_entries_json"],bank_mission["recon_vehicle_count"],
-                     bank_mission["recon_armed_count"],bank_mission["recon_superhuman_count"],
-                     bank_mission["image_url"],bank_mission["thumbnail_url"]),
+                    (plot["id"], template["title"], template["description"], template["danger"],
+                     template["threats"], template["recommended_team"], template["intel"], template["rewards"],
+                     template["relocation_risk"], template["inferential_report"], template["created_by"], now_iso(),
+                     template["id"], template["enemy_entries_json"], template["recon_vehicle_count"],
+                     template["recon_armed_count"], template["recon_superhuman_count"],
+                     template["image_url"], template["thumbnail_url"]),
                 )
-                auto_mission_id = int(created.fetchone()[0])
+                return int(created.fetchone()[0])
+
+            used_plot_ids = set()
+            if auto_template and available_plots:
+                target_plot = random.choice(available_plots)
+                used_plot_ids.add(int(target_plot["id"]))
+                auto_mission_id = bind_template(auto_template, target_plot)
+            elif auto_mission_template_id is not None:
+                raise ValueError("No eligible adjacent neutral plot is available for the selected automatic mission.")
             if auto_mission_id is None:
                 active_missions = con.execute(
                     """SELECT m.id FROM map_missions m JOIN map_plots p ON p.id=m.plot_id
-                       WHERE m.active=1 AND p.owner='NEUTRAL'"""
+                       WHERE m.active=1 AND p.owner='NEUTRAL'
+                         AND (m.last_relocation_operation_id IS NULL OR m.last_relocation_operation_id<>?)
+                         AND NOT EXISTS (SELECT 1 FROM map_mission_intel mi
+                             WHERE mi.mission_id=m.id AND mi.recon_type='MANUAL')""",
+                    (operation_id,)
                 ).fetchall()
                 adjacent_missions = []
                 for row in active_missions:
@@ -1589,6 +1689,14 @@ class OperationService:
                         continue
                 if adjacent_missions:
                     auto_mission_id = int(random.choice(adjacent_missions)["id"])
+
+            if manual_template:
+                manual_plots = [plot for plot in available_plots if int(plot["id"]) not in used_plot_ids]
+                if manual_plots:
+                    manual_plot = random.choice(manual_plots)
+                    bind_template(manual_template, manual_plot)
+                elif manual_mission_template_id is not None:
+                    raise ValueError("No second eligible plot is available for the selected manual mission.")
             if auto_mission_id is not None:
                 con.execute(
                     "UPDATE map_missions SET recon_count=recon_count+1,last_auto_recon_operation_id=? WHERE id=?",
@@ -1617,19 +1725,24 @@ class OperationService:
             return dict(row) if row else None
 
     def operation_briefing_missions(self, operation_id):
-        """Missions to publish at deployment: auto recon, prior manual recon, or pending conquest/extraction."""
+        """Show the operation's auto mission, manually reconned carry-over, and unresolved completions."""
         with self.db.connect() as con:
             rows = con.execute("""SELECT DISTINCT m.*,p.name AS plot_name,p.owner AS plot_owner,
-                       CASE WHEN o.auto_mission_id=m.id THEN 'AUTO' ELSE 'MANUAL / PENDING' END AS briefing_type
+                       CASE WHEN o.auto_mission_id=m.id THEN 'AUTO'
+                            WHEN EXISTS(SELECT 1 FROM map_mission_intel mi
+                                WHERE mi.mission_id=m.id AND mi.recon_type='MANUAL') THEN 'MANUAL'
+                            WHEN m.completed_at IS NOT NULL AND (p.owner<>'LSH' OR m.extracted_at IS NULL)
+                                THEN 'PENDING'
+                            ELSE 'MISSION' END AS briefing_type
                 FROM map_missions m JOIN map_plots p ON p.id=m.plot_id
                 LEFT JOIN operations o ON o.id=?
                 WHERE m.active=1 AND (
-                    m.id=o.auto_mission_id OR
-                    EXISTS(SELECT 1 FROM map_mission_intel mi WHERE mi.mission_id=m.id
-                        AND mi.discovered_operation_id=(SELECT MAX(mi2.discovered_operation_id) FROM map_mission_intel mi2 WHERE mi2.mission_id=m.id)
-                        AND mi.recon_type='MANUAL') OR
-                    (m.completed_at IS NOT NULL AND (p.owner<>'LSH' OR m.extracted_at IS NULL))
-                ) ORDER BY briefing_type,m.id""", (int(operation_id),)).fetchall()
+                    o.auto_mission_id=m.id
+                    OR EXISTS(SELECT 1 FROM map_mission_intel mi
+                        WHERE mi.mission_id=m.id AND mi.recon_type='MANUAL')
+                    OR (m.completed_at IS NOT NULL AND (p.owner<>'LSH' OR m.extracted_at IS NULL))
+                )
+                ORDER BY m.id""", (int(operation_id),)).fetchall()
             return [dict(row) for row in rows]
 
     def close_operation(self, actor_id):
@@ -1847,11 +1960,33 @@ class OperationService:
                 operation_id, npc = self._require_npc_participant(con, user_id, npc_id)
             plot = self._plot(con, plot_id)
             self._require_adjacent(con, plot)
-            mission = con.execute(
-                "SELECT * FROM map_missions WHERE plot_id=? AND active=1",
-                (plot["id"],),
-            ).fetchone()
-            if mission is None:
+            if manual:
+                if con.execute(
+                    "SELECT 1 FROM operation_actions WHERE operation_id=? AND action='MANUAL_RECON' LIMIT 1",
+                    (operation_id,),
+                ).fetchone():
+                    raise ValueError("A manual mission has already been reconned this operation. The button will be available again next operation.")
+                active_operation = con.execute(
+                    "SELECT auto_mission_id FROM operations WHERE id=?", (operation_id,)
+                ).fetchone()
+                auto_mission_id = int(active_operation["auto_mission_id"]) if active_operation and active_operation["auto_mission_id"] else -1
+                mission = con.execute(
+                    """SELECT m.* FROM map_missions m
+                       WHERE m.active=1 AND m.id<>? AND m.completed_at IS NULL
+                         AND (m.last_relocation_operation_id IS NULL OR m.last_relocation_operation_id<>?)
+                         AND NOT EXISTS (SELECT 1 FROM map_mission_intel mi
+                             WHERE mi.mission_id=m.id AND mi.recon_type='MANUAL')
+                       ORDER BY CASE WHEN m.template_id IS NOT NULL THEN 0 ELSE 1 END, m.id DESC
+                       LIMIT 1""",
+                    (auto_mission_id, operation_id),
+                ).fetchone()
+            else:
+                mission = con.execute(
+                    """SELECT * FROM map_missions WHERE plot_id=? AND active=1
+                       AND (last_relocation_operation_id IS NULL OR last_relocation_operation_id<>?)""",
+                    (plot["id"], operation_id),
+                ).fetchone()
+            if mission is None and not manual:
                 templates = con.execute("""SELECT b.* FROM operation_mission_bank b
                     WHERE NOT EXISTS (SELECT 1 FROM map_missions m WHERE m.template_id=b.id AND m.active=1)
                     ORDER BY b.id""").fetchall()
@@ -1877,8 +2012,10 @@ class OperationService:
                 (operation_id, plot["id"]),
             ).fetchone():
                 faction = "GOVERNMENT"
-            if not mission and (not manual or not faction):
-                raise ValueError("No active mission is registered on this plot; recon cannot proceed.")
+            if not mission:
+                if manual:
+                    raise ValueError("There is no separate manual mission assigned for this operation. Ask the administrator to select one or make another mission available in the Mission Bank.")
+                raise ValueError("No active mission is registered on this plot. Use RECON // GOVERNMENT or RECON // ENEMY ORG for faction-wide reconnaissance.")
             settings = self._settings(con)
             if mission:
                 update = con.execute(
@@ -1893,7 +2030,7 @@ class OperationService:
                 f"mission={mission['title'] if mission else 'NONE'}; "
                 f"manual={int(manual)}; detected_faction={faction or 'NONE'}"
             )
-            cost = 1  # Every recon action costs exactly one BP, including manual recon.
+            cost = 1 if manual else 0  # Automatic recon is free; manual recon costs one BP.
             if npc:
                 self._spend_npc_and_record(
                     con, operation_id, user_id, npc, plot["id"], action, cost, details,
@@ -1915,20 +2052,6 @@ class OperationService:
                                            THEN 'MANUAL' ELSE map_mission_intel.recon_type END,
                            discovered_by=excluded.discovered_by""",
                     (mission["id"], operation_id, operation_id, recon_type, int(user_id)),
-                )
-            if manual and faction:
-                con.execute(
-                    """INSERT INTO map_plot_intel
-                       (plot_id,owner_at_recon,discovered_by,operation_id,discovered_at,
-                        visible_from_operation_id)
-                       VALUES(?,?,?,?,?,?)
-                       ON CONFLICT(plot_id) DO UPDATE SET
-                           owner_at_recon=excluded.owner_at_recon,
-                           discovered_by=excluded.discovered_by,
-                           operation_id=excluded.operation_id,
-                           discovered_at=excluded.discovered_at,
-                           visible_from_operation_id=excluded.visible_from_operation_id""",
-                    (plot["id"], faction, int(user_id), operation_id, now_iso(), operation_id),
                 )
             return {"queued": True, "cost": cost}
 

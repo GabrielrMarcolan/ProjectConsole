@@ -859,6 +859,24 @@ def _add_presence_and_unique_template_binding(connection, is_postgres):
     connection.execute("UPDATE map_plots SET custom_color=NULL WHERE owner<>'LSH' AND custom_color IS NOT NULL")
 
 
+def _add_arsenal_tier_grade_requirements(connection, is_postgres):
+    connection.execute("""CREATE TABLE IF NOT EXISTS arsenal_tier_grade_requirements (
+        tier INTEGER PRIMARY KEY,
+        required_grade TEXT NOT NULL,
+        updated_by INTEGER,
+        updated_at TEXT NOT NULL DEFAULT '',
+        FOREIGN KEY(updated_by) REFERENCES users(id)
+    )""")
+    defaults = ((1, "RECRUTA"), (2, "AGENTE"), (3, "AGENTE ESPECIAL"),
+                (4, "AGENTE CHEFE"), (5, "ESPECIALISTA"))
+    for tier, grade in defaults:
+        connection.execute("""INSERT INTO arsenal_tier_grade_requirements(tier,required_grade,updated_at)
+            VALUES(?,?,?) ON CONFLICT(tier) DO NOTHING""", (tier, grade, "2026-10-26T00:00:00+00:00"))
+    connection.execute("""UPDATE arsenal_items SET required_grade=(
+        SELECT required_grade FROM arsenal_tier_grade_requirements WHERE tier=arsenal_items.tier)
+        WHERE EXISTS (SELECT 1 FROM arsenal_tier_grade_requirements WHERE tier=arsenal_items.tier)""")
+
+
 MIGRATIONS = (
     Migration(1, "create_initial_schema", _create_initial_schema),
     Migration(
@@ -876,6 +894,7 @@ MIGRATIONS = (
     Migration(10, "standalone_missions_and_standard_loadout_presets", _add_standalone_missions_and_loadout_presets),
     Migration(11, "enemy_registry_structured_recon_and_npc_leaders", _add_mission_enemy_registry_and_recon_fields),
     Migration(12, "online_presence_and_unique_mission_template_binding", _add_presence_and_unique_template_binding),
+    Migration(13, "configurable_arsenal_tier_credit_grade_requirements", _add_arsenal_tier_grade_requirements),
 )
 
 

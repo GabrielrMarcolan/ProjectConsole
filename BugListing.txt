@@ -1,5 +1,5 @@
 LSH DATA BANK — ACTIVE BACKLOG
-Status: WORK IN PROGRESS. Do not treat this as a release-ready build. Items marked implemented have source/test coverage where possible; Windows-only visual behavior remains unverified. Current build: 10.0.22.
+Status: WORK IN PROGRESS. Do not treat this as a release-ready build. Items marked implemented have source/test coverage where possible; Windows-only visual behavior remains unverified. Current build: 10.0.28.
 
 BUILD / DOCUMENTATION
 [x] Keep app BUILD and installer AppVersion identical; check_version.py verifies both.
@@ -60,7 +60,7 @@ WINDOWS / UI / STABILITY
 
 GENERAL / RELEASE CHECKLIST
 [x] Latest source syntax compilation passed.
-[x] Latest automated suite covers 109 tests in the Linux environment (must be rerun before packaging).
+[x] Latest automated suite passes 115 tests in the Linux environment (must be rerun before packaging).
 [x] Version check passed for app and installer; ZIP integrity verified after packaging.
 [ ] Test source launch, portable EXE, and installer upgrade on Windows.
 [ ] Test fresh and existing PostgreSQL databases with migrations 7, 8, and 9; back up production before upgrade.
@@ -161,3 +161,65 @@ GENERAL / RELEASE CHECKLIST
 [ ] Verify migration 12 and duplicate mission cleanup on a backup of the production PostgreSQL database.
 [ ] Verify presence indicators and cross-client map refresh on two or more connected Windows clients.
 [ ] Verify the new mission-authoring preview layout and installer upgrade on Windows.
+
+
+## v10.0.23 follow-up
+[x] Include all active plot-bound missions in operation-start webhooks; batch messages at Discord's embed limit so mission listings are not silently truncated.
+[x] Hide the ACTIVE CHANNEL badge while no conversation is selected and the messaging pane shows its clock; show it only inside an open conversation.
+[x] Replace the JSON-only mission webhook preview with a Discord-style visual mockup; show embed fields and media URL placeholders separately.
+[x] Replace three numeric recon counters with selected Enemy Register entries and per-entry quantity values.
+[x] Add configurable minimum credit-grade requirements for Arsenal tiers (migration 13), while using a single inherited grade threshold per tier and no loadout quantity/weight caps.
+[ ] Verify the Discord-style preview at Windows display scaling and confirm whether actual remote images should be rendered in preview.
+[ ] Test migration 13 on a backup of the production PostgreSQL database.
+[ ] Test a large operation with more than 10 active plot-bound missions against the actual Discord webhook.
+
+
+## v10.0.24 follow-up
+[x] Enforce administrator-only mission authoring at the UI entry point and retain service-level permission checks.
+[x] Debounce mission preview refresh until typing pauses and retain the manual refresh control.
+[x] Add line insertion controls for periculosidade and after-mission report, inference, and reward fields.
+[x] Add AUTO RECON and MANUAL RECON actions to the operation map; manual recon does not allocate a new bank template.
+[x] Limit carried-forward manual mission intel to missions manually reconned in the immediately preceding closed operation.
+[x] Use red for AUTO recon map markers/Discord embeds and blue for MANUAL recon map markers/Discord embeds.
+[x] Keep unrevealed Government placements exclusive to Admin Map rather than normal Operations Map.
+[x] Add dialog-level mouse-wheel support for nested scrollable controls.
+[ ] Verify mission editor performance, line insertion, and mouse-wheel behavior on Windows at different display scales.
+[ ] Verify previous-operation manual recon carryover and hidden Government placements in a live multi-client session.
+[ ] Verify actual Discord colors and webhook delivery in the configured channels.
+
+
+## v10.0.26 updates
+- Added hidden BADAPPLE and RICKROLL ASCII console easter egg commands (not listed in HELP).
+- Changed mission embed wording to `Recomendado ...` and prefixes each periculosidade line with a Discord diff `+`.
+- Removed player-triggered Auto Recon; automatic allocation is free, while manual recon remains clickable and costs 1 BP.
+- Consolidated faction reconnaissance history into a single all-plots action line with its one-BP cost.
+
+
+## v10.0.26 follow-up
+[x] `BADAPPLE` and `RICKROLL` use complete frame sequences, cache their source data after first download, and remain hidden from HELP.
+[x] Operation start includes optional automatic and manual mission-template selectors, with random defaults and one-active-plot-per-template behavior.
+[x] Manual mission recon only investigates missions; Government and Enemy Organization recon remain separate faction-wide one-BP actions.
+[x] Player faction intel is scoped to the active operation; Admin Map retains unrevealed faction visibility.
+[x] Start/close operation authorization is enforced in the operation service, not only by hiding UI buttons.
+[ ] Test first-use animation downloads and complete playback on Windows, including offline replay from cache.
+[ ] Test manual/automatic mission selection and faction recon visibility with multiple live PostgreSQL clients.
+
+
+## v10.0.28 briefing, recon, relocation, and maximize fixes
+[x] Keep unreconnoitered manual missions out of the operation briefing; include the active auto mission, immediately previous operation's manual recon carry-over, and completed missions awaiting conquest/extraction.
+[x] Manual recon investigates the operation's assigned manual mission regardless of whether the selected plot contains it.
+[x] Relocate only to neutral, unoccupied plots adjacent to LSH territory; if none exist, escalate risk and leave the mission in place.
+[x] Restore native thick-frame styling on the main Windows window to make maximize respect the taskbar work area.
+[x] Run full regression suite: 121 tests pass.
+[ ] Verify maximized window/taskbar behavior and border appearance on Windows 10/11.
+[ ] Verify manual recon, relocation, and filtered briefings in a live multi-client PostgreSQL session and actual Discord channel.
+
+
+## v10.0.28 recon and UI follow-up
+[x] Revert native thick-frame maximize experiment; retain custom borderless maximize that may cover the taskbar and remove the source of the white top strip.
+[x] Remove automatic mission-preview refresh on typing/template loading; retain explicit REFRESH PREVIEW button.
+[x] Prevent a mission relocated at operation start from being selected for recon again during that same operation; make it eligible in the following operation.
+[x] Keep manually reconned missions in the briefing until relocation clears their intel; exclude them from automatic fallback allocation while carried.
+[x] Allow one manual recon per operation, disable the button after use, and enforce the rule in the service layer.
+[ ] Verify maximize appearance on Windows 10/11 and check manual preview refresh behavior.
+[ ] Verify recon carryover/relocation with multiple live PostgreSQL clients and Discord delivery.
