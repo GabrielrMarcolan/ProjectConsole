@@ -1,5 +1,16 @@
+## v10.0.32 mission lifecycle and operation action windows
+- Keep the current-operation manual recon ping visible after closing/reopening the map, without exposing manual mission details until the next operation.
+- Normalize excess active incomplete map placements at operation start: one AUTO mission, at most one carried MANUAL mission, plus completed missions with pending conquest/extraction.
+- A successful manual relocation deactivates only that placed mission instance; its Mission Bank template remains available for a future manual recon, so the button can become available again when cooldown/operation rules permit.
+- Mission completion is admin-only, always marks complete, and costs 0 BP. Conquest is guaranteed after completion and still spends the configured conquer BP. Extraction remains gated by LSH conquest and mission completion.
+- Added themed windows for closing an operation, reviewing join requests, leaving an operation, completing a mission, conquering a plot, and extracting a plot.
+- Automated test suite: 126 tests passed; Python syntax and version checks passed. Actual Windows GUI and live PostgreSQL behavior still require hands-on verification.
+
+## v10.0.32 PostgreSQL briefing query fix
+- Removed redundant `DISTINCT` from the operation briefing query. The query returns one row per mission, and PostgreSQL rejects the previous `ORDER BY CASE ...` expression with `SELECT DISTINCT` unless that expression is included in the select list.
+
 LSH DATA BANK — ACTIVE BACKLOG
-Status: WORK IN PROGRESS. Do not treat this as a release-ready build. Items marked implemented have source/test coverage where possible; Windows-only visual behavior remains unverified. Current build: 10.0.28.
+Status: WORK IN PROGRESS. Do not treat this as a release-ready build. Items marked implemented have source/test coverage where possible; Windows-only visual behavior remains unverified. Current build: 10.0.32.
 
 BUILD / DOCUMENTATION
 [x] Keep app BUILD and installer AppVersion identical; check_version.py verifies both.
@@ -223,3 +234,27 @@ GENERAL / RELEASE CHECKLIST
 [x] Allow one manual recon per operation, disable the button after use, and enforce the rule in the service layer.
 [ ] Verify maximize appearance on Windows 10/11 and check manual preview refresh behavior.
 [ ] Verify recon carryover/relocation with multiple live PostgreSQL clients and Discord delivery.
+
+
+## v10.0.29 operation map readability and recon availability
+[x] Improve readability of selected-plot information and operation mission briefing.
+[x] Add a dedicated, selectable Operation History dialog with a detail panel.
+[x] Disable join requests for participants and enforce the rule in the service layer.
+[x] Give recon controls informative disabled states and explain manual/faction/automatic recon behavior.
+[x] Allow manual recon to allocate a newly added Mission Bank entry during an already-open operation, provided an eligible neutral destination exists.
+[x] Regression suite: 122 automated tests pass.
+[ ] Verify the updated map layout and history dialog at common Windows display scales.
+[ ] Verify late-added mission allocation, recon buttons, and join-request blocking with multiple live PostgreSQL clients.
+
+
+## v10.0.30 canonical mission lifecycle
+[x] Keep map markers, operation text briefing, and Discord operation-start briefing consistent: at most one AUTO, one carried MANUAL, plus unresolved completed objectives.
+[x] Keep the manual Mission Bank choice hidden until a player spends 1 BP; reveal the resulting mission beginning next operation.
+[x] Carry a manually reconned mission across operations until relocation succeeds; then deactivate it and retire its template so it cannot reappear elsewhere.
+[x] Keep AUTO relocation as a move to another eligible neutral plot and enforce a one-operation recon cooldown after relocation.
+[x] Keep completed missions visible while conquest/extraction is pending, then remove resolved missions from active map display.
+[x] Add a designed manual-recon success informer and migration 14 for operation-scoped manual candidates / legacy duplicate cleanup.
+[ ] Verify the lifecycle and new success dialog on Windows with a backed-up test database; verify live PostgreSQL and Discord webhook delivery.
+
+
+[v10.0.34] Fixed carried manual-recon ping visibility across operations until the mission actually relocates; applied the custom title bar to the manual-recon success informer; reduced Operations Map background refresh frequency from 3 seconds to 10 seconds to reduce redraw/database load.

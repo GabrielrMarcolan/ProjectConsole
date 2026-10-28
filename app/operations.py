@@ -457,31 +457,48 @@ class OperationService:
                           m.image_url AS mission_image_url, m.thumbnail_url AS mission_thumbnail_url,
                           m.completed_at AS mission_completed_at,
                           m.extracted_at AS mission_extracted_at,
+                          mip.mission_id AS manual_ping_mission_id,
                           COALESCE(mi.recon_type, smr.recon_type) AS intel_recon_type
                    FROM map_plots p
                    LEFT JOIN map_missions m ON m.plot_id=p.id AND m.active=1
+                       AND NOT (m.completed_at IS NOT NULL AND p.owner='LSH' AND m.extracted_at IS NOT NULL) AND (
+                       NOT EXISTS (SELECT 1 FROM operations active_op WHERE active_op.status='ACTIVE')
+                       OR m.id=(SELECT active_op.auto_mission_id FROM operations active_op WHERE active_op.status='ACTIVE' LIMIT 1)
+                       OR (m.completed_at IS NOT NULL AND (p.owner<>'LSH' OR m.extracted_at IS NULL))
+                       OR ({str(not include_unrevealed).upper()} AND EXISTS (SELECT 1 FROM map_mission_intel ping_i
+                           WHERE ping_i.mission_id=m.id AND ping_i.recon_type='MANUAL'
+                             AND ping_i.discovered_operation_id=(SELECT active_ping.id FROM operations active_ping WHERE active_ping.status='ACTIVE' LIMIT 1)))
+                       OR m.id=(SELECT MAX(manual_m.id) FROM map_missions manual_m
+                           JOIN map_mission_intel manual_i ON manual_i.mission_id=manual_m.id
+                           WHERE manual_m.active=1 AND manual_m.completed_at IS NULL AND manual_i.recon_type='MANUAL'
+                             AND manual_i.visible_from_operation_id<=(SELECT id FROM operations WHERE status='ACTIVE' LIMIT 1))
+                   )
                    LEFT JOIN government_interventions gi
                      ON gi.plot_id=p.id AND gi.operation_id=?
                    LEFT JOIN map_plot_intel i ON i.plot_id=p.id AND i.operation_id=? AND (
                        i.owner_at_recon=p.owner OR
                        (gi.plot_id IS NOT NULL AND i.owner_at_recon='GOVERNMENT'
                         AND i.operation_id=gi.operation_id))
+                   -- Manual intel stays attached to its active mission until successful relocation.
                    LEFT JOIN map_mission_intel mi ON mi.mission_id=m.id
                     AND mi.visible_from_operation_id<=?
-                    AND mi.discovered_operation_id IN (
+                    AND (mi.recon_type='MANUAL' OR mi.discovered_operation_id IN (
                         ?, (SELECT MAX(prev.id) FROM operations prev
-                            WHERE prev.status='CLOSED' AND prev.id < ?))
+                            WHERE prev.status='CLOSED' AND prev.id < ?)))
                     AND mi.discovered_operation_id=(
                         SELECT MAX(mi2.discovered_operation_id) FROM map_mission_intel mi2
                         WHERE mi2.mission_id=m.id AND mi2.visible_from_operation_id<=?
-                          AND mi2.discovered_operation_id IN (
+                          AND (mi2.recon_type='MANUAL' OR mi2.discovered_operation_id IN (
                             ?, (SELECT MAX(prev2.id) FROM operations prev2
-                                WHERE prev2.status='CLOSED' AND prev2.id < ?)))
+                                WHERE prev2.status='CLOSED' AND prev2.id < ?))))
                    LEFT JOIN operation_mission_reports smr
                      ON smr.mission_id=m.id AND smr.operation_id=? AND smr.recon_type IN ('SYSTEM','AUTO')
+                   LEFT JOIN map_mission_intel mip
+                     ON mip.mission_id=m.id AND mip.recon_type='MANUAL'
+                    AND (mip.discovered_operation_id=? OR mip.visible_from_operation_id<=?)
                    ORDER BY p.id""",
                 (*visibility_args, operation_id, operation_id, operation_id, operation_id, operation_id,
-                 operation_id, operation_id, operation_id, operation_id),
+                 operation_id, operation_id, operation_id, operation_id, operation_id, operation_id),
             ).fetchall()
             result = []
             for row in rows:
@@ -498,6 +515,7 @@ class OperationService:
                     mission = {
                         "id": plot["mission_id"],
                         "recon_count": plot["mission_recon_count"],
+                        "manual_ping": bool(plot.get("manual_ping_mission_id")),
                         "revealed": bool(include_unrevealed or plot["intel_recon_type"]),
                         "intel_level": plot["intel_recon_type"],
                         "system_recon": plot["intel_recon_type"] in ("SYSTEM", "AUTO"),
@@ -1085,7 +1103,13 @@ class OperationService:
                 "SELECT 1 FROM operation_attendees WHERE operation_id=? AND user_id=?",
                 (int(operation_id), int(user_id)),
             ).fetchone():
-                raise ValueError("You are already participating in this operation.")
+                raise ValueError("You are already participating in this operation; join requests are disabled while assigned.")
+            if con.execute(
+                """SELECT 1 FROM operation_attendees a JOIN operations o ON o.id=a.operation_id
+                   WHERE o.status='ACTIVE' AND a.user_id=? LIMIT 1""",
+                (int(user_id),),
+            ).fetchone():
+                raise ValueError("You are already assigned to an active operation and cannot request to join another.")
             if con.execute(
                 "SELECT 1 FROM operation_join_requests WHERE operation_id=? AND user_id=? AND status='PENDING'",
                 (int(operation_id), int(user_id)),
@@ -1475,6 +1499,14 @@ class OperationService:
             self._admin(con, actor_id)
             if con.execute("SELECT 1 FROM operations WHERE status='ACTIVE'").fetchone():
                 raise ValueError("Close the active operation before starting another.")
+            previous_auto_row = con.execute(
+                "SELECT id,auto_mission_id,manual_mission_template_id FROM operations WHERE status='CLOSED' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            previous_operation_id = int(previous_auto_row["id"]) if previous_auto_row else None
+            previous_auto_mission_id = (
+                int(previous_auto_row["auto_mission_id"])
+                if previous_auto_row and previous_auto_row["auto_mission_id"] is not None else None
+            )
             # BP is an operation allowance, never a persistent wallet. Clear any
             # balances left by older builds before awarding this operation's points.
             con.execute("UPDATE operation_points SET balance=0 WHERE balance<>0")
@@ -1521,27 +1553,53 @@ class OperationService:
             )
             operation_id = int(cursor.fetchone()[0])
             settings = self._settings(con)
+            # Completed missions leave the active map once both conquest and extraction are done.
+            resolved_manual_templates = con.execute(
+                """SELECT DISTINCT m.template_id FROM map_missions m JOIN map_plots p ON p.id=m.plot_id
+                   JOIN map_mission_intel mi ON mi.mission_id=m.id
+                   WHERE m.active=1 AND m.completed_at IS NOT NULL AND p.owner='LSH'
+                     AND m.extracted_at IS NOT NULL AND mi.recon_type='MANUAL' AND m.template_id IS NOT NULL"""
+            ).fetchall()
+            con.execute(
+                """UPDATE map_missions SET active=0 WHERE active=1 AND completed_at IS NOT NULL
+                   AND extracted_at IS NOT NULL AND plot_id IN (SELECT id FROM map_plots WHERE owner='LSH')"""
+            )
+            for template_row in resolved_manual_templates:
+                con.execute("DELETE FROM operation_mission_bank WHERE id=?", (template_row["template_id"],))
             for mission in con.execute(
                 "SELECT id,plot_id,relocation_risk FROM map_missions WHERE active=1 AND recon_count>0 AND completed_at IS NULL"
             ).fetchall():
                 risk = str(mission["relocation_risk"]).upper()
                 chance = settings.get(RISK_CHANCE_KEYS.get(risk, "relocation_high_chance"), 75)
                 if random.randrange(100) < chance:
-                    # Relocated missions must land on an unclaimed neutral plot
-                    # that is still adjacent to LSH territory. Otherwise they can
-                    # appear as white/unreachable markers in the next briefing.
+                    is_manual = bool(con.execute(
+                        "SELECT 1 FROM map_mission_intel WHERE mission_id=? AND recon_type='MANUAL' LIMIT 1",
+                        (mission["id"],),
+                    ).fetchone())
+                    if is_manual:
+                        # A manually reconned mission is spent: it disappears entirely
+                        # on relocation and its template is retired, never re-instantiated.
+                        con.execute(
+                            "UPDATE map_missions SET active=0,relocated_at=?,last_relocation_operation_id=? WHERE id=? AND active=1",
+                            (now_iso(), operation_id, mission["id"]),
+                        )
+                        con.execute("DELETE FROM map_mission_intel WHERE mission_id=?", (mission["id"],))
+                        con.execute("DELETE FROM operation_mission_reports WHERE mission_id=?", (mission["id"],))
+                        continue
+                    # Automatic missions move to another eligible neutral plot.
                     destination_rows = con.execute(
-                        """SELECT p.id FROM map_plots p LEFT JOIN map_missions m
+                        """SELECT p.id,p.polygon_json FROM map_plots p LEFT JOIN map_missions m
                            ON m.plot_id=p.id AND m.active=1
                            WHERE m.id IS NULL AND p.owner='NEUTRAL' AND p.id<>?
                            ORDER BY p.id""", (mission["plot_id"],)
                     ).fetchall()
                     destinations = []
                     for destination_row in destination_rows:
-                        destination_plot = self._plot(con, destination_row["id"])
+                        destination_plot = {"id": int(destination_row["id"]),
+                                            "polygon": json.loads(destination_row["polygon_json"])}
                         try:
                             self._require_adjacent(con, destination_plot)
-                            destinations.append(destination_row)
+                            destinations.append(destination_plot)
                         except ValueError:
                             continue
                     if destinations:
@@ -1609,8 +1667,66 @@ class OperationService:
                 except ValueError:
                     continue
             auto_mission_id = None
-            # Only unbound templates can be attached to a plot. A single template
-            # must never be copied into multiple active missions.
+            # Mission Bank entries are templates, not map placements. An operation
+            # has one automatic mission at most and one hidden manual candidate at most.
+            # Normalize legacy/excess active placements so an operation has one AUTO,
+            # at most one carried MANUAL, plus completed missions with pending objectives.
+            manual_keep_row = con.execute(
+                """SELECT m.id FROM map_missions m JOIN map_mission_intel mi ON mi.mission_id=m.id
+                   WHERE m.active=1 AND m.completed_at IS NULL AND mi.recon_type='MANUAL'
+                     AND mi.visible_from_operation_id<=?
+                   ORDER BY m.id DESC LIMIT 1""",
+                (operation_id,),
+            ).fetchone()
+            manual_keep_id = int(manual_keep_row["id"]) if manual_keep_row else None
+            auto_keep_id = None
+            if previous_auto_mission_id is not None:
+                previous_auto = con.execute(
+                    """SELECT m.id,m.plot_id,m.active,m.completed_at,p.owner,p.polygon_json
+                       FROM map_missions m JOIN map_plots p ON p.id=m.plot_id WHERE m.id=?""",
+                    (previous_auto_mission_id,),
+                ).fetchone()
+                if (previous_auto and previous_auto["active"] and not previous_auto["completed_at"]
+                        and previous_auto["owner"] == "NEUTRAL" and previous_auto_mission_id != manual_keep_id):
+                    previous_plot = {"id": int(previous_auto["plot_id"]),
+                                     "polygon": json.loads(previous_auto["polygon_json"])}
+                    try:
+                        self._require_adjacent(con, previous_plot)
+                        auto_keep_id = previous_auto_mission_id
+                    except ValueError:
+                        auto_keep_id = None
+            if auto_keep_id is None:
+                candidate_rows = con.execute(
+                    """SELECT m.id,m.plot_id,p.polygon_json FROM map_missions m
+                       JOIN map_plots p ON p.id=m.plot_id
+                       WHERE m.active=1 AND m.completed_at IS NULL AND p.owner='NEUTRAL'
+                         AND NOT EXISTS (SELECT 1 FROM map_mission_intel mi
+                           WHERE mi.mission_id=m.id AND mi.recon_type='MANUAL'
+                             AND mi.visible_from_operation_id<=?)
+                       ORDER BY m.id""",
+                    (operation_id,),
+                ).fetchall()
+                eligible_existing = []
+                for candidate_row in candidate_rows:
+                    candidate_plot = {"id": int(candidate_row["plot_id"]),
+                                      "polygon": json.loads(candidate_row["polygon_json"])}
+                    try:
+                        self._require_adjacent(con, candidate_plot)
+                        eligible_existing.append(int(candidate_row["id"]))
+                    except ValueError:
+                        continue
+                if eligible_existing:
+                    auto_keep_id = random.choice(eligible_existing)
+            keep_ids = {value for value in (auto_keep_id, manual_keep_id) if value is not None}
+            if keep_ids:
+                placeholders = ",".join("?" for _ in keep_ids)
+                con.execute(
+                    f"UPDATE map_missions SET active=0 WHERE active=1 AND completed_at IS NULL AND id NOT IN ({placeholders})",
+                    list(keep_ids),
+                )
+            else:
+                con.execute("UPDATE map_missions SET active=0 WHERE active=1 AND completed_at IS NULL")
+
             bank = con.execute("""SELECT b.* FROM operation_mission_bank b
                 WHERE NOT EXISTS (SELECT 1 FROM map_missions m WHERE m.template_id=b.id AND m.active=1)
                 ORDER BY b.id""").fetchall()
@@ -1625,25 +1741,30 @@ class OperationService:
                     raise ValueError("The selected manual mission is unavailable or already assigned to a plot.")
                 if manual_mission_template_id == auto_mission_template_id:
                     raise ValueError("Automatic and manual missions must use different templates.")
-                if auto_mission_template_id is None and len(bank_by_id) < 2:
-                    raise ValueError("Two different available mission templates are required to select both an automatic and a manual mission.")
 
-            # No selection means random allocation. A zero manual-template ID is
-            # an explicit choice to skip the extra manual-recon mission.
-            auto_template = bank_by_id.get(auto_mission_template_id)
-            if auto_template is None:
-                auto_candidates = [row for row in bank if manual_mission_template_id in (None, 0)
-                                   or int(row["id"]) != int(manual_mission_template_id)]
-                if auto_candidates:
-                    auto_template = random.choice(auto_candidates)
-            remaining_templates = [row for row in bank
-                                   if auto_template is None or int(row["id"]) != int(auto_template["id"])]
-            if manual_mission_template_id == 0:
-                manual_template = None
-            elif manual_mission_template_id is not None:
-                manual_template = bank_by_id.get(manual_mission_template_id)
-            else:
-                manual_template = random.choice(remaining_templates) if remaining_templates else None
+            previous_manual_action = None
+            if previous_operation_id is not None:
+                previous_manual_action = con.execute(
+                    "SELECT user_id FROM operation_actions WHERE operation_id=? AND action='MANUAL_RECON' ORDER BY id DESC LIMIT 1",
+                    (previous_operation_id,),
+                ).fetchone()
+            deferred_template_id = None
+            if previous_manual_action:
+                previous_manual_template_id = (
+                    int(previous_auto_row["manual_mission_template_id"])
+                    if previous_auto_row["manual_mission_template_id"] is not None else None
+                )
+                if previous_manual_template_id not in (None, 0) and previous_manual_template_id in bank_by_id:
+                    deferred_template_id = previous_manual_template_id
+                elif previous_manual_template_id is None:
+                    deferred_candidates = [row for row in bank
+                                           if int(row["id"]) != int(auto_mission_template_id or -1)]
+                    if deferred_candidates:
+                        deferred_template_id = int(random.choice(deferred_candidates)["id"])
+                if deferred_template_id is not None and deferred_template_id == auto_mission_template_id:
+                    alternatives = [row for row in bank
+                                    if int(row["id"]) != int(auto_mission_template_id or -1)]
+                    deferred_template_id = int(random.choice(alternatives)["id"]) if alternatives else None
 
             def bind_template(template, plot):
                 created = con.execute(
@@ -1661,42 +1782,89 @@ class OperationService:
                 )
                 return int(created.fetchone()[0])
 
-            used_plot_ids = set()
-            if auto_template and available_plots:
-                target_plot = random.choice(available_plots)
-                used_plot_ids.add(int(target_plot["id"]))
-                auto_mission_id = bind_template(auto_template, target_plot)
-            elif auto_mission_template_id is not None:
-                raise ValueError("No eligible adjacent neutral plot is available for the selected automatic mission.")
-            if auto_mission_id is None:
-                active_missions = con.execute(
-                    """SELECT m.id FROM map_missions m JOIN map_plots p ON p.id=m.plot_id
-                       WHERE m.active=1 AND p.owner='NEUTRAL'
-                         AND (m.last_relocation_operation_id IS NULL OR m.last_relocation_operation_id<>?)
-                         AND NOT EXISTS (SELECT 1 FROM map_mission_intel mi
-                             WHERE mi.mission_id=m.id AND mi.recon_type='MANUAL')""",
-                    (operation_id,)
+            def eligible_free_plots():
+                free_rows = con.execute(
+                    """SELECT p.id,p.polygon_json FROM map_plots p
+                       LEFT JOIN map_missions m ON m.plot_id=p.id AND m.active=1
+                       WHERE p.owner='NEUTRAL' AND m.id IS NULL ORDER BY p.id"""
                 ).fetchall()
-                adjacent_missions = []
-                for row in active_missions:
-                    mission_plot = self._plot(con, con.execute(
-                        "SELECT plot_id FROM map_missions WHERE id=?", (row["id"],)
-                    ).fetchone()["plot_id"])
+                eligible = []
+                for row in free_rows:
+                    candidate = {"id": int(row["id"]), "polygon": json.loads(row["polygon_json"])}
                     try:
-                        self._require_adjacent(con, mission_plot)
-                        adjacent_missions.append(row)
+                        self._require_adjacent(con, candidate)
+                        eligible.append(candidate)
                     except ValueError:
                         continue
-                if adjacent_missions:
-                    auto_mission_id = int(random.choice(adjacent_missions)["id"])
+                return eligible
 
-            if manual_template:
-                manual_plots = [plot for plot in available_plots if int(plot["id"]) not in used_plot_ids]
-                if manual_plots:
-                    manual_plot = random.choice(manual_plots)
-                    bind_template(manual_template, manual_plot)
-                elif manual_mission_template_id is not None:
-                    raise ValueError("No second eligible plot is available for the selected manual mission.")
+            available_plots = eligible_free_plots()
+            active_candidates = con.execute(
+                """SELECT m.id,m.plot_id FROM map_missions m JOIN map_plots p ON p.id=m.plot_id
+                   WHERE m.active=1 AND m.completed_at IS NULL AND p.owner='NEUTRAL'
+                     AND NOT EXISTS (SELECT 1 FROM map_mission_intel mi
+                         WHERE mi.mission_id=m.id AND mi.recon_type='MANUAL'
+                           AND mi.visible_from_operation_id<=(SELECT id FROM operations WHERE status='ACTIVE' LIMIT 1))
+                   ORDER BY m.id""")
+            adjacent = []
+            for row in active_candidates:
+                try:
+                    self._require_adjacent(con, self._plot(con, row["plot_id"]))
+                    adjacent.append(row)
+                except ValueError:
+                    continue
+            if auto_mission_template_id is not None:
+                if not available_plots:
+                    raise ValueError("No eligible adjacent neutral plot is available for the selected automatic mission.")
+                auto_mission_id = bind_template(bank_by_id[auto_mission_template_id], random.choice(available_plots))
+            elif adjacent:
+                # Keep the automatic mission moving between eligible plots when it relocates.
+                auto_mission_id = int(random.choice(adjacent)["id"])
+            else:
+                auto_candidates = [row for row in bank
+                                   if int(row["id"]) != int(manual_mission_template_id or -1)
+                                   and int(row["id"]) != int(deferred_template_id or -1)]
+                if auto_candidates and available_plots:
+                    auto_mission_id = bind_template(random.choice(auto_candidates), random.choice(available_plots))
+            # A successful manual recon is only a queued request during its original
+            # operation. Resolve its mission when the following operation opens, so
+            # the recon success dialog never needs to reveal or even create the mission.
+            if previous_manual_action and deferred_template_id is not None:
+                deferred_template = bank_by_id.get(int(deferred_template_id))
+                deferred_plots = eligible_free_plots()
+                if deferred_template is not None and deferred_plots:
+                    deferred_plot = random.choice(deferred_plots)
+                    deferred_mission_id = bind_template(deferred_template, deferred_plot)
+                    con.execute("UPDATE map_missions SET recon_count=1 WHERE id=?", (deferred_mission_id,))
+                    con.execute(
+                        """INSERT INTO map_mission_intel
+                           (mission_id,discovered_operation_id,visible_from_operation_id,recon_type,discovered_by)
+                           VALUES(?,?,?,?,?)""",
+                        (deferred_mission_id, previous_operation_id, operation_id, 'MANUAL',
+                         int(previous_manual_action["user_id"])),
+                    )
+                    con.execute(
+                        "INSERT INTO operation_mission_reports(operation_id,mission_id,recon_type,discovered_by) VALUES(?,?,'MANUAL',?)",
+                        (operation_id, deferred_mission_id, int(previous_manual_action["user_id"])),
+                    )
+
+            # Select a hidden manual candidate only after the automatic mission has
+            # been allocated, so one bank entry cannot become both mission types.
+            if manual_mission_template_id == 0:
+                manual_template = None
+            elif (manual_mission_template_id is not None
+                  and int(manual_mission_template_id) != int(deferred_template_id or -1)):
+                manual_template = bank_by_id[manual_mission_template_id]
+            else:
+                manual_candidates = con.execute(
+                    """SELECT b.* FROM operation_mission_bank b
+                       WHERE NOT EXISTS (SELECT 1 FROM map_missions m WHERE m.template_id=b.id AND m.active=1)
+                       ORDER BY b.id"""
+                ).fetchall()
+                manual_template = random.choice(manual_candidates) if manual_candidates else None
+            stored_manual_template_id = int(manual_template["id"]) if manual_template else None
+            con.execute("UPDATE operations SET manual_mission_template_id=? WHERE id=?",
+                        (stored_manual_template_id, operation_id))
             if auto_mission_id is not None:
                 con.execute(
                     "UPDATE map_missions SET recon_count=recon_count+1,last_auto_recon_operation_id=? WHERE id=?",
@@ -1725,24 +1893,30 @@ class OperationService:
             return dict(row) if row else None
 
     def operation_briefing_missions(self, operation_id):
-        """Show the operation's auto mission, manually reconned carry-over, and unresolved completions."""
+        """Return at most one auto mission, one carried manual mission, and unresolved completions."""
         with self.db.connect() as con:
-            rows = con.execute("""SELECT DISTINCT m.*,p.name AS plot_name,p.owner AS plot_owner,
-                       CASE WHEN o.auto_mission_id=m.id THEN 'AUTO'
-                            WHEN EXISTS(SELECT 1 FROM map_mission_intel mi
-                                WHERE mi.mission_id=m.id AND mi.recon_type='MANUAL') THEN 'MANUAL'
-                            WHEN m.completed_at IS NOT NULL AND (p.owner<>'LSH' OR m.extracted_at IS NULL)
+            rows = con.execute("""SELECT m.*,p.name AS plot_name,p.owner AS plot_owner,
+                       CASE WHEN m.completed_at IS NOT NULL AND (p.owner<>'LSH' OR m.extracted_at IS NULL)
                                 THEN 'PENDING'
+                            WHEN o.auto_mission_id=m.id THEN 'AUTO'
+                            WHEN m.id=(SELECT MAX(manual_m.id) FROM map_missions manual_m
+                                JOIN map_mission_intel manual_i ON manual_i.mission_id=manual_m.id
+                                WHERE manual_m.active=1 AND manual_m.completed_at IS NULL AND manual_i.recon_type='MANUAL'
+                             AND manual_i.visible_from_operation_id<=(SELECT id FROM operations WHERE status='ACTIVE' LIMIT 1)) THEN 'MANUAL'
                             ELSE 'MISSION' END AS briefing_type
                 FROM map_missions m JOIN map_plots p ON p.id=m.plot_id
                 LEFT JOIN operations o ON o.id=?
-                WHERE m.active=1 AND (
+                WHERE m.active=1 AND NOT (m.completed_at IS NOT NULL AND p.owner='LSH' AND m.extracted_at IS NOT NULL) AND (
                     o.auto_mission_id=m.id
-                    OR EXISTS(SELECT 1 FROM map_mission_intel mi
-                        WHERE mi.mission_id=m.id AND mi.recon_type='MANUAL')
+                    OR m.id=(SELECT MAX(manual_m.id) FROM map_missions manual_m
+                        JOIN map_mission_intel manual_i ON manual_i.mission_id=manual_m.id
+                        WHERE manual_m.active=1 AND manual_m.completed_at IS NULL AND manual_i.recon_type='MANUAL'
+                             AND manual_i.visible_from_operation_id<=(SELECT id FROM operations WHERE status='ACTIVE' LIMIT 1))
                     OR (m.completed_at IS NOT NULL AND (p.owner<>'LSH' OR m.extracted_at IS NULL))
                 )
-                ORDER BY m.id""", (int(operation_id),)).fetchall()
+                ORDER BY CASE WHEN m.completed_at IS NOT NULL AND (p.owner<>'LSH' OR m.extracted_at IS NULL)
+                              THEN 2 WHEN o.auto_mission_id=m.id THEN 0 ELSE 1 END, m.id""",
+                (int(operation_id),)).fetchall()
             return [dict(row) for row in rows]
 
     def close_operation(self, actor_id):
@@ -1949,6 +2123,37 @@ class OperationService:
             ),
         )
 
+    def manual_recon_availability(self, user_id, plot_id=None):
+        """Explain whether this operation can spend its one manual-recon action."""
+        with self.db.connect() as con:
+            operation = con.execute(
+                "SELECT id,manual_mission_template_id FROM operations WHERE status='ACTIVE'"
+            ).fetchone()
+            if not operation:
+                return {"available": False, "reason": "NO_OPERATION"}
+            operation_id = int(operation["id"])
+            if con.execute(
+                "SELECT 1 FROM operation_actions WHERE operation_id=? AND action='MANUAL_RECON' LIMIT 1",
+                (operation_id,),
+            ).fetchone():
+                return {"available": False, "reason": "USED"}
+            if con.execute(
+                """SELECT 1 FROM map_missions m JOIN map_mission_intel mi ON mi.mission_id=m.id
+                   WHERE m.active=1 AND m.completed_at IS NULL AND mi.recon_type='MANUAL' LIMIT 1"""
+            ).fetchone():
+                return {"available": False, "reason": "EXISTING_MANUAL"}
+            if plot_id is None:
+                return {"available": False, "reason": "SELECT_PLOT"}
+            try:
+                selected_plot = self._plot(con, plot_id)
+                self._require_adjacent(con, selected_plot)
+            except ValueError:
+                return {"available": False, "reason": "PLOT_UNAVAILABLE"}
+
+            # Mission/template selection and placement are deliberately deferred
+            # until the next operation starts. Recon is a request, not a placement.
+            return {"available": True, "reason": "AVAILABLE"}
+
     def recon(self, plot_id, user_id, manual=False, npc_id=None):
         action = "MANUAL_RECON" if manual else "AUTO_RECON"
         cost_key = "manual_recon_cost" if manual else "auto_recon_cost"
@@ -1966,20 +2171,28 @@ class OperationService:
                     (operation_id,),
                 ).fetchone():
                     raise ValueError("A manual mission has already been reconned this operation. The button will be available again next operation.")
-                active_operation = con.execute(
-                    "SELECT auto_mission_id FROM operations WHERE id=?", (operation_id,)
-                ).fetchone()
-                auto_mission_id = int(active_operation["auto_mission_id"]) if active_operation and active_operation["auto_mission_id"] else -1
-                mission = con.execute(
-                    """SELECT m.* FROM map_missions m
-                       WHERE m.active=1 AND m.id<>? AND m.completed_at IS NULL
-                         AND (m.last_relocation_operation_id IS NULL OR m.last_relocation_operation_id<>?)
-                         AND NOT EXISTS (SELECT 1 FROM map_mission_intel mi
-                             WHERE mi.mission_id=m.id AND mi.recon_type='MANUAL')
-                       ORDER BY CASE WHEN m.template_id IS NOT NULL THEN 0 ELSE 1 END, m.id DESC
-                       LIMIT 1""",
-                    (auto_mission_id, operation_id),
-                ).fetchone()
+                if con.execute(
+                    """SELECT 1 FROM map_missions m JOIN map_mission_intel mi ON mi.mission_id=m.id
+                       WHERE m.active=1 AND m.completed_at IS NULL AND mi.recon_type='MANUAL' LIMIT 1"""
+                ).fetchone():
+                    raise ValueError("A manually reconned mission is still active. Manual recon becomes available after that mission relocates.")
+
+                # Manual recon spends the point now but deliberately does not
+                # instantiate or disclose a mission until the next operation starts.
+                cost = 1
+                details = "manual=1; mission=DEFERRED; status=PREPARE_FOR_NEXT_OPERATION"
+                if npc:
+                    self._spend_npc_and_record(
+                        con, operation_id, user_id, npc, plot["id"], action, cost, details,
+                        mission_id=None,
+                    )
+                else:
+                    self._spend_and_record(
+                        con, operation_id, user_id, plot["id"], action, cost, details,
+                        mission_id=None,
+                    )
+                return {"queued": True, "cost": cost, "mission_title": None,
+                        "mission_plot_name": None, "pending_next_operation": True}
             else:
                 mission = con.execute(
                     """SELECT * FROM map_missions WHERE plot_id=? AND active=1
@@ -2051,9 +2264,11 @@ class OperationService:
                            recon_type=CASE WHEN excluded.recon_type='MANUAL'
                                            THEN 'MANUAL' ELSE map_mission_intel.recon_type END,
                            discovered_by=excluded.discovered_by""",
-                    (mission["id"], operation_id, operation_id, recon_type, int(user_id)),
+                    (mission["id"], operation_id, operation_id + 1 if manual else operation_id, recon_type, int(user_id)),
                 )
-            return {"queued": True, "cost": cost}
+            return {"queued": True, "cost": cost,
+                    "mission_title": mission["title"] if mission else None,
+                    "mission_plot_name": con.execute("SELECT name FROM map_plots WHERE id=?", (mission["plot_id"],)).fetchone()["name"] if mission else None}
 
     def faction_recon(self, faction, user_id, npc_id=None):
         """Spend one recon action to reveal every plot belonging to one faction for this operation."""
@@ -2103,8 +2318,10 @@ class OperationService:
                 )
             return {"faction": faction, "cost": cost, "plots_revealed": len(plot_ids)}
 
-    def perform_territory_action(self, plot_id, user_id, action, success, npc_id=None):
+    def perform_territory_action(self, plot_id, user_id, action, success=True, npc_id=None):
         action = str(action).upper()
+        if action == "CONQUER":
+            success = True
         if action not in ("CONQUER", "DEFEND"):
             raise ValueError("Unknown territory action.")
         with self.db.connect() as con:
@@ -2189,13 +2406,16 @@ class OperationService:
                 con.execute("DELETE FROM map_plot_intel WHERE plot_id=?", (plot["id"],))
             return {"success": bool(success), "cost": cost, "owner": "LSH" if action == "CONQUER" and success else plot["owner"]}
 
-    def complete_mission(self, plot_id, user_id, success, npc_id=None):
+    def complete_mission(self, plot_id, user_id, success=True, npc_id=None):
+        """Administrators mark a reconned mission complete; this action spends no BP."""
         with self.db.connect() as con:
-            if npc_id is None:
-                operation_id = self._require_participant(con, user_id)
-                npc = None
-            else:
-                operation_id, npc = self._require_npc_participant(con, user_id, npc_id)
+            self._admin(con, user_id)
+            operation = con.execute("SELECT id FROM operations WHERE status='ACTIVE'").fetchone()
+            if not operation:
+                raise ValueError("There is no active operation.")
+            operation_id = int(operation["id"])
+            npc = None
+            success = True
             mission = con.execute(
                 """SELECT id,title,rewards,completed_at FROM map_missions
                    WHERE plot_id=? AND active=1 ORDER BY id DESC LIMIT 1""",

@@ -18,7 +18,7 @@ from datetime import datetime
 from PIL import Image, ImageSequence
 
 APP_NAME = "LSH DATA BANK"
-BUILD = "10.0.28"
+BUILD = "10.0.34"
 
 
 

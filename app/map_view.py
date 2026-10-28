@@ -39,6 +39,7 @@ GREEN = "#54F5A1"
 GREEN_DIM = "#2D9B69"
 CYAN = "#54DDF5"
 YELLOW = "#F0CA70"
+MAP_REFRESH_INTERVAL_MS = 10_000  # Avoid expensive full-map redraws every few seconds.
 OWNER_COLORS = {
     "NEUTRAL": "#E8D942",
     "LSH": "#35E3A3",
@@ -124,6 +125,8 @@ class MapWindow:
         self.npc_menu = None
         self.npc_ids = {}
         self.start_operation_button = None
+        self.request_join_button = None
+        self.manual_recon_button = None
         self._starting_operation = False
 
         self.window = tk.Toplevel(parent)
@@ -151,7 +154,7 @@ class MapWindow:
         try: self.service.mark_online(self.user["id"])
         except Exception: pass
         self.window.after(30000, self._presence_heartbeat)
-        self.window.after(3000, self._refresh_periodically)
+        self.window.after(MAP_REFRESH_INTERVAL_MS, self._refresh_periodically)
 
     @classmethod
     def open_messages(cls, parent, database, user, chrome=None):
@@ -233,7 +236,7 @@ class MapWindow:
                 ])
         else:
             toolbar_buttons.extend([
-                ("OPERATIONS", self.list_operations, CYAN),
+                ("OPERATION HISTORY", self.list_operations, CYAN),
                 ("REQUEST TO JOIN", self.request_operation, CYAN),
                 ("LEAVE OPERATION", self.leave_operation, YELLOW),
                 ("MESSAGES / SQUADS", self.open_social_hub, GREEN),
@@ -255,6 +258,8 @@ class MapWindow:
                         sticky="ew", padx=3, pady=2)
             if label == "START OPERATION":
                 self.start_operation_button = button
+            if label == "REQUEST TO JOIN":
+                self.request_join_button = button
 
         body = tk.Frame(self.window, bg=BACKGROUND)
         body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
@@ -320,9 +325,12 @@ class MapWindow:
         side.bind("<MouseWheel>", lambda event: side_canvas.yview_scroll(-1 if event.delta > 0 else 1, "units"))
         tk.Label(side, text="SELECTED PLOT", bg=PANEL, fg=CYAN,
                  font=("Consolas", 10, "bold")).pack(anchor="w")
-        self.plot_label = tk.Label(side, text="Click a plot to inspect it.",
-                                   bg=PANEL, fg=TEXT, justify="left",
-                                   wraplength=230, font=("Consolas", 9))
+        self.plot_label = tk.Label(
+            side, text="Select a plot to see its territory and intel.",
+            bg=PANEL_LIGHT, fg=TEXT, justify="left", anchor="nw",
+            wraplength=228, font=("Consolas", 9), padx=9, pady=9,
+            highlightbackground="#294B39", highlightthickness=1,
+        )
         self.plot_label.pack(fill="x", anchor="w", pady=(6, 10))
 
         if self.admin_map:
@@ -347,8 +355,10 @@ class MapWindow:
             tk.Label(side, text="MISSIONS", bg=PANEL, fg=CYAN,
                      font=("Consolas", 10, "bold")).pack(anchor="w", pady=(10, 3))
             self.missions_label = tk.Label(
-                side, text="No active operation briefing.", bg=PANEL, fg=TEXT,
-                justify="left", anchor="nw", wraplength=260, font=("Consolas", 8),
+                side, text="Mission briefings appear here when an operation is open.",
+                bg=PANEL_LIGHT, fg=TEXT, justify="left", anchor="nw",
+                wraplength=228, font=("Consolas", 9), padx=9, pady=9,
+                highlightbackground="#294B39", highlightthickness=1,
             )
             self.missions_label.pack(fill="x", anchor="w")
             tk.Label(side, text="OPERATION ACTIONS", bg=PANEL, fg=CYAN,
@@ -366,6 +376,15 @@ class MapWindow:
                 button = self._button(side, label, command)
                 button.pack(fill="x", pady=2)
                 self.action_buttons.append((label, button))
+                if label == "MANUAL RECON // MISSION (1 BP)":
+                    self.manual_recon_button = button
+            self.recon_info_label = tk.Label(
+                side,
+                text="MANUAL: reveals one Mission Bank mission for 1 BP; selected plot is the recon location, not necessarily the mission plot.\nFACTION: Government or Enemy recon reveals that faction's plots for 1 BP. AUTO recon is free at operation start.",
+                bg=PANEL, fg=MUTED, justify="left", anchor="nw", wraplength=228,
+                font=("Consolas", 8), padx=2, pady=5,
+            )
+            self.recon_info_label.pack(fill="x", anchor="w", pady=(3, 7))
             tk.Label(side, text="POINT BALANCES", bg=PANEL, fg=CYAN,
                      font=("Consolas", 10, "bold")).pack(anchor="w", pady=(9, 3))
             self.points_label = tk.Label(side, text="", bg=PANEL, fg=TEXT,
@@ -382,6 +401,30 @@ class MapWindow:
             bg=BACKGROUND, fg=MUTED, font=("Consolas", 8), anchor="w",
         )
         self.help_label.pack(fill="x", padx=12, pady=(0, 8))
+
+        # Bind scrolling to every widget in the side panel, not just its frame.
+        # Tkinter mouse-wheel events do not bubble from labels/buttons to parents.
+        def bind_side_wheel(widget):
+            def wheel(event):
+                if getattr(event, "num", None) == 4:
+                    amount = -1
+                elif getattr(event, "num", None) == 5:
+                    amount = 1
+                else:
+                    delta = int(getattr(event, "delta", 0) or 0)
+                    amount = -1 if delta > 0 else 1 if delta < 0 else 0
+                    if abs(delta) >= 120:
+                        amount *= max(1, abs(delta) // 120)
+                if amount:
+                    side_canvas.yview_scroll(amount, "units")
+                return "break"
+            widget.bind("<MouseWheel>", wheel, add="+")
+            widget.bind("<Button-4>", wheel, add="+")
+            widget.bind("<Button-5>", wheel, add="+")
+            for child in widget.winfo_children():
+                bind_side_wheel(child)
+
+        bind_side_wheel(side)
 
     def _make_scaled_image(self):
         width = max(1, int(self.map_source.width * self.zoom_scale))
@@ -417,6 +460,7 @@ class MapWindow:
                        tuple(tuple(round(float(v), 3) for v in point) for point in plot.get("polygon", ())),
                        str(plot.get("owner", "NEUTRAL")), plot.get("custom_color"),
                        (plot.get("mission") or {}).get("revealed"),
+                       (plot.get("mission") or {}).get("manual_ping"),
                        (plot.get("mission") or {}).get("system_recon"),
                        (plot.get("mission") or {}).get("relocation_risk"),
                        (plot.get("mission") or {}).get("title")) for plot in getattr(self, "plots", ())),
@@ -459,6 +503,7 @@ class MapWindow:
             mission = plot.get("mission")
             marker = (
                 "  • [AUTO]" if mission and mission.get("system_recon")
+                else "  • [MANUAL PING]" if mission and mission.get("manual_ping") and not mission.get("revealed")
                 else "  • [MANUAL]" if mission and mission.get("revealed") and str(mission.get("intel_recon_type") or "").upper() == "MANUAL"
                 else "  • [MISSION]" if mission and mission.get("revealed") else ""
             )
@@ -483,11 +528,11 @@ class MapWindow:
                 font=("Consolas", max(7, int(9 * min(scale, 1.5))), "bold"),
                 tags=("plot",),
             )
-            if mission and (mission.get("revealed") or mission.get("system_recon")):
+            if mission and (mission.get("revealed") or mission.get("system_recon") or mission.get("manual_ping")):
                 self.canvas.create_oval(
                     cx - 6, cy - 6, cx + 6, cy + 6,
                     fill=("#ED4245" if mission.get("system_recon") else
-                          "#3498DB" if str(mission.get("intel_level") or "").upper() == "MANUAL" else
+                          "#3498DB" if mission.get("manual_ping") or str(mission.get("intel_level") or "").upper() == "MANUAL" else
                           {"LOW": GREEN, "MEDIUM": YELLOW, "HIGH": "#FF9D45", "EXTREME": "#FF4D5A"}.get(
                               mission.get("relocation_risk"), GREEN
                           )),
@@ -591,32 +636,50 @@ class MapWindow:
                 )
             else:
                 self.operation_label.configure(text="ACTIVE OPERATION // NOT MARKED PRESENT")
-            if present and active.get("system_mission"):
-                mission = active["system_mission"]
-                briefing = (
-                    f"AUTO RECON // {mission['plot_name']}\n"
-                    f"{mission['title']}\n{mission['description']}\n"
-                    f"Danger: {mission['danger']} // Relocation: {mission['relocation_risk']}"
-                )
+            if not present:
+                briefing = "NOT MARKED PRESENT\nAsk the administrator to include you in this operation."
             else:
-                briefing = (
-                    "You were not marked present for this operation."
-                    if not present else "No mission was available for AUTO recon."
-                )
-            known = [
-                f"{plot['name']}: {plot['mission']['title']} "
-                f"({plot['mission']['relocation_risk']})"
-                for plot in self.plots
-                if present and plot["mission"] and plot["mission"]["revealed"]
-            ]
-            self.missions_label.configure(
-                text=briefing + ("\n\nRECON REPORTS\n" + "\n".join(known) if known else "")
-            )
+                mission_rows = self.service.operation_briefing_missions(active["id"])
+                if not mission_rows:
+                    briefing = "NO MISSIONS IN BRIEFING\nNo auto recon or carried-over reports are available yet."
+                else:
+                    status_labels = {"AUTO": "AUTO RECON", "MANUAL": "MANUAL RECON", "PENDING": "PENDING OBJECTIVES", "MISSION": "MISSION"}
+                    cards = []
+                    for mission_row in mission_rows:
+                        status = status_labels.get(mission_row.get("briefing_type"), "MISSION")
+                        card = (
+                            f"[{status}] {mission_row['title']}\n"
+                            f"Plot: {mission_row['plot_name']}  |  Danger: {mission_row['danger']}\n"
+                            f"Relocation: {mission_row['relocation_risk']}"
+                        )
+                        if mission_row.get("description") and mission_row.get("briefing_type") in ("AUTO", "MANUAL"):
+                            description = str(mission_row["description"]).strip()
+                            if len(description) > 170:
+                                description = description[:167].rstrip() + "..."
+                            card += f"\n{description}"
+                        if mission_row.get("briefing_type") == "PENDING":
+                            pending = []
+                            if mission_row.get("plot_owner") != "LSH":
+                                pending.append("conquest")
+                            if not mission_row.get("extracted_at"):
+                                pending.append("extraction")
+                            if pending:
+                                card += "\nStill needed: " + " + ".join(pending)
+                        cards.append(card)
+                    briefing = "\n\n".join(cards)
+            self.missions_label.configure(text=briefing)
         else:
             self.operation_label.configure(text="NO ACTIVE OPERATION")
-            self.missions_label.configure(text="No active operation briefing.")
+            self.missions_label.configure(text="NO ACTIVE OPERATION\nMission briefings appear here when an operation is open.")
             present = False
         self._present_in_active_operation = present
+        if self.request_join_button:
+            if not active:
+                self.request_join_button.configure(text="NO ACTIVE OP TO JOIN", state="disabled")
+            elif self._operation_access(active):
+                self.request_join_button.configure(text="ALREADY IN OPERATION", state="disabled")
+            else:
+                self.request_join_button.configure(text="REQUEST TO JOIN", state="normal")
         self._update_action_button_states()
         point_lines = [
             f"{row['display_name']}: {row['balance']} BP"
@@ -642,17 +705,65 @@ class MapWindow:
 
     def _update_action_button_states(self):
         present = bool(getattr(self, "_present_in_active_operation", False))
+        manual_state = {"available": False, "reason": "NO_OPERATION"}
+        if present:
+            try:
+                manual_state = self.service.manual_recon_availability(
+                    self.user["id"], self.selected_plot["id"] if self.selected_plot else None
+                )
+            except Exception:
+                manual_state = {"available": False, "reason": "NO_OPERATION"}
+
+        manual_labels = {
+            "NO_OPERATION": "RECON UNAVAILABLE // NO OP",
+            "USED": "MANUAL RECON // USED THIS OP",
+            "SELECT_PLOT": "SELECT PLOT // MANUAL RECON",
+            "PLOT_UNAVAILABLE": "RECON UNAVAILABLE // ADJACENCY",
+            "NO_MISSION": "MANUAL MISSION // PENDING",
+            "NO_DESTINATION": "MANUAL MISSION // PENDING",
+            "EXISTING_MANUAL": "MANUAL MISSION ACTIVE",
+            "AVAILABLE": "MANUAL RECON // 1 BP",
+        }
         for label, widget in getattr(self, "action_buttons", []):
             plot = self.selected_plot
             mission = plot.get("mission") if plot else None
             actionable = present
+            display_label = label
             if label == "MANUAL RECON // MISSION (1 BP)":
-                actionable = actionable and not bool(getattr(self, "_manual_recon_done", False))
+                reason = manual_state.get("reason", "NO_OPERATION")
+                display_label = manual_labels.get(reason, "MANUAL RECON // 1 BP")
+                actionable = present and bool(manual_state.get("available"))
+                if reason == "NO_OPERATION":
+                    display_label = "RECON UNAVAILABLE // NO OP"
+                widget.configure(text=display_label)
+                if hasattr(self, "recon_info_label"):
+                    if reason == "NO_MISSION":
+                        info = "No unused Mission Bank entry is available for manual recon. Add a mission in MISSION BANK and retry; it can be assigned during this operation."
+                    elif reason == "NO_DESTINATION":
+                        info = "A manual mission is ready, but no unoccupied neutral plot adjacent to LSH is available to place it."
+                    elif reason == "EXISTING_MANUAL":
+                        info = "A manually reconned mission is still active. It stays in operation briefings until relocation succeeds; manual recon becomes available after it disappears."
+                    elif reason == "USED":
+                        info = "Manual recon has already been used this operation. It becomes available again when the next operation starts."
+                    elif reason == "SELECT_PLOT":
+                        info = "Select an adjacent plot for the recon action. The plot does not need to contain the mission."
+                    elif reason == "PLOT_UNAVAILABLE":
+                        info = "Select a plot adjacent to LSH territory. The mission itself may be located on another plot."
+                    elif reason == "NO_OPERATION":
+                        info = "Recon is unavailable without an active operation and an assigned participant/GM."
+                    else:
+                        info = "Manual recon spends 1 BP and selects one Mission Bank mission. It appears in the next operation, stays in briefings until it relocates, then disappears completely."
+                    self.recon_info_label.configure(text=info)
             elif label in ("RECON // GOVERNMENT", "RECON // ENEMY ORG"):
-                # Faction-wide recon is not tied to the currently selected plot.
-                actionable = actionable
+                actionable = present
+                if not present:
+                    display_label = "RECON UNAVAILABLE // NO OP"
+                widget.configure(text=display_label)
             elif label == "COMPLETE MISSION":
-                actionable = actionable and bool(
+                if not self.admin:
+                    display_label = "ADMIN ONLY // COMPLETE MISSION"
+                widget.configure(text=display_label)
+                actionable = actionable and self.admin and bool(
                     mission and mission.get("revealed") and not mission.get("completed")
                 )
             elif label == "CONQUER PLOT":
@@ -684,12 +795,12 @@ class MapWindow:
             if not self.window.winfo_exists():
                 return
             self.refresh()
-            self.window.after(3000, self._refresh_periodically)
+            self.window.after(MAP_REFRESH_INTERVAL_MS, self._refresh_periodically)
         except tk.TclError:
             return
         except Exception as exc:
             self.help_label.configure(text=f"Shared map refresh failed: {exc}")
-            self.window.after(3000, self._refresh_periodically)
+            self.window.after(MAP_REFRESH_INTERVAL_MS, self._refresh_periodically)
 
     def on_map_click(self, event):
         scale = self.zoom_scale
@@ -885,39 +996,43 @@ class MapWindow:
     def show_plot(self):
         plot = self.selected_plot
         if not plot:
-            self.plot_label.configure(text="Click a plot to inspect it.")
+            self.plot_label.configure(text="NO PLOT SELECTED\nClick a plot on the map to inspect it.")
+            if not self.admin_map:
+                self._update_action_button_states()
             return
-        mission = plot["mission"]
+        mission = plot.get("mission")
         plot_name = plot["name"] if self.admin_map or plot["owner"] == "LSH" else "UNIDENTIFIED PLOT"
-        text = f"{plot_name}\nTerritory: {OWNER_LABELS[plot['owner']]}\n"
+        lines = [plot_name, f"TERRITORY  {OWNER_LABELS[plot['owner']].upper()}"]
         if self.admin_map and mission:
-            text += (
-                f"Active mission: {mission['title']}\n"
-                f"Danger: {mission['danger']} // Relocation: {mission['relocation_risk']}\n"
-                f"Completed: {'YES' if mission.get('completed') else 'NO'} // "
-                f"Extracted: {'YES' if mission.get('extracted') else 'NO'}"
-            )
-        elif mission and mission["revealed"]:
-            text += (
-                f"Mission intel: {mission['title']}\n"
-                f"Danger: {mission['danger']} // Relocation: {mission['relocation_risk']}"
-            )
-            if mission.get("intel_level") == "MANUAL":
-                text += f"\nThreats: {mission.get('threats') or 'No additional findings'}"
-                text += f"\nFindings: {mission.get('intel') or 'No additional findings'}"
-                text += f"\nInference: {mission.get('inferential_report') or 'No inferential report'}"
-                text += f"\nRewards: {mission.get('rewards') or 'Unknown'}"
-            text += (
-                f"\nMission completed: {'YES' if mission.get('completed') else 'NO'}"
-                f"\nPlot extracted: {'YES' if mission.get('extracted') else 'NO'}"
-            )
+            lines.extend([
+                "", "ACTIVE MISSION", str(mission.get("title") or "Untitled mission"),
+                f"Danger: {mission.get('danger', 'UNKNOWN')}  |  Risk: {mission.get('relocation_risk', 'UNKNOWN')}",
+                f"Completed: {'Yes' if mission.get('completed') else 'No'}  |  Extracted: {'Yes' if mission.get('extracted') else 'No'}",
+            ])
+        elif mission and mission.get("revealed"):
+            lines.extend([
+                "", "MISSION INTEL", str(mission.get("title") or "Untitled mission"),
+                f"Danger: {mission.get('danger', 'UNKNOWN')}  |  Relocation: {mission.get('relocation_risk', 'UNKNOWN')}",
+                f"Status: {'Completed' if mission.get('completed') else 'Active'}  |  Extraction: {'Done' if mission.get('extracted') else 'Pending'}",
+            ])
+            if str(mission.get("intel_level") or "").upper() == "MANUAL":
+                if mission.get("threats"):
+                    lines.extend(["", "THREATS", str(mission["threats"])])
+                if mission.get("intel"):
+                    lines.extend(["", "FINDINGS", str(mission["intel"])])
+                if mission.get("inferential_report"):
+                    lines.extend(["", "INFERENCE", str(mission["inferential_report"])])
+                if mission.get("rewards"):
+                    lines.extend(["", "REWARDS", str(mission["rewards"])])
         elif self.admin_map:
-            text += "No active mission"
+            lines.extend(["", "NO ACTIVE MISSION"])
         else:
-            text += "Mission intel: pending recon"
-        self.plot_label.configure(text=text)
+            lines.extend(["", "MISSION INTEL PENDING", "Use manual or automatic recon to reveal mission details."])
+        self.plot_label.configure(text="\n".join(lines))
         if self.admin_map:
             self.owner_var.set(plot["owner"])
+        else:
+            self._update_action_button_states()
 
     def begin_drawing(self):
         self.drawing = True
@@ -1165,6 +1280,34 @@ class MapWindow:
         self.admin_window = MapWindow(
             self.parent, self.service.db, self.user, admin_map=True, chrome=self.chrome
         )
+
+    def _confirm_window(self, title, eyebrow, description, confirm_label, confirm_color, on_confirm, details=None):
+        """Compact, themed confirmation window used for consequential operation actions."""
+        dialog = self._dialog(title, 500, 330 if not details else 390)
+        dialog.resizable(False, False)
+        top = tk.Frame(dialog, bg=confirm_color, height=4)
+        top.pack(fill="x")
+        body = tk.Frame(dialog, bg=PANEL, padx=20, pady=16)
+        body.pack(fill="both", expand=True, padx=12, pady=12)
+        tk.Label(body, text=eyebrow.upper(), bg=PANEL, fg=confirm_color,
+                 font=("Consolas", 12, "bold")).pack(anchor="w")
+        tk.Label(body, text=description, bg=PANEL, fg=TEXT, justify="left", anchor="w",
+                 wraplength=420, font=("Consolas", 9)).pack(fill="x", pady=(10, 12))
+        if details:
+            tk.Label(body, text=details, bg=PANEL_LIGHT, fg=CYAN, justify="left", anchor="w",
+                     wraplength=410, padx=10, pady=9, font=("Consolas", 9),
+                     highlightbackground="#294B39", highlightthickness=1).pack(fill="x", pady=(0, 12))
+        controls = tk.Frame(body, bg=PANEL)
+        controls.pack(fill="x", side="bottom")
+        def confirm():
+            dialog.destroy()
+            on_confirm()
+        self._button(controls, "CANCEL", dialog.destroy, MUTED).pack(side="right")
+        self._button(controls, confirm_label, confirm, confirm_color).pack(side="right", padx=(0, 8))
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        dialog.grab_set()
+        dialog.focus_force()
+        return dialog
 
     def _dialog(self, title, width=700, height=650):
         dialog = tk.Toplevel(self.window)
@@ -1477,12 +1620,38 @@ class MapWindow:
     def list_operations(self):
         try:
             rows = self.service.list_operations()
-            text = "\n".join(
-                f"#{row['id']}  {row['title']}  //  {row['status']}  //  "
-                f"{row['attendee_count']} participants  //  {row['created_at']}"
-                for row in rows
-            ) or "No operations have been recorded."
-            messagebox.showinfo("Operation history", text, parent=self.window)
+            dialog = self._dialog("Operation history", 760, 520)
+            dialog.minsize(650, 420)
+            tk.Label(dialog, text="OPERATION HISTORY  //  LAST 50", bg=BACKGROUND, fg=CYAN,
+                     font=("Consolas", 12, "bold")).pack(anchor="w", padx=16, pady=(14, 5))
+            tk.Label(dialog, text="Select an entry to inspect its status, date, and participant count.",
+                     bg=BACKGROUND, fg=MUTED, font=("Consolas", 9)).pack(anchor="w", padx=16, pady=(0, 10))
+            body = tk.Frame(dialog, bg=BACKGROUND)
+            body.pack(fill="both", expand=True, padx=16, pady=(0, 8))
+            listing = tk.Listbox(body, bg=PANEL_LIGHT, fg=TEXT, selectbackground="#24553D",
+                                 selectforeground=GREEN, relief="flat", bd=0,
+                                 font=("Consolas", 9), activestyle="none", height=12)
+            listing.pack(fill="both", expand=True)
+            detail = tk.Label(dialog, text="No operations have been recorded.", bg=PANEL_LIGHT,
+                              fg=TEXT, justify="left", anchor="nw", padx=10, pady=8,
+                              font=("Consolas", 9), wraplength=690)
+            detail.pack(fill="x", padx=16, pady=(0, 10))
+            for row in rows:
+                listing.insert(tk.END, f"#{row['id']:>4}  [{row['status']}]  {row['title']}  ·  {row['attendee_count']} participants")
+            def select_row(_event=None):
+                selection = listing.curselection()
+                if not selection:
+                    return
+                row = rows[selection[0]]
+                detail.configure(text=(
+                    f"{row['title']}\nOperation ID: #{row['id']}\nStatus: {row['status']}\n"
+                    f"Participants: {row['attendee_count']}\nCreated: {row['created_at']}"
+                ))
+            listing.bind("<<ListboxSelect>>", select_row)
+            if rows:
+                listing.selection_set(0)
+                select_row()
+            self._button(dialog, "CLOSE", dialog.destroy, YELLOW).pack(anchor="e", padx=16, pady=(0, 14))
         except Exception as exc:
             messagebox.showerror("Could not list operations", str(exc), parent=self.window)
 
@@ -1502,33 +1671,82 @@ class MapWindow:
             messagebox.showerror("Could not request to join", str(exc), parent=self.window)
 
     def leave_operation(self):
-        if not messagebox.askyesno("Leave operation", "Leave the active operation?",
-                                   parent=self.window):
-            return
-        try:
-            self.service.leave_operation(self.user["id"])
-            self.refresh()
-        except Exception as exc:
-            messagebox.showerror("Could not leave operation", str(exc), parent=self.window)
+        def leave():
+            try:
+                self.service.leave_operation(self.user["id"])
+                self.refresh()
+            except Exception as exc:
+                messagebox.showerror("Could not leave operation", str(exc), parent=self.window)
+        self._confirm_window(
+            "LEAVE OPERATION", "WITHDRAW FROM ACTIVE OPERATION",
+            "You will be removed from the active operation and its participant list. Any unspent BP remains governed by the operation's normal rules.",
+            "LEAVE OPERATION", YELLOW, leave,
+        )
 
     def review_operation_requests(self):
         try:
-            requests = self.service.pending_operation_requests(self.user["id"])
+            requests = [dict(row) for row in self.service.pending_operation_requests(self.user["id"])]
+            dialog = self._dialog("JOIN REQUESTS", 720, 480)
+            dialog.minsize(620, 400)
+            tk.Label(dialog, text="JOIN REQUESTS  //  ADMIN REVIEW", bg=BACKGROUND, fg=CYAN,
+                     font=("Consolas", 12, "bold")).pack(anchor="w", padx=16, pady=(14, 4))
+            tk.Label(dialog, text="Select a request to inspect it, then approve or reject.",
+                     bg=BACKGROUND, fg=MUTED, font=("Consolas", 9)).pack(anchor="w", padx=16, pady=(0, 10))
+            main = tk.Frame(dialog, bg=BACKGROUND)
+            main.pack(fill="both", expand=True, padx=16, pady=(0, 10))
+            main.columnconfigure(0, weight=1); main.columnconfigure(1, weight=2); main.rowconfigure(0, weight=1)
+            listing = tk.Listbox(main, bg=PANEL_LIGHT, fg=TEXT, selectbackground="#24553D",
+                                 selectforeground=GREEN, relief="flat", bd=0,
+                                 font=("Consolas", 9), activestyle="none", exportselection=False)
+            listing.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+            detail = tk.Label(main, text="No pending requests.", bg=PANEL, fg=TEXT,
+                              justify="left", anchor="nw", padx=12, pady=12,
+                              font=("Consolas", 9), wraplength=360)
+            detail.grid(row=0, column=1, sticky="nsew")
+            current = {"index": None}
+            for request in requests:
+                listing.insert(tk.END, f"{request['display_name']}  ·  {request['title']}")
+            def select_request(_event=None):
+                selection = listing.curselection()
+                if not selection:
+                    current["index"] = None
+                    return
+                current["index"] = selection[0]
+                request = requests[selection[0]]
+                detail.configure(text=(f"REQUESTER\n{request['display_name']}\n\n"
+                                       f"OPERATION\n{request['title']}  ·  #{request['operation_id']}\n\n"
+                                       f"MESSAGE\n{request['request_text'] or '(No message provided.)'}"))
+            listing.bind("<<ListboxSelect>>", select_request)
+            if requests:
+                listing.selection_set(0); select_request()
+            else:
+                detail.configure(text="✓  NO PENDING REQUESTS\n\nAll join requests have been reviewed.")
+            actions = tk.Frame(dialog, bg=BACKGROUND)
+            actions.pack(fill="x", padx=16, pady=(0, 14))
+            def respond(approve):
+                index = current["index"]
+                if index is None:
+                    return
+                request = requests[index]
+                try:
+                    self.service.respond_operation_request(request["id"], self.user["id"], approve)
+                    dialog.destroy()
+                    self.refresh_operation_request_window()
+                except Exception as exc:
+                    messagebox.showerror("Could not review request", str(exc), parent=dialog)
+            self._button(actions, "CLOSE", dialog.destroy, MUTED).pack(side="right")
+            self._button(actions, "REJECT", lambda: respond(False), YELLOW).pack(side="right", padx=6)
+            self._button(actions, "APPROVE", lambda: respond(True), GREEN).pack(side="right")
             if not requests:
-                messagebox.showinfo("Join requests", "There are no pending requests.",
-                                    parent=self.window)
-                return
-            request = requests[0]
-            answer = self._ask_decision(
-                f"Join request // {request['title']}",
-                f"{request['display_name']} requests to join:\n\n{request['request_text']}\n\nChoose approve, reject, or cancel to leave pending.",
-                parent=self.window, allow_cancel=True,
-            )
-            if answer is not None:
-                self.service.respond_operation_request(request["id"], self.user["id"], answer)
-                self.review_operation_requests()
+                for child in actions.winfo_children():
+                    if child.cget("text") in ("REJECT", "APPROVE"):
+                        child.configure(state="disabled")
+            dialog.grab_set()
         except Exception as exc:
             messagebox.showerror("Could not review requests", str(exc), parent=self.window)
+
+    def refresh_operation_request_window(self):
+        self.review_operation_requests()
 
     def _select_users(self, title, exclude=()):
         """Pick recipients with explicit All / Selected lists and + / - controls."""
@@ -2955,13 +3173,18 @@ class MapWindow:
         self._button(actions, "NEW TEMPLATE", new_template, CYAN).pack(side="left")
 
     def close_operation(self):
-        if not messagebox.askyesno("Close operation", "Close the active operation?", parent=self.window):
-            return
-        try:
-            self.service.close_operation(self.user["id"])
-            self.refresh()
-        except Exception as exc:
-            messagebox.showerror("Could not close operation", str(exc), parent=self.window)
+        def close():
+            try:
+                self.service.close_operation(self.user["id"])
+                self.refresh()
+            except Exception as exc:
+                messagebox.showerror("Could not close operation", str(exc), parent=self.window)
+        self._confirm_window(
+            "CLOSE OPERATION", "END ACTIVE OPERATION",
+            "This closes the current operation for everyone. Unspent player BP expires, and the next operation will run mission relocation and cooldown checks.",
+            "CLOSE OPERATION", YELLOW, close,
+            details="STATUS  //  ACTIVE → CLOSED\nNEXT  //  RELOCATION + NEW BRIEFING",
+        )
 
     def create_mission(self):
         """Compatibility entry point: mission authoring is global, never plot-bound."""
@@ -3068,27 +3291,86 @@ class MapWindow:
                 self.selected_plot["id"], self.user["id"], manual, npc_id=npc_id
             )
             self.refresh()
-            detail = (
-                "Manual recon investigates the operation's assigned manual mission, even when it is not on the selected plot."
-                if manual else "Automatic recon is free and allocated by the operation system."
-            )
-            messagebox.showinfo(
-                "Recon queued",
-                f"Recon spent {result['cost']} BP. Government/Enemy position findings are visible "
-                f"during this operation; mission reports carry into the next operation.\n\n{detail}",
-                parent=self.window,
-            )
+            if manual:
+                self._show_manual_recon_success(result)
+            else:
+                messagebox.showinfo(
+                    "Automatic recon complete",
+                    "Automatic mission recon is complete. It is free, and its location can shift when it relocates.",
+                    parent=self.window,
+                )
         except Exception as exc:
             messagebox.showerror("Recon unavailable", str(exc), parent=self.window)
+
+    def _show_manual_recon_success(self, result):
+        """Purpose-built success informer for the one-per-operation manual recon."""
+        dialog = tk.Toplevel(self.window)
+        dialog.title("MANUAL RECON // SUCCESS")
+        dialog.configure(bg=BACKGROUND)
+        if self.chrome:
+            self.chrome(dialog, "MANUAL RECON // SUCCESS", resizable=False)
+        dialog.transient(self.window)
+        dialog.resizable(False, False)
+        width, height = 470, 300
+        self.window.update_idletasks()
+        x = self.window.winfo_rootx() + max(0, (self.window.winfo_width() - width) // 2)
+        y = self.window.winfo_rooty() + max(0, (self.window.winfo_height() - height) // 2)
+        dialog.geometry(f"{width}x{height}+{x}+{y}")
+
+        tk.Frame(dialog, bg=CYAN, height=4).pack(fill="x")
+        body = tk.Frame(dialog, bg=PANEL, padx=22, pady=18)
+        body.pack(fill="both", expand=True)
+        tk.Label(body, text="✓  MANUAL RECON SUCCESSFUL", bg=PANEL, fg=GREEN,
+                 font=("Consolas", 15, "bold")).pack(anchor="w")
+        tk.Label(body, text="INTEL ACQUIRED  //  1 BP SPENT", bg=PANEL, fg=CYAN,
+                 font=("Consolas", 10, "bold")).pack(anchor="w", pady=(8, 12))
+        tk.Label(body, text="SYSTEM STATUS  //  NEXT OPERATION PREPARATION", bg=PANEL_LIGHT, fg=CYAN,
+                 font=("Consolas", 10, "bold"), justify="left", anchor="w",
+                 wraplength=410, padx=10, pady=10,
+                 highlightbackground="#294B39", highlightthickness=1).pack(fill="x")
+        tk.Label(body,
+                 text="Manual recon request recorded. The mission details remain undisclosed. When the NEXT operation opens, the system will use the administrator's preselected mission, or randomly select an available Mission Bank mission if none was chosen.",
+                 bg=PANEL, fg=MUTED, font=("Consolas", 9), justify="left", anchor="w",
+                 wraplength=410).pack(fill="x", pady=(12, 14))
+        self._button(body, "ACKNOWLEDGE", dialog.destroy, GREEN).pack(anchor="e")
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        dialog.bind("<Return>", lambda _event: dialog.destroy())
+        dialog.grab_set()
+        dialog.focus_force()
 
     def territory_action(self, action):
         if not self.selected_plot:
             messagebox.showinfo("Select a plot", "Select a plot first.", parent=self.window)
             return
+        action = str(action).upper()
+        if action == "CONQUER":
+            plot = self.selected_plot
+            mission = plot.get("mission") or {}
+            if not mission.get("completed"):
+                messagebox.showinfo("Mission required", "Complete this plot's mission as an administrator before conquering it.", parent=self.window)
+                return
+            cost = self.service.settings().get("conquer_cost", 1)
+            def conquer():
+                try:
+                    outcome = self.service.perform_territory_action(
+                        plot["id"], self.user["id"], "CONQUER", True,
+                        npc_id=self._selected_npc_id() if self.admin else None,
+                    )
+                    self.refresh()
+                    messagebox.showinfo("Plot conquered", f"{plot.get('name', 'Plot')} is now controlled by LSH.\nBP spent: {outcome['cost']}.", parent=self.window)
+                except Exception as exc:
+                    messagebox.showerror("Conquest unavailable", str(exc), parent=self.window)
+            self._confirm_window(
+                "CONQUER PLOT", "MISSION COMPLETE // CONQUEST GUARANTEED",
+                "The mission is complete, so conquest is automatic. This action does not roll for success; it transfers the plot to LSH and spends the configured conquest BP.",
+                "CONQUER", GREEN, conquer,
+                details=f"PLOT  //  {plot.get('name', 'Selected plot')}\nMISSION  //  {mission.get('title', 'Completed mission')}\nCOST  //  {cost} BP",
+            )
+            return
         result = messagebox.askyesnocancel(
             f"{action.title()} resolution",
             f"Did the GM rule this {action.lower()} successful?\n\n"
-            "Yes = success (conquer changes plot to LSH).\nNo = failed; points are still spent.\nCancel = take no action.",
+            "Yes = success. No = failure; points are still spent. Cancel = take no action.",
             parent=self.window,
         )
         if result is None:
@@ -3101,75 +3383,77 @@ class MapWindow:
             self.refresh()
             messagebox.showinfo(
                 f"{action.title()} recorded",
-                f"{'Success' if outcome['success'] else 'Failure'} recorded. "
-                f"{outcome['cost']} BP spent.",
+                f"{'Success' if outcome['success'] else 'Failure'} recorded. {outcome['cost']} BP spent.",
                 parent=self.window,
             )
         except Exception as exc:
             messagebox.showerror(f"{action.title()} unavailable", str(exc), parent=self.window)
 
     def complete_selected_mission(self):
+        if not self.admin:
+            messagebox.showinfo("Administrator action", "Only an administrator can complete missions.", parent=self.window)
+            return
         if not self.selected_plot:
             return
-        mission = self.selected_plot.get("mission")
+        plot = self.selected_plot
+        mission = plot.get("mission")
         if not mission or not mission.get("revealed"):
-            messagebox.showinfo(
-                "Recon required", "Recon a mission before attempting to complete it.",
-                parent=self.window,
-            )
+            messagebox.showinfo("Recon required", "Recon a mission before completing it.", parent=self.window)
             return
-        result = messagebox.askyesnocancel(
-            "Mission resolution",
-            "Did the GM rule this mission successful?\n\n"
-            "Yes = mark the mission completed. No = record failure. "
-            "Cancel = take no action.",
-            parent=self.window,
+        if mission.get("completed"):
+            messagebox.showinfo("Already complete", "This mission is already complete and remains on this plot until conquest and extraction are resolved.", parent=self.window)
+            return
+        def complete():
+            try:
+                outcome = self.service.complete_mission(plot["id"], self.user["id"], True)
+                mission_data = self.service.mission_details_for_plot(plot["id"]) or dict(mission)
+                mission_data = dict(mission_data)
+                mission_data.update({
+                    "plot_name": plot.get("name", "Unknown plot"),
+                    "plot_owner": plot.get("actual_owner", plot.get("owner")),
+                    "outcome": "SUCCESS",
+                })
+                send_webhook("mission_resolved", mission_data)
+                self.refresh()
+                messagebox.showinfo(
+                    "Mission completed",
+                    "Mission marked complete. It will remain on this plot until the plot is conquered and extraction is resolved. No BP was spent.",
+                    parent=self.window,
+                )
+            except Exception as exc:
+                messagebox.showerror("Could not complete mission", str(exc), parent=self.window)
+        self._confirm_window(
+            "COMPLETE MISSION", "ADMINISTRATOR RESOLUTION",
+            "Mark this mission as completed. Completion is an admin-only status action and costs 0 BP. The mission stays on this exact plot in completed mode until conquest and extraction are both resolved.",
+            "MARK COMPLETE", GREEN, complete,
+            details=f"MISSION  //  {mission.get('title', 'Untitled mission')}\nPLOT  //  {plot.get('name', 'Selected plot')}\nCOST  //  0 BP",
         )
-        if result is None:
-            return
-        try:
-            outcome = self.service.complete_mission(
-                self.selected_plot["id"], self.user["id"], result,
-                npc_id=self._selected_npc_id() if self.admin else None,
-            )
-            mission_data = self.service.mission_details_for_plot(self.selected_plot["id"]) or (self.selected_plot.get("mission") or {})
-            mission_data = dict(mission_data)
-            mission_data.update({
-                "plot_name": self.selected_plot.get("name", "Unknown plot"),
-                "plot_owner": self.selected_plot.get("actual_owner", self.selected_plot.get("owner")),
-                "outcome": "SUCCESS" if result else "FAILED",
-            })
-            send_webhook("mission_resolved" if result else "mission_failed", mission_data)
-            self.refresh()
-            messagebox.showinfo(
-                "Mission resolution",
-                "Mission completed; this plot can now be conquered."
-                if outcome["success"] else "Mission failure recorded; no points were spent.",
-                parent=self.window,
-            )
-        except Exception as exc:
-            messagebox.showerror("Could not complete mission", str(exc), parent=self.window)
 
     def extract_selected_plot(self):
         if not self.selected_plot:
             return
-        if not messagebox.askyesno(
-            "Extract plot", "Record extraction of this conquered plot and spend its BP cost?",
-            parent=self.window,
-        ):
+        plot = self.selected_plot
+        mission = plot.get("mission") or {}
+        if plot.get("owner") != "LSH" or not mission.get("completed") or mission.get("extracted"):
+            messagebox.showinfo("Extraction unavailable", "Extraction requires an LSH-conquered plot with a completed, not-yet-extracted mission.", parent=self.window)
             return
-        try:
-            outcome = self.service.extract_plot(
-                self.selected_plot["id"], self.user["id"],
-                npc_id=self._selected_npc_id() if self.admin else None,
-            )
-            self.refresh()
-            messagebox.showinfo(
-                "Extraction recorded", f"Extraction succeeded. {outcome['cost']} BP spent.",
-                parent=self.window,
-            )
-        except Exception as exc:
-            messagebox.showerror("Could not extract plot", str(exc), parent=self.window)
+        cost = self.service.settings().get("extraction_cost", 1)
+        def extract():
+            try:
+                outcome = self.service.extract_plot(
+                    plot["id"], self.user["id"],
+                    npc_id=self._selected_npc_id() if self.admin else None,
+                )
+                self.refresh()
+                messagebox.showinfo("Extraction complete", f"Extraction recorded successfully.\nBP spent: {outcome['cost']}.", parent=self.window)
+            except Exception as exc:
+                messagebox.showerror("Could not extract plot", str(exc), parent=self.window)
+        self._confirm_window(
+            "EXTRACT PLOT", "SECURE MISSION ASSET",
+            "Confirm extraction of this completed mission from LSH territory. Extraction is always recorded as successful when the prerequisites are met, and it spends the configured extraction BP.",
+            "EXTRACT", CYAN, extract,
+            details=f"PLOT  //  {plot.get('name', 'Selected plot')}\nMISSION  //  {mission.get('title', 'Completed mission')}\nCOST  //  {cost} BP",
+        )
 
     def _selected_npc_id(self):
         if not self.npc_var or self.npc_var.get() not in self.npc_ids:
