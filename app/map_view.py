@@ -41,7 +41,11 @@ GREEN = "#54F5A1"
 GREEN_DIM = "#2D9B69"
 CYAN = "#54DDF5"
 YELLOW = "#F0CA70"
+<<<<<<< HEAD
 MAP_REFRESH_INTERVAL_MS = 30_000  # Reduce repeated remote database reads for distant clients.
+=======
+MAP_REFRESH_INTERVAL_MS = 10_000  # Avoid expensive full-map redraws every few seconds.
+>>>>>>> 3a29af469b198e76813c9fb68860059f2e94e3d2
 OWNER_COLORS = {
     "NEUTRAL": "#E8D942",
     "LSH": "#35E3A3",
@@ -705,7 +709,11 @@ class MapWindow:
             if not present:
                 briefing = "NOT MARKED PRESENT\nAsk the administrator to include you in this operation."
             else:
+<<<<<<< HEAD
                 mission_rows = data["briefing"]
+=======
+                mission_rows = self.service.operation_briefing_missions(active["id"])
+>>>>>>> 3a29af469b198e76813c9fb68860059f2e94e3d2
                 if not mission_rows:
                     briefing = "NO MISSIONS IN BRIEFING\nNo auto recon or carried-over reports are available yet."
                 else:
@@ -746,7 +754,11 @@ class MapWindow:
                 self.request_join_button.configure(text="ALREADY IN OPERATION", state="disabled")
             else:
                 self.request_join_button.configure(text="REQUEST TO JOIN", state="normal")
+<<<<<<< HEAD
         self._update_action_button_states(data.get("manual_state"))
+=======
+        self._update_action_button_states()
+>>>>>>> 3a29af469b198e76813c9fb68860059f2e94e3d2
         point_lines = [
             f"{row['display_name']}: {row['balance']} BP"
             for row in data["point_balances"]
@@ -771,6 +783,7 @@ class MapWindow:
 
     def _update_action_button_states(self, manual_state=None):
         present = bool(getattr(self, "_present_in_active_operation", False))
+<<<<<<< HEAD
         if manual_state is None:
             manual_state = {"available": False, "reason": "NO_OPERATION"}
             if present:
@@ -780,6 +793,16 @@ class MapWindow:
                     )
                 except Exception:
                     manual_state = {"available": False, "reason": "NO_OPERATION"}
+=======
+        manual_state = {"available": False, "reason": "NO_OPERATION"}
+        if present:
+            try:
+                manual_state = self.service.manual_recon_availability(
+                    self.user["id"], self.selected_plot["id"] if self.selected_plot else None
+                )
+            except Exception:
+                manual_state = {"available": False, "reason": "NO_OPERATION"}
+>>>>>>> 3a29af469b198e76813c9fb68860059f2e94e3d2
 
         manual_labels = {
             "NO_OPERATION": "RECON UNAVAILABLE // NO OP",
@@ -1695,7 +1718,11 @@ class MapWindow:
                      bg=BACKGROUND, fg=MUTED, font=("Consolas", 9)).pack(anchor="w", padx=16, pady=(0, 10))
             body = tk.Frame(dialog, bg=BACKGROUND)
             body.pack(fill="both", expand=True, padx=16, pady=(0, 8))
+<<<<<<< HEAD
             listing = tk.Listbox(body, bg=PANEL_LIGHT, fg=TEXT, selectbackground=GREEN_DIM,
+=======
+            listing = tk.Listbox(body, bg=PANEL_LIGHT, fg=TEXT, selectbackground="#24553D",
+>>>>>>> 3a29af469b198e76813c9fb68860059f2e94e3d2
                                  selectforeground=GREEN, relief="flat", bd=0,
                                  font=("Consolas", 9), activestyle="none", height=12)
             listing.pack(fill="both", expand=True)
@@ -1762,7 +1789,11 @@ class MapWindow:
             main = tk.Frame(dialog, bg=BACKGROUND)
             main.pack(fill="both", expand=True, padx=16, pady=(0, 10))
             main.columnconfigure(0, weight=1); main.columnconfigure(1, weight=2); main.rowconfigure(0, weight=1)
+<<<<<<< HEAD
             listing = tk.Listbox(main, bg=PANEL_LIGHT, fg=TEXT, selectbackground=GREEN_DIM,
+=======
+            listing = tk.Listbox(main, bg=PANEL_LIGHT, fg=TEXT, selectbackground="#24553D",
+>>>>>>> 3a29af469b198e76813c9fb68860059f2e94e3d2
                                  selectforeground=GREEN, relief="flat", bd=0,
                                  font=("Consolas", 9), activestyle="none", exportselection=False)
             listing.grid(row=0, column=0, sticky="nsew", padx=(0, 10))

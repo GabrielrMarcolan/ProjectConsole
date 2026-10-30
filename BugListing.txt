@@ -1,5 +1,21 @@
+<<<<<<< HEAD
 LSH DATA BANK — SHARED CHECKLIST
 Build: 10.0.47
+=======
+## v10.0.32 mission lifecycle and operation action windows
+- Keep the current-operation manual recon ping visible after closing/reopening the map, without exposing manual mission details until the next operation.
+- Normalize excess active incomplete map placements at operation start: one AUTO mission, at most one carried MANUAL mission, plus completed missions with pending conquest/extraction.
+- A successful manual relocation deactivates only that placed mission instance; its Mission Bank template remains available for a future manual recon, so the button can become available again when cooldown/operation rules permit.
+- Mission completion is admin-only, always marks complete, and costs 0 BP. Conquest is guaranteed after completion and still spends the configured conquer BP. Extraction remains gated by LSH conquest and mission completion.
+- Added themed windows for closing an operation, reviewing join requests, leaving an operation, completing a mission, conquering a plot, and extracting a plot.
+- Automated test suite: 126 tests passed; Python syntax and version checks passed. Actual Windows GUI and live PostgreSQL behavior still require hands-on verification.
+
+## v10.0.32 PostgreSQL briefing query fix
+- Removed redundant `DISTINCT` from the operation briefing query. The query returns one row per mission, and PostgreSQL rejects the previous `ORDER BY CASE ...` expression with `SELECT DISTINCT` unless that expression is included in the select list.
+
+LSH DATA BANK — ACTIVE BACKLOG
+Status: WORK IN PROGRESS. Do not treat this as a release-ready build. Items marked implemented have source/test coverage where possible; Windows-only visual behavior remains unverified. Current build: 10.0.32.
+>>>>>>> 3a29af469b198e76813c9fb68860059f2e94e3d2
 
 Purpose: A small shared checklist for the user and assistant. Keep only active follow-ups here; remove completed items instead of maintaining a historical bug dump.
 
@@ -16,5 +32,227 @@ CURRENT PASS — UI PERFORMANCE / CRT DISPLAY
 [ ] Verify responsiveness and overlay behavior on a real Windows desktop with the remote PostgreSQL host.
 [ ] Add the next user-requested feature here when agreed.
 
+<<<<<<< HEAD
 NOT IN SCOPE THIS PASS
 - Do not work on Brazil–Florida latency until requested again.
+=======
+MISSION AUTHORING
+[x] Mission Bank authoring now includes title, briefing, danger, relocation risk, threats/equipment, recommended squad/loadout, recon findings, inferential report, and rewards.
+[x] Mission templates are copied to a random eligible adjacent neutral plot when an operation starts; deleting a bank template does not delete missions already created.
+[x] Migration 7 adds relocation-risk and inferential-report fields to existing databases.
+[implemented, needs gameplay review] `RESOURCES=12;DATA=4` reward syntax is validated; successful mission completion grants once to all present attendees. Narrative-only reward text is not paid mechanically.
+[ ] Windows gameplay review of the full recon/completion/conquest/extraction sequence, including structured reward payouts.
+
+MESSAGING / SQUADS
+[x] Contact widgets are only rebuilt when the contact render signature changes; transcript refresh is incremental via messages_after.
+[x] Group/squad/DM recipient picker has All Users and Selected lists, + Add / - Remove controls, and double-click support.
+[x] Closing/cancelling the new-DM recipient chooser returns without creating a conversation; direct-message lookup is idempotent.
+[x] Messages older than 30 days are purged when the message hub opens.
+[x] Group/squad members can leave; group creator/admin can delete groups; squad leader/admin can delete squads. Dependent records are removed in foreign-key-safe order.
+[x] Squad request-sent confirmation uses the custom LSH dialog.
+[implemented, needs multi-user verification] Incoming messages generate persisted notifications; messenger has unread count and notification inbox.
+[implemented, needs multi-user verification] Typing presence expires after a short inactivity window and is shown in the active chat subtitle.
+[ ] Investigate/fix reported group creation scalar-subquery errors if reproducible on production PostgreSQL; current group creation uses a set-based active-user query.
+[implemented, needs Windows verification] Main-console `MESSAGES`, Operations `MESSAGES / SQUADS`, messenger unread count, and a clickable console dashboard notification card refreshed every 12 seconds.
+[ ] Multi-user Windows soak test for contact refresh, message sending, squad membership, and concurrent updates.
+
+WINDOWS / UI / STABILITY
+[implemented, needs Windows verification] Windows title-bar dragging now uses the native OS move loop exclusively; Tk motion/geometry movement is not mixed into the same gesture. This is intended to eliminate stale repaint trails, but the user's Windows machine must confirm the result.
+[ ] If native drag still ghosts, capture a short recording and Windows build/display scaling details; inspect frame-style/DWM setup rather than reintroducing competing motion callbacks.
+[partially implemented] Login/preferences checkbox labels now wrap and are compact; remaining secondary dialogs and native messageboxes still need a consistent LSH redesign.
+[ ] Verify modal ownership, focus restoration, resizing, Alt-Tab, minimize/restore, and dialogs appearing behind the main window.
+[ ] Move slow database/network work off the GUI thread and measure startup responsiveness.
+[partially implemented] Remember-login labels are compact; DB setup now offers a remember-connection option and stored DB passwords remain in Windows Credential Manager. Audit all preference paths on Windows.
+[partially implemented] Existing diagnostics distinguish DNS/Tailscale, TCP, TLS, authentication, and schema permissions; `.ts.net` hosts now receive one automatic Tailscale ping and TCP retry. Verify bounded retry behavior during real host/peer outages.
+[partially implemented] Unchanged map redraws are skipped; full Windows profiling of map, messenger, and database/network work remains outstanding.
+
+GENERAL / RELEASE CHECKLIST
+[x] Latest source syntax compilation passed.
+[x] Latest automated suite passes 115 tests in the Linux environment (must be rerun before packaging).
+[x] Version check passed for app and installer; ZIP integrity verified after packaging.
+[ ] Test source launch, portable EXE, and installer upgrade on Windows.
+[ ] Test fresh and existing PostgreSQL databases with migrations 7, 8, and 9; back up production before upgrade.
+[ ] Test two or more Tailscale client machines and verify TLS certificate validation/reconnect behavior.
+[ ] Refresh README commands/setup/known limitations and screenshots when UI behavior changes.
+
+
+## v10.0.15 status update
+- [MITIGATION ADDED — WINDOWS TEST REQUIRED] Custom title-bar dragging is deferred with `after_idle` and guarded app-wide to avoid overlapping native drag loops when repeatedly dragging/spamming across top-level windows. Win32 API exceptions are contained.
+- [NOT VERIFIED] Sustained drag-spam stability and DWM repaint behavior must still be tested on Windows. If it still crashes, capture the Windows Event Viewer Application Error details and any console traceback; a native process crash may not be catchable in Python.
+
+
+## v10.0.16 status update
+[x] Remove native Win32 caption-drag loop (ReleaseCapture + SendMessage WM_NCLBUTTONDOWN) from custom title bars; use direct Tk geometry updates to avoid crashes reported while dragging secondary Messages dialogs.
+[ ] Verify on Windows that main and Messages dialogs survive sustained drag tests; visual smoothness remains unverified.
+[ ] If crashes persist, isolate native window-style changes in ensure_main_window_in_taskbar() separately from the drag handler.
+[ ] Confirm clean startup using freshly rebuilt v10.0.16 dist\LSH.exe; current v10.0.15 binary may continue to reproduce the failure.
+
+
+## v10.0.17 status update
+[x] Replace per-motion Tk geometry dragging on Windows with asynchronous native caption dragging to improve DWM repaint and reduce artifacts without synchronously entering the native move loop.
+[ ] Stress-test repeated main-window and Messages-window dragging on Windows; confirm no native crash or repaint artifacts.
+
+
+## v10.0.18 feature pass
+[x] Add migration 8 for Resources/Data balances and ledger, configurable Arsenal catalogue, global and grade-specific tier caps, loadouts, notifications, and typing presence.
+[x] Add migration 9 to normalize legacy auto/manual recon settings to 1 BP.
+[x] Add administrator economy/Arsenal editor and operator balance/loadout screen.
+[x] Enforce credit-grade eligibility, per-item quantity, global per-tier caps, grade-specific per-tier profiles, and currency spending when acquiring Arsenal items.
+[x] Validate structured mission rewards and grant them once on successful mission completion to all attendees marked present. Narrative-only rewards remain non-mechanical.
+[x] Generate incoming-message notifications and show unread count/inbox in the messenger.
+[x] Add expiring typing presence for DMs and groups.
+[x] Skip identical map redraws, add center-map action, and clamp extreme zoom-out.
+[x] Automatically attempt one `tailscale ping` and TCP retry for unreachable `.ts.net` database hosts.
+[x] Add a clickable main-console notification status card with periodic unread count, alongside the messenger inbox/button.
+[x] Add automated tests for economy ledger, negative balances, Arsenal grade/cost/tier rules, notifications, typing presence, reward parsing/payout, and Tailscale retry path.
+[ ] Run the full test suite and version checker immediately before packaging.
+[ ] Windows visual review of the new dialogs, map redraw/zoom/pan behavior, and drag stability.
+[ ] Verify migration 8 on fresh and existing PostgreSQL DBs; back up production first.
+[ ] Multi-user soak test notifications/typing/Arsenal/economy under concurrent updates.
+[ ] Remaining backlog: dedicated Operations/Recon/Conquer tabs and Research area, full secondary-dialog/messagebox redesign, move slow database/network work off GUI thread, full Windows performance profiling, and Windows installer/Alt-Tab/modal/resize testing.
+
+
+## v10.0.19 feature/fix pass
+[x] Shorten and wrap login/preferences remember controls; add a database connection-parameter persistence toggle.
+[x] Wrap operation toolbar buttons into multiple rows and make the operation side panel vertically scrollable.
+[x] Force auto, manual, and faction recon to exactly 1 BP; migration 9 normalizes older saved settings.
+[x] Restrict Government intervention placements to neutral plots only.
+[x] Preserve actual plot ownership for administrator map rendering so Government is purple and Enemy is red even when player-facing ownership is concealed.
+[x] Add main-console `MISSIONS`, `ARSENAL`, and `DISCORD WEBHOOK` commands for administrators.
+[x] Add optional asynchronous Discord mission-created and mission-resolved webhooks with a generic starter embed; replace payload with the user's JSON template when supplied.
+[ ] Verify checkbox wrapping, toolbar visibility, scrolling, and map faction colors on Windows at different scaling settings.
+[ ] Verify no-memory database setup works through the current session and does not auto-connect after restart.
+[ ] Supply and integrate the final Discord JSON template; test a real Discord webhook end-to-end.
+[ ] Finish dedicated operation tabs, remaining secondary-dialog redesign, database/network worker-thread migration, and Windows performance profiling.
+
+
+## v10.0.20 user-reported UI and feature pass
+[x] Add standalone mission publishing independent of operation/plot selection; retain Mission Bank templates for reuse.
+[x] Separate Discord webhook configuration into mission/player and developer-update endpoints, with independent environment variables.
+[x] Add persistent Standard Loadout preset save/apply actions to operator Arsenal UI.
+[x] Apply LSH-styled dropdown menus and custom LSH scrollbars in the map/mission-bank scroll areas.
+[x] Replace native join-request review popups with themed LSH decision dialogs.
+[partially implemented] Remove success-only popup dialogs for request-to-join, squad/group creation, Arsenal acquisition, and mission bank save; more success popups remain to be converted to inline status.
+[ ] Add a clear in-window plot info panel for create/edit/rename/color/manual-neighbor workflows and verify it on Windows.
+[ ] Review all mission bank/admin map/operation/Arsenal/DM/squad dialogs at common Windows display scaling settings; scrollbar and combobox rendering needs Windows verification.
+[ ] Define and implement the exact operation briefing rule for carrying forward one auto-recon summary and the latest user manual-recon report; confirm intended semantics with user.
+[ ] Developer-update webhook event policy and payload remain provisional until user supplies JSON template.
+[ ] Test standard loadout persistence and equipment application on real multi-user PostgreSQL data.
+
+
+## v10.0.21 mission / operation workflow pass
+[x] Add a UI guard against repeated Start Operation clicks and disable the control while an operation is active. Backend still rejects a second active operation.
+[x] Default operation attendance to all active non-admin users, with unchecked users absent; add a separate squad-member picker with INCLUDE/WHITELIST and EXCLUDE/BLACKLIST modes.
+[x] Allow registered admin NPCs to be operation leaders.
+[x] Move global mission authoring to a standalone main-console window; no map is opened, and templates can be assigned to any plot when that plot is reconned and has no active mission.
+[x] Replace player-facing SYSTEM/MISSION markers with AUTO/MANUAL recon labels; new system reports are stored as AUTO while historical SYSTEM records remain readable.
+[x] Keep unresolved missions active when relocation succeeds: move them to an unoccupied plot, clear stale recon reports, reset risk to LOW, and require recon again. Completed missions are not relocated while awaiting conquest/extraction.
+[x] Add Portuguese danger labels BAIXO/MÉDIO/ALTO/ALTÍSSIMO, numeric vehicle/armed/superhuman recon fields, Enemy Register selection, and image/thumbnail URL fields to global mission templates.
+[x] Migrate former standalone mission records into the global mission bank; remove the separate standalone publishing UI.
+[x] Format Discord player mission announcements in the supplied CCTV style; add AUTO/MANUAL markers, separate completion/status embed, live attendee Resources/Data totals, image/thumbnail support, and a distinct developer-update payload.
+[x] Make the main-console ARSENAL command standalone too: operators open their loadout/preset UI, administrators open the catalogue and economy controls without opening the map.
+[x] Add migration 11 and regression tests for enemy registry, structured mission templates, global mission assignment on recon, NPC operation leaders, and webhook formatting.
+[ ] Verify migration 11 on a backup of the existing PostgreSQL database before production use.
+[ ] Test the Start Operation dialog, squad whitelist/blacklist behavior, and NPC leader display on Windows at 100%, 125%, and 150% scaling.
+[ ] Validate the webhook payload in the actual Discord channel, including permissions, image URLs, @everyone behavior, and message length with a large number of missions.
+[ ] Continue the remaining Windows UI redesign, extra-dialog cleanup, GUI worker-thread/performance work, installer upgrade testing, and multi-client Tailscale soak testing listed above.
+
+
+## v10.0.22 follow-up
+[x] Add application-wide online heartbeats and ONLINE/OFFLINE labels beside direct-message contacts.
+[x] Include every active user in operation attendance, checked by default; remove squad whitelist/blacklist controls from operation creation.
+[x] Enforce one active plot binding per global mission template and deactivate duplicate legacy copies during migration 12.
+[x] Poll map state every 3 seconds so accepted join requests and new reconnaissance appear without reopening the map.
+[x] Permit custom plot colors only for LSH-conquered plots; faction ownership colors take precedence and custom colors clear when territory changes away from LSH.
+[x] Add a side-by-side mission webhook JSON preview.
+[x] Remove tier-count, weight, and per-item quantity loadout limits; retain minimum credit-grade requirements and purchase affordability.
+[ ] Verify migration 12 and duplicate mission cleanup on a backup of the production PostgreSQL database.
+[ ] Verify presence indicators and cross-client map refresh on two or more connected Windows clients.
+[ ] Verify the new mission-authoring preview layout and installer upgrade on Windows.
+
+
+## v10.0.23 follow-up
+[x] Include all active plot-bound missions in operation-start webhooks; batch messages at Discord's embed limit so mission listings are not silently truncated.
+[x] Hide the ACTIVE CHANNEL badge while no conversation is selected and the messaging pane shows its clock; show it only inside an open conversation.
+[x] Replace the JSON-only mission webhook preview with a Discord-style visual mockup; show embed fields and media URL placeholders separately.
+[x] Replace three numeric recon counters with selected Enemy Register entries and per-entry quantity values.
+[x] Add configurable minimum credit-grade requirements for Arsenal tiers (migration 13), while using a single inherited grade threshold per tier and no loadout quantity/weight caps.
+[ ] Verify the Discord-style preview at Windows display scaling and confirm whether actual remote images should be rendered in preview.
+[ ] Test migration 13 on a backup of the production PostgreSQL database.
+[ ] Test a large operation with more than 10 active plot-bound missions against the actual Discord webhook.
+
+
+## v10.0.24 follow-up
+[x] Enforce administrator-only mission authoring at the UI entry point and retain service-level permission checks.
+[x] Debounce mission preview refresh until typing pauses and retain the manual refresh control.
+[x] Add line insertion controls for periculosidade and after-mission report, inference, and reward fields.
+[x] Add AUTO RECON and MANUAL RECON actions to the operation map; manual recon does not allocate a new bank template.
+[x] Limit carried-forward manual mission intel to missions manually reconned in the immediately preceding closed operation.
+[x] Use red for AUTO recon map markers/Discord embeds and blue for MANUAL recon map markers/Discord embeds.
+[x] Keep unrevealed Government placements exclusive to Admin Map rather than normal Operations Map.
+[x] Add dialog-level mouse-wheel support for nested scrollable controls.
+[ ] Verify mission editor performance, line insertion, and mouse-wheel behavior on Windows at different display scales.
+[ ] Verify previous-operation manual recon carryover and hidden Government placements in a live multi-client session.
+[ ] Verify actual Discord colors and webhook delivery in the configured channels.
+
+
+## v10.0.26 updates
+- Added hidden BADAPPLE and RICKROLL ASCII console easter egg commands (not listed in HELP).
+- Changed mission embed wording to `Recomendado ...` and prefixes each periculosidade line with a Discord diff `+`.
+- Removed player-triggered Auto Recon; automatic allocation is free, while manual recon remains clickable and costs 1 BP.
+- Consolidated faction reconnaissance history into a single all-plots action line with its one-BP cost.
+
+
+## v10.0.26 follow-up
+[x] `BADAPPLE` and `RICKROLL` use complete frame sequences, cache their source data after first download, and remain hidden from HELP.
+[x] Operation start includes optional automatic and manual mission-template selectors, with random defaults and one-active-plot-per-template behavior.
+[x] Manual mission recon only investigates missions; Government and Enemy Organization recon remain separate faction-wide one-BP actions.
+[x] Player faction intel is scoped to the active operation; Admin Map retains unrevealed faction visibility.
+[x] Start/close operation authorization is enforced in the operation service, not only by hiding UI buttons.
+[ ] Test first-use animation downloads and complete playback on Windows, including offline replay from cache.
+[ ] Test manual/automatic mission selection and faction recon visibility with multiple live PostgreSQL clients.
+
+
+## v10.0.28 briefing, recon, relocation, and maximize fixes
+[x] Keep unreconnoitered manual missions out of the operation briefing; include the active auto mission, immediately previous operation's manual recon carry-over, and completed missions awaiting conquest/extraction.
+[x] Manual recon investigates the operation's assigned manual mission regardless of whether the selected plot contains it.
+[x] Relocate only to neutral, unoccupied plots adjacent to LSH territory; if none exist, escalate risk and leave the mission in place.
+[x] Restore native thick-frame styling on the main Windows window to make maximize respect the taskbar work area.
+[x] Run full regression suite: 121 tests pass.
+[ ] Verify maximized window/taskbar behavior and border appearance on Windows 10/11.
+[ ] Verify manual recon, relocation, and filtered briefings in a live multi-client PostgreSQL session and actual Discord channel.
+
+
+## v10.0.28 recon and UI follow-up
+[x] Revert native thick-frame maximize experiment; retain custom borderless maximize that may cover the taskbar and remove the source of the white top strip.
+[x] Remove automatic mission-preview refresh on typing/template loading; retain explicit REFRESH PREVIEW button.
+[x] Prevent a mission relocated at operation start from being selected for recon again during that same operation; make it eligible in the following operation.
+[x] Keep manually reconned missions in the briefing until relocation clears their intel; exclude them from automatic fallback allocation while carried.
+[x] Allow one manual recon per operation, disable the button after use, and enforce the rule in the service layer.
+[ ] Verify maximize appearance on Windows 10/11 and check manual preview refresh behavior.
+[ ] Verify recon carryover/relocation with multiple live PostgreSQL clients and Discord delivery.
+
+
+## v10.0.29 operation map readability and recon availability
+[x] Improve readability of selected-plot information and operation mission briefing.
+[x] Add a dedicated, selectable Operation History dialog with a detail panel.
+[x] Disable join requests for participants and enforce the rule in the service layer.
+[x] Give recon controls informative disabled states and explain manual/faction/automatic recon behavior.
+[x] Allow manual recon to allocate a newly added Mission Bank entry during an already-open operation, provided an eligible neutral destination exists.
+[x] Regression suite: 122 automated tests pass.
+[ ] Verify the updated map layout and history dialog at common Windows display scales.
+[ ] Verify late-added mission allocation, recon buttons, and join-request blocking with multiple live PostgreSQL clients.
+
+
+## v10.0.30 canonical mission lifecycle
+[x] Keep map markers, operation text briefing, and Discord operation-start briefing consistent: at most one AUTO, one carried MANUAL, plus unresolved completed objectives.
+[x] Keep the manual Mission Bank choice hidden until a player spends 1 BP; reveal the resulting mission beginning next operation.
+[x] Carry a manually reconned mission across operations until relocation succeeds; then deactivate it and retire its template so it cannot reappear elsewhere.
+[x] Keep AUTO relocation as a move to another eligible neutral plot and enforce a one-operation recon cooldown after relocation.
+[x] Keep completed missions visible while conquest/extraction is pending, then remove resolved missions from active map display.
+[x] Add a designed manual-recon success informer and migration 14 for operation-scoped manual candidates / legacy duplicate cleanup.
+[ ] Verify the lifecycle and new success dialog on Windows with a backed-up test database; verify live PostgreSQL and Discord webhook delivery.
+
+
+[v10.0.34] Fixed carried manual-recon ping visibility across operations until the mission actually relocates; applied the custom title bar to the manual-recon success informer; reduced Operations Map background refresh frequency from 3 seconds to 10 seconds to reduce redraw/database load.
+>>>>>>> 3a29af469b198e76813c9fb68860059f2e94e3d2
