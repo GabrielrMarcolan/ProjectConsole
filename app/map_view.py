@@ -41,11 +41,8 @@ GREEN = "#54F5A1"
 GREEN_DIM = "#2D9B69"
 CYAN = "#54DDF5"
 YELLOW = "#F0CA70"
-<<<<<<< HEAD
+RED = "#FF6868"
 MAP_REFRESH_INTERVAL_MS = 30_000  # Reduce repeated remote database reads for distant clients.
-=======
-MAP_REFRESH_INTERVAL_MS = 10_000  # Avoid expensive full-map redraws every few seconds.
->>>>>>> 3a29af469b198e76813c9fb68860059f2e94e3d2
 OWNER_COLORS = {
     "NEUTRAL": "#E8D942",
     "LSH": "#35E3A3",
@@ -333,7 +330,7 @@ class MapWindow:
             side, text="Select a plot to see its territory and intel.",
             bg=PANEL_LIGHT, fg=TEXT, justify="left", anchor="nw",
             wraplength=228, font=("Consolas", 9), padx=9, pady=9,
-            highlightbackground="#294B39", highlightthickness=1,
+            highlightbackground=GREEN_DIM, highlightthickness=1,
         )
         self.plot_label.pack(fill="x", anchor="w", pady=(6, 10))
 
@@ -362,7 +359,7 @@ class MapWindow:
                 side, text="Mission briefings appear here when an operation is open.",
                 bg=PANEL_LIGHT, fg=TEXT, justify="left", anchor="nw",
                 wraplength=228, font=("Consolas", 9), padx=9, pady=9,
-                highlightbackground="#294B39", highlightthickness=1,
+                highlightbackground=GREEN_DIM, highlightthickness=1,
             )
             self.missions_label.pack(fill="x", anchor="w")
             tk.Label(side, text="OPERATION ACTIONS", bg=PANEL, fg=CYAN,
@@ -503,7 +500,7 @@ class MapWindow:
             base_color = OWNER_COLORS[owner] if owner in ("ENEMY", "GOVERNMENT") else (
                 plot.get("custom_color") or OWNER_COLORS.get(owner, OWNER_COLORS["NEUTRAL"])
             )
-            color = "#FF69B4" if selected else base_color
+            color = GREEN if selected else base_color
             mission = plot.get("mission")
             marker = (
                 "  • [AUTO]" if mission and mission.get("system_recon")
@@ -709,11 +706,7 @@ class MapWindow:
             if not present:
                 briefing = "NOT MARKED PRESENT\nAsk the administrator to include you in this operation."
             else:
-<<<<<<< HEAD
                 mission_rows = data["briefing"]
-=======
-                mission_rows = self.service.operation_briefing_missions(active["id"])
->>>>>>> 3a29af469b198e76813c9fb68860059f2e94e3d2
                 if not mission_rows:
                     briefing = "NO MISSIONS IN BRIEFING\nNo auto recon or carried-over reports are available yet."
                 else:
@@ -754,11 +747,7 @@ class MapWindow:
                 self.request_join_button.configure(text="ALREADY IN OPERATION", state="disabled")
             else:
                 self.request_join_button.configure(text="REQUEST TO JOIN", state="normal")
-<<<<<<< HEAD
         self._update_action_button_states(data.get("manual_state"))
-=======
-        self._update_action_button_states()
->>>>>>> 3a29af469b198e76813c9fb68860059f2e94e3d2
         point_lines = [
             f"{row['display_name']}: {row['balance']} BP"
             for row in data["point_balances"]
@@ -783,7 +772,6 @@ class MapWindow:
 
     def _update_action_button_states(self, manual_state=None):
         present = bool(getattr(self, "_present_in_active_operation", False))
-<<<<<<< HEAD
         if manual_state is None:
             manual_state = {"available": False, "reason": "NO_OPERATION"}
             if present:
@@ -793,16 +781,6 @@ class MapWindow:
                     )
                 except Exception:
                     manual_state = {"available": False, "reason": "NO_OPERATION"}
-=======
-        manual_state = {"available": False, "reason": "NO_OPERATION"}
-        if present:
-            try:
-                manual_state = self.service.manual_recon_availability(
-                    self.user["id"], self.selected_plot["id"] if self.selected_plot else None
-                )
-            except Exception:
-                manual_state = {"available": False, "reason": "NO_OPERATION"}
->>>>>>> 3a29af469b198e76813c9fb68860059f2e94e3d2
 
         manual_labels = {
             "NO_OPERATION": "RECON UNAVAILABLE // NO OP",
@@ -1386,7 +1364,7 @@ class MapWindow:
         if details:
             tk.Label(body, text=details, bg=PANEL_LIGHT, fg=CYAN, justify="left", anchor="w",
                      wraplength=410, padx=10, pady=9, font=("Consolas", 9),
-                     highlightbackground="#294B39", highlightthickness=1).pack(fill="x", pady=(0, 12))
+                     highlightbackground=GREEN_DIM, highlightthickness=1).pack(fill="x", pady=(0, 12))
         controls = tk.Frame(body, bg=PANEL)
         controls.pack(fill="x", side="bottom")
         def confirm():
@@ -1718,11 +1696,7 @@ class MapWindow:
                      bg=BACKGROUND, fg=MUTED, font=("Consolas", 9)).pack(anchor="w", padx=16, pady=(0, 10))
             body = tk.Frame(dialog, bg=BACKGROUND)
             body.pack(fill="both", expand=True, padx=16, pady=(0, 8))
-<<<<<<< HEAD
             listing = tk.Listbox(body, bg=PANEL_LIGHT, fg=TEXT, selectbackground=GREEN_DIM,
-=======
-            listing = tk.Listbox(body, bg=PANEL_LIGHT, fg=TEXT, selectbackground="#24553D",
->>>>>>> 3a29af469b198e76813c9fb68860059f2e94e3d2
                                  selectforeground=GREEN, relief="flat", bd=0,
                                  font=("Consolas", 9), activestyle="none", height=12)
             listing.pack(fill="both", expand=True)
@@ -1789,11 +1763,7 @@ class MapWindow:
             main = tk.Frame(dialog, bg=BACKGROUND)
             main.pack(fill="both", expand=True, padx=16, pady=(0, 10))
             main.columnconfigure(0, weight=1); main.columnconfigure(1, weight=2); main.rowconfigure(0, weight=1)
-<<<<<<< HEAD
             listing = tk.Listbox(main, bg=PANEL_LIGHT, fg=TEXT, selectbackground=GREEN_DIM,
-=======
-            listing = tk.Listbox(main, bg=PANEL_LIGHT, fg=TEXT, selectbackground="#24553D",
->>>>>>> 3a29af469b198e76813c9fb68860059f2e94e3d2
                                  selectforeground=GREEN, relief="flat", bd=0,
                                  font=("Consolas", 9), activestyle="none", exportselection=False)
             listing.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
@@ -2185,7 +2155,7 @@ class MapWindow:
         self.chat_header = tk.Frame(message_frame, bg=PANEL_LIGHT, padx=14, pady=10)
         self.chat_header.grid(row=0, column=0, sticky="ew")
         self.chat_avatar = tk.Label(
-            self.chat_header, text="LSH", bg="#183728", fg=GREEN,
+            self.chat_header, text="LSH", bg=PANEL_LIGHT, fg=GREEN,
             font=("Consolas", 10, "bold"), width=5, height=2,
         )
         self.chat_avatar.pack(side="left", padx=(0, 10))
@@ -2207,7 +2177,7 @@ class MapWindow:
         self._button(self.chat_header, "LEAVE", self.leave_active_conversation, YELLOW).pack(
             side="right", padx=(8, 0)
         )
-        self._button(self.chat_header, "DELETE", self.delete_active_conversation, "#FF6868").pack(
+        self._button(self.chat_header, "DELETE", self.delete_active_conversation, RED).pack(
             side="right", padx=(8, 0)
         )
         self.active_channel_badge = tk.Label(
@@ -2293,7 +2263,7 @@ class MapWindow:
         except Exception as exc:
             if getattr(self, "chat_subtitle", None):
                 self.chat_subtitle.configure(
-                    text=f"CONTACTS UNAVAILABLE: {exc}", fg="#FF6868"
+                    text=f"CONTACTS UNAVAILABLE: {exc}", fg=RED
                 )
 
     def _schedule_chat_refresh(self, dialog):
@@ -2346,7 +2316,7 @@ class MapWindow:
                 if dialog.winfo_exists():
                     if getattr(self, "chat_subtitle", None):
                         self.chat_subtitle.configure(
-                            text=f"REFRESH FAILED: {exc}", fg="#FF6868"
+                            text=f"REFRESH FAILED: {exc}", fg=RED
                         )
                     dialog.after(15000, lambda: self._schedule_chat_refresh(dialog))
             except tk.TclError:
@@ -2418,7 +2388,7 @@ class MapWindow:
                 selected = conversation_id == active_id
                 card = tk.Frame(
                     self.conversation_rows,
-                    bg="#183728" if selected else PANEL,
+                    bg=PANEL_LIGHT if selected else PANEL,
                     highlightbackground=GREEN_DIM if selected else PANEL,
                     highlightthickness=1 if selected else 0,
                     cursor="hand2",
@@ -2587,7 +2557,7 @@ class MapWindow:
         outer.pack(fill="x", padx=8, pady=5)
         bubble = tk.Frame(
             outer,
-            bg="#183728" if mine else PANEL,
+            bg=PANEL_LIGHT if mine else PANEL,
             highlightbackground=GREEN_DIM if mine else PANEL_LIGHT,
             highlightthickness=1,
             padx=10, pady=7,
@@ -2674,7 +2644,7 @@ class MapWindow:
                 )
             elif self._social_dialog and self._social_dialog.winfo_exists():
                 self.chat_subtitle.configure(
-                    text=f"MESSAGES UNAVAILABLE: {exc}", fg="#FF6868"
+                    text=f"MESSAGES UNAVAILABLE: {exc}", fg=RED
                 )
 
     def send_chat_message(self, _event=None):
@@ -2703,7 +2673,7 @@ class MapWindow:
         try:
             count = self.service.unread_notification_count(self.user["id"])
             button.configure(text=f"NOTIFICATIONS ({count})" if count else "NOTIFICATIONS",
-                             fg="#FF6868" if count else YELLOW)
+                             fg=RED if count else YELLOW)
         except Exception:
             pass
 
@@ -3443,7 +3413,7 @@ class MapWindow:
         tk.Label(body, text="SYSTEM STATUS  //  NEXT OPERATION PREPARATION", bg=PANEL_LIGHT, fg=CYAN,
                  font=("Consolas", 10, "bold"), justify="left", anchor="w",
                  wraplength=410, padx=10, pady=10,
-                 highlightbackground="#294B39", highlightthickness=1).pack(fill="x")
+                 highlightbackground=GREEN_DIM, highlightthickness=1).pack(fill="x")
         tk.Label(body,
                  text="Manual recon request recorded. The mission details remain undisclosed. When the NEXT operation opens, the system will use the administrator's preselected mission, or randomly select an available Mission Bank mission if none was chosen.",
                  bg=PANEL, fg=MUTED, font=("Consolas", 9), justify="left", anchor="w",

@@ -14,11 +14,12 @@ import concurrent.futures
 import gzip
 import json
 import time
+import random
 from datetime import datetime
 from PIL import Image, ImageSequence
 
 APP_NAME = "LSH DATA BANK"
-BUILD = "10.0.47"
+BUILD = "10.1.5"
 
 
 
@@ -130,44 +131,74 @@ class CRTDisplayEffect:
     THEME_KEYS = ("BG", "PANEL", "PANEL_LIGHT", "GREEN", "GREEN_DIM", "CYAN", "WHITE", "MUTED", "YELLOW", "RED", "FIELD_VALUE")
 
     def __init__(self, root):
-        self.root, self.enabled, self.animations = root, False, True
+        self.root, self.enabled, self.animations = root, False, False
         self.palette = "Classic Green"
         self.overlay = self.canvas = None
+        self._window_overlays = {}
         self._last_size = None
         self._roll_y = 0
         self._roll_items = []
         self._after_id = None
+        self._animation_after_id = None
+        self._animation_frame = 0
         self._foreground_hwnd = None
         self._active_target = None
         self._last_overlay_geometry = None
         self._bound_windows = set()
         self._last_window_scan = 0.0
-        if sys.platform == "win32": self._create_overlay()
+        # Do not create native overlay windows or start a polling loop unless
+        # the user explicitly enables the CRT filter in Preferences.
 
     def _create_overlay(self):
+        """Create a separate click-through CRT layer for every app window.
+
+        A single overlay cannot cover two independently moving top-levels. The
+        old active-window model therefore made the effect appear to jump between
+        the console and Operations. Each window now owns a lightweight layer.
+        """
         try:
-            overlay = tk.Toplevel(self.root)
-            overlay.withdraw(); overlay.overrideredirect(True)
-            overlay.configure(bg=self.COLOR_KEY)
-            overlay.attributes("-topmost", True); overlay.attributes("-transparentcolor", self.COLOR_KEY)
-            canvas = tk.Canvas(overlay, bg=self.COLOR_KEY, bd=0, highlightthickness=0, relief="flat", takefocus=False)
-            canvas.pack(fill="both", expand=True); overlay.update_idletasks()
-            hwnd = int(overlay.winfo_id()); user32 = ctypes.windll.user32
-            get_long, set_long = user32.GetWindowLongPtrW, user32.SetWindowLongPtrW
-            get_long.argtypes=[ctypes.c_void_p,ctypes.c_int]; get_long.restype=ctypes.c_ssize_t
-            set_long.argtypes=[ctypes.c_void_p,ctypes.c_int,ctypes.c_ssize_t]; set_long.restype=ctypes.c_ssize_t
-            user32.GetAncestor.argtypes=[ctypes.c_void_p,ctypes.c_uint]; user32.GetAncestor.restype=ctypes.c_void_p
-            user32.SetLayeredWindowAttributes.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_ubyte,ctypes.c_uint]
-            hwnd=user32.GetAncestor(hwnd,2) or hwnd
-            # WS_EX_LAYERED | TRANSPARENT | TOOLWINDOW | NOACTIVATE
-            set_long(hwnd,-20,get_long(hwnd,-20) | 0x00080000 | 0x00000020 | 0x00000080 | 0x08000000)
-            user32.SetLayeredWindowAttributes(hwnd,0x00FF00FF,82,0x00000003)
-            self.overlay, self.canvas = overlay, canvas
+            self._ensure_overlay(self.root)
             self._bind_toplevel_events()
-            # Polling is only a safety net for focus changes. Movement/resize is
-            # event-driven, so the filter follows a dragged window immediately.
-            self._after_id = self.root.after(400, self._tick)
-        except (tk.TclError,AttributeError,OSError): self.overlay=self.canvas=None
+            self._after_id = self.root.after(1200, self._tick)
+        except (tk.TclError, AttributeError, OSError):
+            self.overlay = self.canvas = None
+
+    def _ensure_overlay(self, target):
+        key = id(target)
+        if key in self._window_overlays:
+            return self._window_overlays[key]
+        overlay = tk.Toplevel(self.root)
+        try:
+            overlay.transient(target)
+        except tk.TclError:
+            pass
+        overlay.withdraw()
+        overlay.overrideredirect(True)
+        overlay.configure(bg=self.COLOR_KEY)
+        overlay.attributes("-transparentcolor", self.COLOR_KEY)
+        canvas = tk.Canvas(overlay, bg=self.COLOR_KEY, bd=0, highlightthickness=0,
+                           relief="flat", takefocus=False)
+        canvas.pack(fill="both", expand=True)
+        overlay.update_idletasks()
+        hwnd = int(overlay.winfo_id())
+        user32 = ctypes.windll.user32
+        get_long, set_long = user32.GetWindowLongPtrW, user32.SetWindowLongPtrW
+        get_long.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        get_long.restype = ctypes.c_ssize_t
+        set_long.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+        set_long.restype = ctypes.c_ssize_t
+        user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        user32.GetAncestor.restype = ctypes.c_void_p
+        user32.SetLayeredWindowAttributes.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_ubyte, ctypes.c_uint]
+        hwnd = user32.GetAncestor(hwnd, 2) or hwnd
+        # Layered + click-through + toolwindow + no-activate.
+        set_long(hwnd, -20, get_long(hwnd, -20) | 0x00080000 | 0x00000020 | 0x00000080 | 0x08000000)
+        # A much lighter raster tint than the previous 82/255 opacity.
+        user32.SetLayeredWindowAttributes(hwnd, 0x00FF00FF, 38, 0x00000003)
+        self._window_overlays[key] = (target, overlay, canvas, None)
+        if target is self.root:
+            self.overlay, self.canvas = overlay, canvas
+        return self._window_overlays[key]
 
     def _bind_toplevel_events(self):
         """Bind geometry/focus events once per app window for immediate tracking."""
@@ -208,46 +239,40 @@ class CRTDisplayEffect:
             return False
 
     def _position_overlay(self, target):
-        """Move the click-through overlay to a target without forcing a redraw."""
-        if not self.enabled or self.overlay is None or target is None or target is self.overlay:
+        """Keep the target's own transparent CRT layer aligned to that window."""
+        if not self.enabled or target is None:
             return
         try:
-            if not target.winfo_exists() or not target.winfo_viewable():
+            if not target.winfo_exists():
                 return
+            if not target.winfo_viewable():
+                existing = self._window_overlays.get(id(target))
+                if existing:
+                    try: existing[1].withdraw()
+                    except tk.TclError: pass
+                return
+            entry = self._ensure_overlay(target)
+            _target, overlay, canvas, last_geometry = entry
             x, y = target.winfo_rootx(), target.winfo_rooty()
             width, height = target.winfo_width(), target.winfo_height()
             if width <= 1 or height <= 1:
                 return
-            geometry = (id(target), x, y, width, height, self.palette)
-            if geometry == self._last_overlay_geometry:
-                return
-            # A geometry update is needed for either movement or resize. It is
-            # deliberately the only native reposition call (no duplicate Win32 call).
-            self.overlay.geometry(f"{width}x{height}+{x}+{y}")
-            if not self.overlay.winfo_viewable():
-                self.overlay.deiconify()
-            size = (id(target), width, height, self.palette)
-            if size != self._last_size:
-                self._draw(width, height)
-                self._last_size = size
+            geometry = (x, y, width, height, self.palette)
+            if geometry != last_geometry:
+                overlay.geometry(f"{width}x{height}+{x}+{y}")
+                if not overlay.winfo_viewable():
+                    overlay.deiconify()
+                if last_geometry is None or geometry[2:] != last_geometry[2:]:
+                    self._draw(width, height, canvas)
+                self._window_overlays[id(target)] = (target, overlay, canvas, geometry)
             self._active_target = target
-            self._last_overlay_geometry = geometry
         except tk.TclError:
-            self._last_overlay_geometry = None
+            self._window_overlays.pop(id(target), None)
 
     def _on_window_configure(self, event):
-        """Only reposition for the selected target; never select on Configure.
-
-        Windows sends Configure events to an owned/root window while a separate
-        Toplevel is being moved. Treating those events as focus signals lets the
-        main window steal the CRT overlay mid-drag. Selection is exclusively
-        driven by FocusIn/Map and the foreground-window poll in _active_window.
-        """
         try:
             window = event.widget
-            if not self.enabled or window is self.overlay:
-                return
-            if window is self._active_target:
+            if self.enabled and window is not self.overlay and isinstance(window, (tk.Tk, tk.Toplevel)):
                 self._position_overlay(window)
         except (tk.TclError, AttributeError):
             pass
@@ -282,8 +307,8 @@ class CRTDisplayEffect:
             for child in children:
                 if id(child) in seen: continue
                 seen.add(id(child))
-                if isinstance(child,tk.Toplevel): result.append(child)
-                walk(child)
+                if isinstance(child,tk.Toplevel) and all(child is not item[1] for item in self._window_overlays.values()): result.append(child)
+                if all(child is not item[1] for item in self._window_overlays.values()): walk(child)
         walk(self.root)
         return result
 
@@ -297,7 +322,12 @@ class CRTDisplayEffect:
                 color_roles.setdefault(theme[role].lower(), role)
         # Legacy accent literals used by older command-window widgets map to
         # semantic roles as well, so those controls change theme too.
-        color_roles.update({"#26382e": "PANEL_LIGHT", "#24553d": "GREEN_DIM"})
+        color_roles.update({"#26382e": "PANEL_LIGHT", "#24553d": "GREEN_DIM",
+                            "#172b20": "PANEL_LIGHT", "#24553d": "GREEN_DIM",
+                            "#1d4733": "GREEN_DIM", "#b9d5c4": "WHITE",
+                            "#ffffff": "WHITE", "#183728": "PANEL_LIGHT",
+                            "#294b39": "GREEN_DIM", "#ff6868": "RED",
+                            "#ff69b4": "GREEN", "#c69aff": "CYAN"})
         new = {role: palette[role] for role in self.THEME_KEYS}
         globals().update(new)
 
@@ -359,6 +389,14 @@ class CRTDisplayEffect:
         for top in self._all_toplevels():
             recolor(top)
         self._last_size = None
+        for target, _overlay, canvas, _geometry in tuple(self._window_overlays.values()):
+            try:
+                width, height = target.winfo_width(), target.winfo_height()
+                if width > 1 and height > 1:
+                    self._draw(width, height, canvas)
+                    self._window_overlays[id(target)] = (target, _overlay, canvas, None)
+            except tk.TclError:
+                pass
 
     def configure(self, enabled=None, animations=None, palette=None):
         if enabled is not None: self.enabled=bool(enabled)
@@ -366,11 +404,34 @@ class CRTDisplayEffect:
         if palette in self.PALETTES:
             changed=palette != self.palette; self.palette=palette
             if changed: self._apply_ui_palette(palette); self._last_size=None
-        if not self.enabled and self.overlay is not None:
+        if not self.enabled:
             self._last_overlay_geometry = None
-            try: self.overlay.withdraw()
-            except tk.TclError: pass
-        elif self.enabled and self.overlay is None and sys.platform == "win32": self._create_overlay()
+            for timer_name in ("_after_id", "_animation_after_id"):
+                timer_id = getattr(self, timer_name, None)
+                if timer_id is not None:
+                    try: self.root.after_cancel(timer_id)
+                    except tk.TclError: pass
+                    setattr(self, timer_name, None)
+            for _target, overlay, _canvas, _geometry in self._window_overlays.values():
+                try: overlay.withdraw()
+                except tk.TclError: pass
+        elif sys.platform == "win32":
+            # Start tracking lazily on first enable, and restart it after the
+            # user re-enables the filter. No hidden 700 ms polling while off.
+            if self._after_id is None:
+                self._create_overlay()
+            for target in self._all_toplevels():
+                self._position_overlay(target)
+            if self.animations and self._animation_after_id is None:
+                self._animation_after_id = self.root.after(180, self._animate_tick)
+            elif not self.animations:
+                if self._animation_after_id is not None:
+                    try: self.root.after_cancel(self._animation_after_id)
+                    except tk.TclError: pass
+                    self._animation_after_id = None
+                for _target, _overlay, canvas, _geometry in self._window_overlays.values():
+                    try: canvas.delete("crt-motion")
+                    except tk.TclError: pass
 
     def _active_window(self):
         if sys.platform == "win32":
@@ -435,70 +496,131 @@ class CRTDisplayEffect:
         except tk.TclError:
             return self.root
 
-    def _draw(self,width,height):
-        if self.canvas is None: return
-        self.canvas.delete("crt")
-        self._roll_items = []
-        palette=self.PALETTES.get(self.palette,self.PALETTES["Classic Green"])
-        # Static scanlines are drawn only when the active window changes size.
-        for y in range(1,height,6):
-            self.canvas.create_line(0,y,width,y,fill=palette["line"],width=1,tags=("crt","scanlines"))
-        # Reuse the same five sweep lines on each animation frame.
-        for off,color,thick in ((-4,palette["glow"],3),(-2,palette["trail"],2),(0,palette["roll"],1),(2,palette["trail"],2),(4,palette["glow"],3)):
-            item=self.canvas.create_line(0,0,width,0,fill=color,width=thick,tags=("crt","rolling-line"))
-            self._roll_items.append((item,off))
+    def _draw(self, width, height, canvas=None):
+        canvas = canvas or self.canvas
+        if canvas is None:
+            return
+        canvas.delete("crt")
+        palette = self.PALETTES.get(self.palette, self.PALETTES["Classic Green"])
+
+        # Dense but inexpensive raster: a single canvas primitive per scanline.
+        for y in range(2, height, 4):
+            canvas.create_line(0, y, width, y, fill=palette["line"], width=1, tags=("crt",))
+
+        # Subtle glass edge and vignette. These are visual cues; a true CRT
+        # barrel warp requires transforming the rendered pixels, not an overlay.
+        edge = palette["line"]
+        for inset in (2, 5, 9):
+            canvas.create_rectangle(inset, inset, max(inset, width-inset),
+                                    max(inset, height-inset), outline=edge,
+                                    width=1, tags=("crt",))
+        corner = min(34, max(12, min(width, height)//18))
+        for x, y, start, extent in (
+            (0, 0, 0, 90), (width, 0, 90, 90),
+            (width, height, 180, 90), (0, height, 270, 90),
+        ):
+            canvas.create_arc(x-corner, y-corner, x+corner, y+corner,
+                              start=start, extent=extent, style="arc",
+                              outline=edge, width=2, tags=("crt",))
+
+        # A faint static phosphor/chroma fringe. Kept sparse so it does not
+        # obscure small terminal text or create a constant RGB halo.
+        for y in range(18, height, 47):
+            x = (y * 17) % max(1, width-70)
+            canvas.create_line(x, y, x+28, y, fill="#FF5365", width=1,
+                               tags=("crt",))
+            canvas.create_line(x+2, y+1, x+30, y+1, fill="#43DFFF", width=1,
+                               tags=("crt",))
+
+    def _animate_tick(self):
+        """Draw occasional low-cost VHS tracking artifacts, never a full redraw."""
+        try:
+            if not self.enabled or not self.animations or not self.root.winfo_exists():
+                self._animation_after_id = None
+                return
+            self._animation_frame += 1
+            for _target, _overlay, canvas, _geometry in tuple(self._window_overlays.values()):
+                try:
+                    if not canvas.winfo_exists() or not canvas.winfo_viewable():
+                        continue
+                    canvas.delete("crt-motion")
+                    width = max(1, canvas.winfo_width())
+                    height = max(1, canvas.winfo_height())
+                    # Most frames are calm; every few frames a short tracking tear appears.
+                    if random.random() < 0.32:
+                        band_y = random.randint(8, max(9, height-10))
+                        band_h = random.choice((1, 2, 3, 5))
+                        offset = random.randint(-10, 18)
+                        canvas.create_rectangle(0, band_y, width, band_y+band_h,
+                                                fill="#D9E7DE", outline="",
+                                                stipple="gray50", tags=("crt-motion",))
+                        canvas.create_line(max(0, offset), band_y-1,
+                                            min(width, width//2+offset), band_y-1,
+                                            fill="#FF5268", width=1, tags=("crt-motion",))
+                        canvas.create_line(max(0, offset+3), band_y+band_h,
+                                            min(width, width//2+offset+3), band_y+band_h,
+                                            fill="#42DFFF", width=1, tags=("crt-motion",))
+                    # Tiny bursts of horizontal RF noise, limited to a few fragments.
+                    if random.random() < 0.22:
+                        for _ in range(3):
+                            y = random.randint(4, max(5, height-5))
+                            x = random.randint(0, max(0, width-90))
+                            length = random.randint(12, min(90, width))
+                            color = random.choice(("#FF5365", "#43DFFF", "#D9E7DE"))
+                            canvas.create_line(x, y, min(width, x+length), y,
+                                               fill=color, width=1, tags=("crt-motion",))
+                except tk.TclError:
+                    continue
+            self._animation_after_id = self.root.after(180, self._animate_tick)
+        except tk.TclError:
+            self._animation_after_id = None
 
     def _tick(self):
         try:
-            if not self.root.winfo_exists(): return
-            now = time.monotonic()
-            if now - self._last_window_scan >= 2.0:
+            if not self.root.winfo_exists():
+                return
+            if time.monotonic() - self._last_window_scan >= 2.5:
                 self._bind_toplevel_events()
-                self._last_window_scan = now
-            if self.enabled and self.overlay is not None:
-                target=self._active_window()
-                if target is None or target is self.overlay:
-                    if self.overlay.winfo_viewable(): self.overlay.withdraw()
-                    self._last_overlay_geometry=None
-                else:
-                    # Do not call update_idletasks here: forcing a full layout pass
-                    # every frame caused visible flicker and slowed modal windows.
+                self._last_window_scan = time.monotonic()
+            if self.enabled:
+                live = {}
+                for target in self._all_toplevels():
+                    if target is self.overlay:
+                        continue
+                    key = id(target)
+                    live[key] = target
+                    self._position_overlay(target)
+                # Hide overlays for closed/unmapped windows without touching the
+                # layers belonging to other visible windows.
+                for key, (target, overlay, canvas, geometry) in tuple(self._window_overlays.items()):
+                    if key not in live:
+                        try: overlay.withdraw()
+                        except tk.TclError: pass
+                        self._window_overlays.pop(key, None)
+                # Root aliases remain valid after palette updates.
+            else:
+                for _target, overlay, _canvas, _geometry in self._window_overlays.values():
                     try:
-                        x,y=target.winfo_rootx(),target.winfo_rooty()
-                        width,height=target.winfo_width(),target.winfo_height()
-                        target_key=id(target)
+                        if overlay.winfo_viewable(): overlay.withdraw()
                     except tk.TclError:
-                        target=None; width=height=0; target_key=None
-                    if target is not None and width>1 and height>1:
-                        self._position_overlay(target)
-                        if self.animations and self._roll_items:
-                            self._roll_y=(self._roll_y+4)%height
-                            for item,off in self._roll_items:
-                                yy=(self._roll_y+off)%height
-                                self.canvas.coords(item,0,yy,width,yy)
-                        elif self._roll_items:
-                            # Hide the moving shine without deleting/recreating items.
-                            for item,_off in self._roll_items:
-                                self.canvas.coords(item,0,-10,width,-10)
-                    elif self.overlay.winfo_viewable():
-                        self.overlay.withdraw()
-                        self._last_overlay_geometry=None
-            elif self.overlay is not None and self.overlay.winfo_viewable():
-                self.overlay.withdraw()
-                self._last_overlay_geometry=None
-            self._after_id=self.root.after(400,self._tick)
+                        pass
+            if self._after_id is None:
+                self._after_id = self.root.after(1200, self._tick)
         except tk.TclError:
-            self._after_id=None
+            self._after_id = None
 
     def close(self):
-        if self._after_id is not None:
-            try: self.root.after_cancel(self._after_id)
+        for timer_name in ("_after_id", "_animation_after_id"):
+            timer_id = getattr(self, timer_name, None)
+            if timer_id is not None:
+                try: self.root.after_cancel(timer_id)
+                except tk.TclError: pass
+                setattr(self, timer_name, None)
+        for _target, overlay, _canvas, _geometry in tuple(self._window_overlays.values()):
+            try: overlay.destroy()
             except tk.TclError: pass
-            self._after_id=None
-        if self.overlay is not None:
-            try: self.overlay.destroy()
-            except tk.TclError: pass
-            self.overlay=self.canvas=None
+        self._window_overlays.clear()
+        self.overlay = self.canvas = None
 
 
 def ensure_main_window_in_taskbar(window, main=True, resizable=True):
@@ -1149,7 +1271,7 @@ class LSHForm:
                 self.widgets[key] = (kind, variable)
             elif kind == "multiline":
                 widget = ScrolledText(cell, height=field.get("height", 8), bg=BG, fg=WHITE,
-                                      insertbackground=GREEN, selectbackground="#24553D",
+                                      insertbackground=GREEN, selectbackground=GREEN_DIM,
                                       font=("Consolas", 9), wrap="word", relief="flat", bd=0,
                                       undo=True)
                 style_scrollbar(widget)
@@ -1169,7 +1291,7 @@ class LSHForm:
             else:
                 show = "*" if kind == "password" else ""
                 widget = tk.Entry(cell, bg=BG, fg=WHITE, insertbackground=GREEN,
-                                  selectbackground="#24553D", relief="flat", bd=0,
+                                  selectbackground=GREEN_DIM, relief="flat", bd=0,
                                   font=("Consolas", 10), show=show, takefocus=1)
                 widget.pack(fill="x", ipady=7, ipadx=8)
                 widget.insert(0, str(field.get("default", "")))
@@ -2719,7 +2841,7 @@ class LSHApplication:
 
         clearance_panel = tk.Frame(
             archive_header,
-            bg="#172B20",
+            bg=PANEL_LIGHT,
             highlightbackground=GREEN_DIM,
             highlightthickness=1,
         )
@@ -2729,20 +2851,20 @@ class LSHApplication:
             clearance_panel,
             text="L—",
             font=("Consolas", 15, "bold"),
-            bg="#172B20",
+            bg=PANEL_LIGHT,
             fg=GREEN,
             padx=10,
             pady=1,
         )
         self.clearance_level_label.pack(side="left")
 
-        clearance_text_frame = tk.Frame(clearance_panel, bg="#172B20")
+        clearance_text_frame = tk.Frame(clearance_panel, bg=PANEL_LIGHT)
         clearance_text_frame.pack(side="left", padx=(0, 10), pady=4)
         tk.Label(
             clearance_text_frame,
             text="CLEARANCE",
             font=("Consolas", 7, "bold"),
-            bg="#172B20",
+            bg=PANEL_LIGHT,
             fg=MUTED,
             anchor="w",
         ).pack(anchor="w")
@@ -2750,7 +2872,7 @@ class LSHApplication:
             clearance_text_frame,
             text="NOT AUTHENTICATED",
             font=("Consolas", 8, "bold"),
-            bg="#172B20",
+            bg=PANEL_LIGHT,
             fg=WHITE,
             anchor="w",
         )
@@ -2771,8 +2893,8 @@ class LSHApplication:
             bg=BG,
             fg=WHITE,
             insertbackground=GREEN,
-            selectbackground="#24553D",
-            selectforeground="#FFFFFF",
+            selectbackground=GREEN_DIM,
+            selectforeground=WHITE,
             font=self.font_archive,
             wrap="word",
             relief="flat",
@@ -3002,7 +3124,7 @@ class LSHApplication:
         # Quoted text and blockquotes
         self.output.tag_configure(
             "quote",
-            foreground="#B9D5C4",
+            foreground=WHITE,
             lmargin1=18,
             lmargin2=24,
             spacing1=3,
@@ -3039,7 +3161,7 @@ class LSHApplication:
 
         self.output.tag_configure(
             "metadata",
-            foreground="#B9D5C4",
+            foreground=WHITE,
         )
 
     # --------------------------------------------------------
@@ -3050,7 +3172,7 @@ class LSHApplication:
         card = tk.Frame(
             parent,
             bg=PANEL,
-            highlightbackground="#1D4733",
+            highlightbackground=GREEN_DIM,
             highlightthickness=1,
         )
 
@@ -3837,8 +3959,8 @@ class LSHApplication:
                      "help": "Changes panels, backgrounds, accents, text, scanlines, and animated phosphor shine together.",
                      "type": "choice", "options": list(CRTDisplayEffect.PALETTES),
                      "default": preferences.get("crt_palette", "Classic Green")},
-                    {"key": "crt_animations", "label": "Animate phosphor shine",
-                     "help": "Adds a soft, moving colored refresh glow. Disable for a static filter.",
+                    {"key": "crt_animations", "label": "Animate VHS tracking / noise",
+                     "help": "Adds occasional moving tracking tears and brief RF noise. Disable for a static CRT look.",
                      "type": "checkbox", "default": preferences.get("crt_animations", True)},
                 ],
                 width=620,
