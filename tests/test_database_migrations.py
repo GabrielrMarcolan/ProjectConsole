@@ -29,6 +29,7 @@ class DatabaseMigrationTests(unittest.TestCase):
                 row["name"] for row in connection.execute("PRAGMA table_info(map_plots)")
             }
             mission_columns = {row["name"] for row in connection.execute("PRAGMA table_info(map_missions)")}
+            operation_columns = {row["name"] for row in connection.execute("PRAGMA table_info(operations)")}
             presence_table = connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='user_presence'").fetchone()
             new_settings = {
                 row["key"]: row["value"]
@@ -58,10 +59,12 @@ class DatabaseMigrationTests(unittest.TestCase):
                 (11, "enemy_registry_structured_recon_and_npc_leaders"),
                 (12, "online_presence_and_unique_mission_template_binding"),
                 (13, "configurable_arsenal_tier_credit_grade_requirements"),
+                (14, "operation_scoped_manual_mission_template"),
             ],
         )
         self.assertIn("custom_color", plot_columns)
         self.assertIn("template_id", mission_columns)
+        self.assertIn("manual_mission_template_id", operation_columns)
         self.assertIsNotNone(presence_table)
         self.assertEqual(government_setting, 5)
         self.assertEqual(

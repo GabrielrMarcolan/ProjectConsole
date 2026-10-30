@@ -151,32 +151,41 @@ class OperationServiceTests(unittest.TestCase):
         self.service.start_operation("Reward operation", [self.player_id], self.admin_id)
         # The operation start may system-recon the adjacent mission; if not, do a manual recon.
         try:
-            result = self.service.complete_mission(self.plot_ids[1], self.player_id, True)
+            result = self.service.complete_mission(self.plot_ids[1], self.admin_id, True)
         except ValueError as exc:
             if "Recon the mission" not in str(exc):
                 raise
             self.service.recon(self.plot_ids[1], self.player_id)
-            result = self.service.complete_mission(self.plot_ids[1], self.player_id, True)
+            result = self.service.complete_mission(self.plot_ids[1], self.admin_id, True)
         self.assertTrue(result["success"])
         balance = self.service.economy_balances(self.player_id)
         self.assertEqual((balance["resources_balance"], balance["data_balance"]), (5, 3))
         self.assertEqual(self.service.unread_notification_count(self.player_id), 1)
         with self.assertRaisesRegex(ValueError, "already been completed"):
-            self.service.complete_mission(self.plot_ids[1], self.player_id, True)
+            self.service.complete_mission(self.plot_ids[1], self.admin_id, True)
         balance = self.service.economy_balances(self.player_id)
         self.assertEqual((balance["resources_balance"], balance["data_balance"]), (5, 3))
 
     def test_manual_recon_costs_one_bp_while_automatic_recon_is_free(self):
         self.service.create_plot("Northwest", [(0, 10), (10, 10), (10, 30), (0, 30)], self.admin_id)
-        self.service.create_bank_mission("Auto cost mission", "Automatic", "LOW", actor_id=self.admin_id)
-        self.service.create_bank_mission("Manual cost mission", "Manual", "LOW", actor_id=self.admin_id)
-        self.service.start_operation("Recon cost rules", [self.player_id], self.admin_id)
+        auto_id = self.service.create_bank_mission("Auto cost mission", "Automatic", "LOW", actor_id=self.admin_id)
+        manual_id = self.service.create_bank_mission("Manual cost mission", "Manual", "LOW", actor_id=self.admin_id)
+        self.service.start_operation("Recon cost rules", [self.player_id], self.admin_id,
+                                     auto_mission_template_id=auto_id, manual_mission_template_id=manual_id)
+        active = self.service.active_operation(self.player_id)
+        auto_plot_id = active["system_mission"]["plot_id"]
         with patch("app.operations.random.randrange", return_value=99):
-            automatic = self.service.recon(self.plot_ids[1], self.player_id, manual=False)
+            automatic = self.service.recon(auto_plot_id, self.player_id, manual=False)
         self.assertEqual(automatic["cost"], 0)
         manual = self.service.recon(self.plot_ids[1], self.player_id, manual=True)
         self.assertEqual(manual["cost"], 1)
+        self.assertIsNone(manual["mission_title"])
+        self.assertTrue(manual["pending_next_operation"])
+        self.assertNotIn("Manual cost mission", [m["title"] for m in self.service.operation_briefing_missions(active["id"])])
         self.assertEqual(self.service.point_balances()[0]["balance"], 0)
+        self.service.close_operation(self.admin_id)
+        next_operation = self.service.start_operation("Manual cost next operation", [self.player_id], self.admin_id)
+        self.assertIn("Manual cost mission", [m["title"] for m in self.service.operation_briefing_missions(next_operation)])
 
     def test_unspent_player_points_expire_when_operation_closes(self):
         self.service.start_operation("Point expiry", [self.player_id], self.admin_id)
@@ -212,20 +221,22 @@ class OperationServiceTests(unittest.TestCase):
         self.assertEqual(self.service.next_plot_name(), "2")
 
     def test_recon_report_is_available_for_completion_and_carries_forward(self):
-        self.service.start_operation("Friday session", [self.player_id], self.admin_id)
-        self._mission()
-        plot = next(
-            plot for plot in self.service.list_plots() if plot["id"] == self.plot_ids[1]
+        self.service.create_bank_mission(
+            "Resgate: Elfo Negro", "Possible supernatural creature moved to a warehouse.", "MEDIUM",
+            threats="Armed criminals", recommended_team="Invasion squad",
+            intel="Black Chevrolet Astra; armed men", rewards="Weapons and vehicles",
+            actor_id=self.admin_id,
         )
-        self.assertFalse(plot["mission"]["revealed"])
-        self.assertNotIn("title", plot["mission"])
+        self.service.start_operation("Friday session", [self.player_id], self.admin_id)
+        auto_plot_id = self.service.active_operation(self.player_id)["system_mission"]["plot_id"]
+        plot = next(plot for plot in self.service.list_plots() if plot["id"] == auto_plot_id)
+        self.assertTrue(plot["mission"]["revealed"])
+        self.assertEqual(plot["mission"]["title"], "Resgate: Elfo Negro")
         with patch("app.operations.random.randrange", return_value=99):
-            result = self.service.recon(self.plot_ids[1], self.player_id)
+            result = self.service.recon(auto_plot_id, self.player_id)
         self.assertTrue(result["queued"])
         self.assertEqual(result["cost"], 0)
-        plot = next(
-            plot for plot in self.service.list_plots() if plot["id"] == self.plot_ids[1]
-        )
+        plot = next(plot for plot in self.service.list_plots() if plot["id"] == auto_plot_id)
         self.assertTrue(plot["mission"]["revealed"])
         self.assertEqual(plot["mission"]["title"], "Resgate: Elfo Negro")
         self.assertEqual(self.service.point_balances()[0]["balance"], 1)
@@ -307,13 +318,15 @@ class OperationServiceTests(unittest.TestCase):
         self.service.close_operation(self.admin_id)
         with patch("app.operations.random.randrange", return_value=0):
             self.service.start_operation("Final", [self.player_id], self.admin_id)
-        relocated = [plot for plot in self.service.list_plots(include_unrevealed=True)
-                     if plot.get("mission") and plot["mission"].get("title") == "Resgate: Elfo Negro"]
+        with self.db.connect() as con:
+            relocated = con.execute(
+                "SELECT m.plot_id,p.owner,m.last_relocation_operation_id FROM map_missions m "
+                "JOIN map_plots p ON p.id=m.plot_id WHERE m.title='Resgate: Elfo Negro' AND m.active=1"
+            ).fetchall()
         self.assertEqual(len(relocated), 1)
-        self.assertNotEqual(relocated[0]["id"], self.plot_ids[1])
+        self.assertNotEqual(int(relocated[0]["plot_id"]), self.plot_ids[1])
         self.assertEqual(relocated[0]["owner"], "NEUTRAL")
-        with self.assertRaisesRegex(ValueError, "no separate manual mission"):
-            self.service.recon(relocated[0]["id"], self.player_id, manual=True)
+        self.assertEqual(int(relocated[0]["last_relocation_operation_id"]), self.service.active_operation(self.player_id)["id"])
 
     def test_admin_can_assign_npc_points_and_plot_name_and_color(self):
         self.service.set_npc_points("Field Contact", 0, self.admin_id)
@@ -363,9 +376,17 @@ class OperationServiceTests(unittest.TestCase):
             "spectator", "Spectator", "secure-password-789", rank="AGENTE"
         )
         self.service.set_owner(self.plot_ids[1], "LSH", self.admin_id)
-        self._mission(self.plot_ids[2])
+        self.service.create_plot("Northwest", [(0, 10), (10, 10), (10, 30), (0, 30)], self.admin_id)
+        self.service.create_plot("Southwest", [(0, 30), (10, 30), (10, 50), (0, 50)], self.admin_id)
+        auto_id = self.service.create_bank_mission(
+            "Attendee automatic", "Automatic briefing", "LOW", actor_id=self.admin_id,
+        )
+        manual_id = self.service.create_bank_mission(
+            "Attendee manual intel", "Confidential manual briefing", "LOW", actor_id=self.admin_id,
+        )
         self.service.save_settings({"manual_recon_cost": 1}, self.admin_id)
-        self.service.start_operation("Friday session", [self.player_id], self.admin_id)
+        self.service.start_operation("Friday session", [self.player_id], self.admin_id,
+                                     auto_mission_template_id=auto_id, manual_mission_template_id=manual_id)
         with patch("app.operations.random.randrange", return_value=99):
             self.service.recon(self.plot_ids[2], self.player_id, manual=True)
         self.service.close_operation(self.admin_id)
@@ -374,11 +395,11 @@ class OperationServiceTests(unittest.TestCase):
 
         attendee_plot = next(
             plot for plot in self.service.list_plots(viewer_id=self.player_id)
-            if plot["id"] == self.plot_ids[2]
+            if plot.get("mission") and plot["mission"].get("title") == "Attendee manual intel"
         )
         spectator_plot = next(
             plot for plot in self.service.list_plots(viewer_id=spectator_id)
-            if plot["id"] == self.plot_ids[2]
+            if plot["id"] == attendee_plot["id"]
         )
         self.assertEqual(attendee_plot["owner"], "NEUTRAL")
         self.assertEqual(attendee_plot["mission"]["intel_level"], "MANUAL")
@@ -386,14 +407,33 @@ class OperationServiceTests(unittest.TestCase):
         self.assertFalse(spectator_plot["mission"]["revealed"])
         self.assertFalse(self.service.active_operation(spectator_id)["present"])
 
-    def test_manual_recon_does_not_allocate_a_new_bank_template(self):
-        self.service.start_operation("Manual must not allocate", [self.player_id], self.admin_id)
-        self.service.create_bank_mission("Recon only", "Must be allocated by auto recon", "LOW", actor_id=self.admin_id)
-        # No active mission on the neutral plot: manual recon must not silently bind the bank template.
-        with self.assertRaisesRegex(ValueError, "no separate manual mission"):
-            self.service.recon(self.plot_ids[1], self.player_id, manual=True)
+    def test_manual_recon_can_allocate_a_mission_added_after_operation_started(self):
+        self.service.start_operation("Manual mission added mid-operation", [self.player_id], self.admin_id)
+        template_id = self.service.create_bank_mission(
+            "Added mid-operation", "New intel should be usable immediately", "LOW", actor_id=self.admin_id
+        )
+        status = self.service.manual_recon_availability(self.player_id, self.plot_ids[1])
+        self.assertTrue(status["available"])
+        result = self.service.recon(self.plot_ids[1], self.player_id, manual=True)
+        self.assertTrue(result["queued"])
         with self.db.connect() as con:
-            self.assertEqual(con.execute("SELECT COUNT(*) FROM map_missions WHERE active=1").fetchone()[0], 0)
+            bound = con.execute(
+                "SELECT id,plot_id,template_id FROM map_missions WHERE active=1 AND template_id=?",
+                (template_id,),
+            ).fetchone()
+        self.assertIsNone(bound, "manual mission creation is deferred until the next operation")
+        self.assertTrue(self.service.active_operation(self.player_id)["manual_recon_done"])
+        self.assertNotIn("Added mid-operation", {
+            row["title"] for row in self.service.operation_briefing_missions(
+                self.service.active_operation()["id"]
+            )
+        })
+        self.service.close_operation(self.admin_id)
+        with patch("app.operations.random.randrange", return_value=99):
+            next_operation = self.service.start_operation("Manual added next op", [self.player_id], self.admin_id)
+        self.assertIn("Added mid-operation", {
+            row["title"] for row in self.service.operation_briefing_missions(next_operation)
+        })
 
     def test_faction_recon_can_find_enemy_without_a_mission_and_does_not_carry_over(self):
         self.service.set_owner(self.plot_ids[1], "LSH", self.admin_id)
@@ -433,9 +473,10 @@ class OperationServiceTests(unittest.TestCase):
         self.service.save_settings({"conquer_cost": 1}, self.admin_id)
         self._mission()
         self.service.start_operation("Friday session", [self.player_id], self.admin_id)
-        self.service.complete_mission(self.plot_ids[1], self.player_id, True)
+        self.service.complete_mission(self.plot_ids[1], self.admin_id, True)
+        # Conquest is guaranteed after admin completion; legacy false outcomes are ignored.
         outcome = self.service.perform_territory_action(
-            self.plot_ids[1], self.player_id, "CONQUER", True
+            self.plot_ids[1], self.player_id, "CONQUER", False
         )
         self.assertTrue(outcome["success"])
         self.assertEqual(outcome["owner"], "LSH")
@@ -534,10 +575,26 @@ class OperationServiceTests(unittest.TestCase):
         balances = {row["id"]: row["balance"] for row in self.service.point_balances()}
         self.assertEqual(balances[self.player_id], 1)
 
+    def test_moon_operator_gets_player_bp_without_revealing_identity_to_other_viewers(self):
+        moon_id = self.db.create_user(
+            "moon", "Moon Operator", "moon-secure-password-123", rank="AGENTE", role="MOON", clearance=5,
+        )
+        self.service.start_operation(
+            "Stealth operator test", [self.player_id, moon_id], self.admin_id,
+        )
+        public_balances = self.service.point_balances()
+        self.assertEqual([row["id"] for row in public_balances], [self.player_id])
+        moon_balances = self.service.point_balances(moon_id)
+        moon_row = next(row for row in moon_balances if row["id"] == moon_id)
+        self.assertEqual(moon_row["balance"], 1)
+        self.assertNotIn(moon_id, [row["id"] for row in public_balances])
+
     def test_operation_briefing_only_shows_auto_manual_recon_and_pending_completed_missions(self):
         auto_template = self.service.create_bank_mission("Briefing auto", "Auto", "LOW", actor_id=self.admin_id)
         manual_template = self.service.create_bank_mission("Briefing manual", "Manual", "MEDIUM", actor_id=self.admin_id)
         self.service.create_plot("Northwest", [(0, 10), (10, 10), (10, 30), (0, 30)], self.admin_id)
+        self.service.create_plot("Southwest", [(0, 30), (10, 30), (10, 50), (0, 50)], self.admin_id)
+        pending_id = self._mission(self.plot_ids[1])
         operation_id = self.service.start_operation(
             "Filtered briefing", [self.player_id], self.admin_id,
             auto_mission_template_id=auto_template, manual_mission_template_id=manual_template,
@@ -545,19 +602,23 @@ class OperationServiceTests(unittest.TestCase):
         with self.db.connect() as con:
             active = con.execute("SELECT auto_mission_id FROM operations WHERE id=?", (operation_id,)).fetchone()
             self.assertIsNotNone(active["auto_mission_id"])
-            # A separate active mission exists, but is not briefed before manual recon.
-            manual_row = con.execute("SELECT id,plot_id FROM map_missions WHERE template_id=? AND active=1", (manual_template,)).fetchone()
-            if manual_row:
-                self.assertNotIn("Briefing manual", {row["title"] for row in self.service.operation_briefing_missions(operation_id)})
-                # Keep a completed mission visible until both conquest and extraction are done.
-                con.execute("UPDATE map_missions SET completed_at='2026-10-26T00:00:00+00:00' WHERE id=?", (manual_row["id"],))
+            con.execute("UPDATE map_missions SET completed_at='2026-10-26T00:00:00+00:00' WHERE id=?", (pending_id,))
         missions = self.service.operation_briefing_missions(operation_id)
-        titles = {row["title"] for row in missions}
-        self.assertIn("Briefing auto", titles)
-        if manual_row:
-            self.assertIn("Briefing manual", titles)
-            self.assertEqual(next(row for row in missions if row["title"] == "Briefing manual")["briefing_type"], "PENDING")
-
+        self.assertEqual(sum(row["briefing_type"] == "AUTO" for row in missions), 1)
+        self.assertEqual(sum(row["briefing_type"] == "MANUAL" for row in missions), 0)
+        self.assertEqual(next(row for row in missions if row["id"] == pending_id)["briefing_type"], "PENDING")
+        self.service.recon(self.plot_ids[1], self.player_id, manual=True)
+        self.assertEqual(sum(row["briefing_type"] == "AUTO" for row in
+                             self.service.operation_briefing_missions(operation_id)), 1)
+        self.assertEqual(sum(row["briefing_type"] == "MANUAL" for row in
+                             self.service.operation_briefing_missions(operation_id)), 0)
+        self.service.close_operation(self.admin_id)
+        with patch("app.operations.random.randrange", return_value=99):
+            next_operation = self.service.start_operation("Filtered briefing next op", [self.player_id], self.admin_id)
+        next_missions = self.service.operation_briefing_missions(next_operation)
+        self.assertEqual(sum(row["briefing_type"] == "AUTO" for row in next_missions), 1)
+        self.assertEqual(sum(row["briefing_type"] == "MANUAL" for row in next_missions), 1)
+        self.assertEqual(sum(row["briefing_type"] == "PENDING" for row in next_missions), 1)
 
     def test_manual_recon_can_only_be_used_once_per_operation_and_stays_in_briefing_until_relocated(self):
         self.service.create_plot("Northwest", [(0, 10), (10, 10), (10, 30), (0, 30)], self.admin_id)
@@ -569,7 +630,7 @@ class OperationServiceTests(unittest.TestCase):
         )
         self.service.recon(self.plot_ids[1], self.player_id, manual=True)
         self.assertTrue(self.service.active_operation(self.player_id)["manual_recon_done"])
-        self.assertIn("Persistent manual", {
+        self.assertNotIn("Persistent manual", {
             row["title"] for row in self.service.operation_briefing_missions(operation_id)
         })
         with self.assertRaisesRegex(ValueError, "already been reconned"):
@@ -582,6 +643,47 @@ class OperationServiceTests(unittest.TestCase):
         carried = next(row for row in briefing if row["title"] == "Persistent manual")
         self.assertEqual(carried["briefing_type"], "MANUAL")
         self.assertTrue(self.service.active_operation(self.player_id)["manual_recon_done"] is False)
+
+    def test_manual_mission_disappears_permanently_when_relocation_succeeds(self):
+        self.service.create_plot("Northwest", [(0, 10), (10, 10), (10, 30), (0, 30)], self.admin_id)
+        self.service.create_plot("Southwest", [(0, 30), (10, 30), (10, 50), (0, 50)], self.admin_id)
+        auto_id = self.service.create_bank_mission("Cycle auto", "Automatic mission", "LOW", actor_id=self.admin_id)
+        manual_id = self.service.create_bank_mission("Spent manual", "One-use manual intel", "LOW", actor_id=self.admin_id)
+        backup_id = self.service.create_bank_mission("Backup auto", "Alternate automatic mission", "LOW", actor_id=self.admin_id)
+        first = self.service.start_operation(
+            "Manual lifecycle 1", [self.player_id], self.admin_id,
+            auto_mission_template_id=auto_id, manual_mission_template_id=manual_id,
+        )
+        self.service.recon(self.plot_ids[1], self.player_id, manual=True)
+        self.assertEqual([row["briefing_type"] for row in self.service.operation_briefing_missions(first)], ["AUTO"])
+        self.assertEqual(sum(plot.get("mission") is not None for plot in
+                             self.service.list_plots(include_unrevealed=True, viewer_id=self.admin_id)), 1)
+        self.service.close_operation(self.admin_id)
+        with patch("app.operations.random.randrange", return_value=99):
+            second = self.service.start_operation("Manual lifecycle 2", [self.player_id], self.admin_id)
+        second_briefing = self.service.operation_briefing_missions(second)
+        self.assertEqual(sum(row["briefing_type"] == "AUTO" for row in second_briefing), 1)
+        self.assertEqual(sum(row["briefing_type"] == "MANUAL" for row in second_briefing), 1)
+        self.assertIn("Spent manual", {row["title"] for row in second_briefing})
+        self.assertEqual(sum(plot.get("mission") is not None for plot in
+                             self.service.list_plots(include_unrevealed=True, viewer_id=self.admin_id)), 2)
+        self.service.close_operation(self.admin_id)
+        with patch("app.operations.random.randrange", return_value=0):
+            third = self.service.start_operation("Manual lifecycle 3", [self.player_id], self.admin_id)
+        third_briefing = self.service.operation_briefing_missions(third)
+        self.assertEqual(sum(row["briefing_type"] == "AUTO" for row in third_briefing), 1)
+        self.assertFalse(any(row["title"] == "Spent manual" for row in third_briefing))
+        with self.db.connect() as con:
+            manual_rows = con.execute(
+                "SELECT active,template_id FROM map_missions WHERE title='Spent manual' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            bank_entry = con.execute("SELECT id FROM operation_mission_bank WHERE id=?", (manual_id,)).fetchone()
+        self.assertEqual(int(manual_rows["active"]), 0)
+        self.assertIsNotNone(bank_entry, "Mission Bank templates remain reusable after a placed manual instance relocates away")
+        self.assertNotIn("Spent manual", {
+            plot["mission"].get("title") for plot in self.service.list_plots(include_unrevealed=True)
+            if plot.get("mission")
+        })
 
     def test_gm_can_spend_npc_points_without_being_an_operation_attendee(self):
         self.service.set_npc_points("Field Agent", 1, self.admin_id)
@@ -601,6 +703,86 @@ class OperationServiceTests(unittest.TestCase):
         self.assertEqual(
             self.service.active_operation(self.player_id)["attendees"][0]["balance"], 1
         )
+
+    def test_manual_recon_ping_remains_visible_when_map_is_reopened_in_same_operation(self):
+        self.service.create_plot("Southwest", [(10, 30), (30, 30), (30, 50), (10, 50)], self.admin_id)
+        auto_id = self.service.create_bank_mission("Ping auto", "Automatic mission", "LOW", actor_id=self.admin_id)
+        self.service.create_bank_mission("Ping persistence", "Hidden until next op", "LOW", actor_id=self.admin_id)
+        manual_id = self.service.create_bank_mission("Ping manual", "Hidden until next op", "LOW", actor_id=self.admin_id)
+        operation_id = self.service.start_operation("Manual ping persistence", [self.player_id], self.admin_id,
+                                                    auto_mission_template_id=auto_id,
+                                                    manual_mission_template_id=manual_id)
+        self.service.recon(self.plot_ids[1], self.player_id, manual=True)
+        first = self.service.list_plots(include_unrevealed=False, viewer_id=self.player_id)
+        ping_plots = [plot for plot in first if plot.get("mission") and plot["mission"].get("manual_ping")]
+        self.assertEqual(len(ping_plots), 0, "the mission is not placed until the next operation")
+        # Simulate closing/reopening the map window without closing the operation.
+        second = self.service.list_plots(include_unrevealed=False, viewer_id=self.player_id)
+        ping_plots_again = [plot for plot in second if plot.get("mission") and plot["mission"].get("manual_ping")]
+        self.assertEqual(len(ping_plots_again), 0)
+        self.service.close_operation(self.admin_id)
+        next_operation = self.service.start_operation("Manual ping appears next op", [self.player_id], self.admin_id)
+        ping_plots_next = [plot for plot in self.service.list_plots(include_unrevealed=False, viewer_id=self.player_id)
+                           if plot.get("mission") and plot["mission"].get("manual_ping")]
+        self.assertEqual(len(ping_plots_next), 1)
+        self.assertEqual(sum(row["briefing_type"] == "MANUAL" for row in self.service.operation_briefing_missions(next_operation)), 1)
+        self.assertTrue(ping_plots_next[0]["mission"]["revealed"])
+
+    def test_manual_ping_persists_across_operations_until_manual_mission_relocates(self):
+        self.service.create_plot("Southwest", [(10, 30), (30, 30), (30, 50), (10, 50)], self.admin_id)
+        auto_id = self.service.create_bank_mission("Long-lived auto", "Auto", "LOW", actor_id=self.admin_id)
+        manual_id = self.service.create_bank_mission("Long-lived manual", "Manual", "LOW", actor_id=self.admin_id)
+        first = self.service.start_operation("Manual ping lifetime 1", [self.player_id], self.admin_id,
+                                             auto_mission_template_id=auto_id,
+                                             manual_mission_template_id=manual_id)
+        self.service.recon(self.plot_ids[1], self.player_id, manual=True)
+
+        def manual_ping_plots():
+            return [plot for plot in self.service.list_plots(include_unrevealed=False, viewer_id=self.player_id)
+                    if plot.get("mission") and plot["mission"].get("manual_ping")]
+
+        self.assertEqual(len(manual_ping_plots()), 0, "manual recon only queues next-operation preparation")
+        self.service.close_operation(self.admin_id)
+        with patch("app.operations.random.randrange", return_value=99):
+            second = self.service.start_operation("Manual ping lifetime 2", [self.player_id], self.admin_id)
+        self.assertEqual(len(manual_ping_plots()), 1, "the carried manual mission should remain marked on the map")
+        self.assertEqual(sum(row["briefing_type"] == "MANUAL" for row in
+                             self.service.operation_briefing_missions(second)), 1)
+
+        self.service.close_operation(self.admin_id)
+        with patch("app.operations.random.randrange", return_value=99):
+            third = self.service.start_operation("Manual ping lifetime 3", [self.player_id], self.admin_id)
+        self.assertEqual(len(manual_ping_plots()), 1, "the ping should not expire just because another operation began")
+        self.assertEqual(sum(row["briefing_type"] == "MANUAL" for row in
+                             self.service.operation_briefing_missions(third)), 1)
+
+    def test_manual_template_is_available_again_after_placed_instance_relocates(self):
+        self.service.create_plot("Northwest", [(0, 10), (10, 10), (10, 30), (0, 30)], self.admin_id)
+        auto_id = self.service.create_bank_mission("Cooldown auto", "Auto", "LOW", actor_id=self.admin_id)
+        manual_id = self.service.create_bank_mission("Reusable manual template", "Manual", "LOW", actor_id=self.admin_id)
+        self.service.start_operation("Manual cooldown 1", [self.player_id], self.admin_id,
+                                     auto_mission_template_id=auto_id, manual_mission_template_id=manual_id)
+        self.service.recon(self.plot_ids[1], self.player_id, manual=True)
+        self.service.close_operation(self.admin_id)
+        with patch("app.operations.random.randrange", return_value=0):
+            next_id = self.service.start_operation("Manual cooldown 2", [self.player_id], self.admin_id)
+        briefing = self.service.operation_briefing_missions(next_id)
+        self.assertTrue(any(row["title"] == "Reusable manual template" for row in briefing))
+        state = self.service.manual_recon_availability(self.player_id, self.plot_ids[1])
+        self.assertFalse(state["available"], state)
+        self.assertEqual(state["reason"], "EXISTING_MANUAL")
+
+    def test_only_admin_can_complete_mission_and_completion_spends_no_bp(self):
+        self._mission()
+        self.service.start_operation("Admin completion", [self.player_id], self.admin_id)
+        self.service.recon(self.plot_ids[1], self.player_id)
+        with self.assertRaises(PermissionError):
+            self.service.complete_mission(self.plot_ids[1], self.player_id, True)
+        before = self.service.active_operation(self.player_id)["attendees"][0]["balance"]
+        result = self.service.complete_mission(self.plot_ids[1], self.admin_id, True)
+        after = self.service.active_operation(self.player_id)["attendees"][0]["balance"]
+        self.assertTrue(result["success"])
+        self.assertEqual(before, after)
 
     def test_squad_clearance_leader_and_squad_membership_requests(self):
         high_clearance = self.db.create_user(
@@ -640,6 +822,8 @@ class OperationServiceTests(unittest.TestCase):
         operation_id = self.service.start_operation(
             "Joinable session", [self.player_id], self.admin_id
         )
+        with self.assertRaisesRegex(ValueError, "already participating"):
+            self.service.request_to_join_operation(operation_id, self.player_id, "Already assigned.")
         self.service.request_to_join_operation(operation_id, spectator, "I am available.")
         request = self.service.pending_operation_requests(self.admin_id)[0]
         self.service.respond_operation_request(request["id"], self.admin_id, True)
@@ -696,13 +880,13 @@ class OperationServiceTests(unittest.TestCase):
         self.service.start_operation("Mission flow", [self.player_id], self.admin_id)
         self._mission()
         with self.assertRaisesRegex(ValueError, "Recon the mission"):
-            self.service.complete_mission(self.plot_ids[1], self.player_id, True)
+            self.service.complete_mission(self.plot_ids[1], self.admin_id, True)
         with self.assertRaisesRegex(ValueError, "Complete the reconned mission"):
             self.service.perform_territory_action(
                 self.plot_ids[1], self.player_id, "CONQUER", True
             )
         self.service.recon(self.plot_ids[1], self.player_id)
-        self.service.complete_mission(self.plot_ids[1], self.player_id, True)
+        self.service.complete_mission(self.plot_ids[1], self.admin_id, True)
         with self.assertRaisesRegex(ValueError, "must be conquered"):
             self.service.extract_plot(self.plot_ids[1], self.player_id)
         with self.service.db.connect() as connection:
@@ -766,8 +950,10 @@ class OperationServiceTests(unittest.TestCase):
 
     def test_manual_mission_recon_cannot_replace_faction_wide_recon(self):
         self.service.start_operation("Separate recon actions", [self.player_id], self.admin_id)
-        with self.assertRaisesRegex(ValueError, "no separate manual mission"):
-            self.service.recon(self.plot_ids[1], self.player_id, manual=True)
+        queued = self.service.recon(self.plot_ids[1], self.player_id, manual=True)
+        self.assertTrue(queued["pending_next_operation"])
+        with self.db.connect() as con:
+            con.execute("UPDATE operation_points SET balance=balance+1 WHERE user_id=?", (self.player_id,))
         plot = next(row for row in self.service.list_plots(viewer_id=self.player_id)
                     if row["id"] == self.plot_ids[2])
         self.assertEqual(plot["owner"], "NEUTRAL")
@@ -793,11 +979,20 @@ class OperationServiceTests(unittest.TestCase):
                 (auto_id, manual_id),
             ).fetchall()
             auto = con.execute("SELECT auto_mission_id FROM operations WHERE id=?", (operation_id,)).fetchone()
-        self.assertEqual({int(row["template_id"]) for row in bound}, {auto_id, manual_id})
-        self.assertEqual(len({int(row["plot_id"]) for row in bound}), 2)
+        self.assertEqual({int(row["template_id"]) for row in bound}, {auto_id})
         self.assertEqual(int(auto["auto_mission_id"]), next(
             int(row["id"]) for row in bound if int(row["template_id"]) == auto_id
         ))
+        with self.db.connect() as con:
+            op = con.execute("SELECT manual_mission_template_id FROM operations WHERE id=?", (operation_id,)).fetchone()
+        self.assertEqual(int(op["manual_mission_template_id"]), manual_id)
+        self.service.recon(self.plot_ids[1], self.player_id, manual=True)
+        with self.db.connect() as con:
+            manual_rows = con.execute("SELECT id,template_id FROM map_missions WHERE active=1 AND template_id=?", (manual_id,)).fetchall()
+        self.assertEqual(len(manual_rows), 0, "manual mission should not be instantiated until the next operation")
+        self.service.close_operation(self.admin_id)
+        next_operation = self.service.start_operation("Selected manual next operation", [self.player_id], self.admin_id)
+        self.assertIn("Chosen Manual", [row["title"] for row in self.service.operation_briefing_missions(next_operation)])
 
     def test_admin_map_sees_unrevealed_government_interventions_without_attendance(self):
         self.service.save_settings({"government_interventions_per_operation": 1}, self.admin_id)
@@ -857,13 +1052,18 @@ class OperationServiceTests(unittest.TestCase):
             auto_mission_template_id=auto_template, manual_mission_template_id=manual_template,
         )
         with patch("app.operations.random.randrange", return_value=99):
-            self.service.recon(self.plot_ids[1], self.player_id, manual=True)
+            result = self.service.recon(self.plot_ids[1], self.player_id, manual=True)
+        self.assertIsNone(result["mission_title"])
+        self.assertTrue(result["pending_next_operation"])
+        self.assertFalse(any(p.get("mission") and p["mission"].get("title") == "Evidence review"
+                             for p in self.service.list_plots(viewer_id=self.player_id)))
+        self.service.close_operation(self.admin_id)
+        with patch("app.operations.random.randrange", return_value=99):
+            self.service.start_operation("Inference next op", [self.player_id], self.admin_id)
         plot = next(p for p in self.service.list_plots(viewer_id=self.player_id)
                     if p.get("mission") and p["mission"].get("title") == "Evidence review")
-        self.assertEqual(
-            plot["mission"]["inferential_report"],
-            "The target was likely transferred to the northern facility.",
-        )
+        self.assertEqual(plot["mission"]["inferential_report"],
+                         "The target was likely transferred to the northern facility.")
 
     def test_deleting_squad_removes_conversation_before_squad_foreign_key_parent(self):
         member_ids = [self.player_id]

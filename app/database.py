@@ -185,6 +185,8 @@ class LSHDatabase:
         self.sslmode = sslmode
         self.sslrootcert = sslrootcert
         self.connection_state_callback = connection_state_callback
+        self._pg_pool = None
+        self._pg_pool_unavailable = False
         self.db_path = Path(db_path) if db_path is not None else None
         if not self.is_postgres:
             _load_sqlite()
@@ -202,21 +204,16 @@ class LSHDatabase:
         self.purge_expired_deleted_documents()
         self.initialized = True
 
-    @contextmanager
-    def connect(self):
-        """Open a transaction-scoped connection and always close it.
-
-        ``sqlite3.Connection.__exit__`` commits or rolls back but leaves the
-        connection open.  Every database operation in this class uses
-        ``with self.connect() as con``; making that helper an explicit context
-        manager prevents those short-lived connections from accumulating and,
-        on Windows, keeping the SQLite file locked after a command returns.
-        """
-        if self.is_postgres:
+    def _postgres_pool(self):
+        if self._pg_pool is None:
             try:
-                import psycopg
-            except ImportError as exc:
-                raise RuntimeError("The PostgreSQL driver is missing.") from exc
+                from psycopg_pool import ConnectionPool
+            except ImportError:
+                # Some frozen/older builds may omit psycopg_pool. Keep database
+                # access functional in that case; the direct-connection path is
+                # slower, but avoids turning a packaging issue into a login outage.
+                self._pg_pool_unavailable = True
+                return None
             options = {
                 "connect_timeout": 5,
                 "sslmode": self.sslmode,
@@ -224,38 +221,85 @@ class LSHDatabase:
             }
             if self.sslrootcert:
                 options["sslrootcert"] = self.sslrootcert
+            # Reuse TLS sessions across the many short database reads performed
+            # while opening UI windows. This matters for clients far from Brazil.
+            self._pg_pool = ConnectionPool(
+                conninfo=self.dsn, kwargs=options, min_size=1, max_size=6,
+                timeout=10, open=True,
+            )
+        return self._pg_pool
+
+    @contextmanager
+    def connect(self):
+        """Yield a transaction-scoped connection, reusing PostgreSQL TLS sessions."""
+        if self.is_postgres:
+            pool = self._postgres_pool()
+            raw_connection = None
+            direct_connection = pool is None
             try:
-                raw_connection = psycopg.connect(self.dsn, **options)
-            except psycopg.OperationalError:
+                if direct_connection:
+                    import psycopg
+                    options = {
+                        "connect_timeout": 5,
+                        "sslmode": self.sslmode,
+                        "application_name": "LSH Data Bank",
+                    }
+                    if self.sslrootcert:
+                        options["sslrootcert"] = self.sslrootcert
+                    raw_connection = psycopg.connect(self.dsn, **options)
+                else:
+                    raw_connection = pool.getconn()
+            except Exception:
                 if self.connection_state_callback:
                     self.connection_state_callback(False)
                 raise
             con = _PostgreSQLConnection(raw_connection)
-            if self.connection_state_callback:
-                self.connection_state_callback(True)
+            try:
+                if self.connection_state_callback:
+                    self.connection_state_callback(True)
+                yield con
+            except BaseException as exc:
+                try:
+                    con.rollback()
+                except Exception:
+                    pass
+                if (self.connection_state_callback and (
+                    getattr(exc, "sqlstate", "").startswith("08")
+                    or type(exc).__name__ in {"OperationalError", "InterfaceError"}
+                )):
+                    self.connection_state_callback(False)
+                raise
+            else:
+                con.commit()
+            finally:
+                if direct_connection:
+                    try:
+                        raw_connection.close()
+                    except Exception:
+                        pass
+                else:
+                    # Returning a connection to the pool keeps the socket/TLS session
+                    # alive; closing it here would reintroduce a round trip per query.
+                    pool.putconn(raw_connection)
         else:
             con = sqlite3.connect(self.db_path, timeout=15)
-        try:
-            if not self.is_postgres:
+            try:
                 con.row_factory = sqlite3.Row
                 con.execute("PRAGMA foreign_keys = ON")
-            yield con
-        except BaseException as exc:
-            if self.is_postgres and (
-                isinstance(exc, psycopg.OperationalError)
-                or getattr(exc, "sqlstate", "").startswith("08")
-            ):
-                if self.connection_state_callback:
-                    self.connection_state_callback(False)
-            con.rollback()
-            raise
-        else:
-            con.commit()
-        finally:
-            if self.is_postgres:
-                con._connection.close()
+                yield con
+            except BaseException:
+                con.rollback()
+                raise
             else:
+                con.commit()
+            finally:
                 con.close()
+
+    def close(self):
+        """Release pooled PostgreSQL connections when the application exits."""
+        if self._pg_pool is not None:
+            self._pg_pool.close()
+            self._pg_pool = None
 
     def _initialize(self):
         with self.connect() as con:

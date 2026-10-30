@@ -30,7 +30,7 @@ def _preferences_path():
 def load_app_preferences():
     path = _preferences_path()
     if not path.is_file():
-        return {"auto_connect": False, "remember_login": False, "saved_username": ""}
+        return {"auto_connect": False, "remember_login": False, "saved_username": "", "crt_filter": False, "crt_animations": True, "crt_palette": "Classic Green"}
     try:
         values = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -39,6 +39,9 @@ def load_app_preferences():
         "auto_connect": bool(values.get("auto_connect", False)),
         "remember_login": bool(values.get("remember_login", False)),
         "saved_username": str(values.get("saved_username", "")),
+        "crt_filter": bool(values.get("crt_filter", False)),
+        "crt_animations": bool(values.get("crt_animations", True)),
+        "crt_palette": str(values.get("crt_palette", "Classic Green")) if str(values.get("crt_palette", "Classic Green")) in {"Classic Green", "Amber Terminal", "Ice Blue", "Violet Neon", "Cyberpunk", "Ruby Phosphor", "Monochrome"} else "Classic Green",
     }
 
 

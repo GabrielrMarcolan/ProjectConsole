@@ -16,7 +16,10 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=app_data,
-    hiddenimports=['psycopg', 'psycopg_binary', 'keyring.backends.Windows'],
+    hiddenimports=[
+        'psycopg', 'psycopg_binary', 'psycopg_pool', 'psycopg_pool.pool',
+        'psycopg_pool.base', 'psycopg_pool.postgres', 'keyring.backends.Windows',
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

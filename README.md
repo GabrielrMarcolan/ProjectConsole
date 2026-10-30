@@ -4,11 +4,11 @@
 
 ## Current build status
 
-**Version: 10.0.28 — WORK IN PROGRESS.** Mission Bank entries are reusable templates, but each active template can be bound to only one plot at a time. At operation start, an administrator may choose the automatic-recon mission and, when a second template and eligible plot are available, a separate manual-recon mission; RANDOM keeps the usual automatic selection. A bound mission stays with its plot through completion, conquest, and extraction; unresolved missions go through a relocation-risk roll when the next operation starts. If relocation succeeds, the active mission moves to an unoccupied plot, its old recon is cleared, and it must be reconned again. Completed missions are not relocated while they await conquest/extraction. The former standalone mission records were folded into the global bank by migration 11.
+**Version: 10.0.47 — WORK IN PROGRESS.** PostgreSQL connections use a pool when available, with a direct-connection fallback for compatibility; the Operations Map refreshes every 30 seconds to reduce remote database traffic. MOON operators receive normal operation BP while remaining hidden from other users’ BP lists. Each operation briefing is limited to one AUTO mission, at most one carried MANUAL mission, plus completed missions that still have conquest/extraction pending. AUTO missions can relocate between eligible neutral plots, and the relocated AUTO instance remains the operation's one AUTO mission rather than spawning an extra copy. Legacy extra active, incomplete placements are normalized at operation start. Manual recon costs 1 BP and creates a hidden mission instance from an administrator-selected or randomly chosen Mission Bank template. A blue manual-recon ping remains visible on the selected mission plot for the rest of that operation, while its details stay hidden until the next operation. The manual instance stays in briefings until relocation succeeds, then is deactivated and disappears; its reusable Mission Bank template remains available for a future manual recon. Completing missions is administrator-only and costs 0 BP; completed missions stay on their original plot until conquest and extraction are resolved. Conquest is automatic after mission completion and spends the configured conquer BP; extraction uses its configured BP cost. v10.0.36 adds themed confirmation/review windows for close operation, join requests, leave operation, mission completion, conquest, and extraction. v10.0.47 prevents owner-window Configure events from taking the CRT overlay away from a focused child window; v10.0.46 reduces CRT overlay work by caching the active window, moving the overlay only when geometry changes, reusing scanline/shine canvas items, and checking at 200 ms rather than 70 ms. Chat polling is now every 10 seconds, presence updates every 30 seconds, and conversation opening reuses cached list data to reduce blocking remote database calls.
 
-Mission authoring now has four Portuguese danger levels (BAIXO, MÉDIO, ALTO, ALTÍSSIMO), a reusable Enemy Register with a quantity per selected entry, and optional Discord image/thumbnail URLs. The player webhook uses a CCTV-style embed based on the supplied example; the developer webhook gets a separate status summary. Operation-start announcements now include every active mission already bound to a plot, with messages split into Discord-valid batches so no missions are dropped, plus the attendees' combined Resources/Data totals. Operation start now disables its button while the dialog is open and while an operation is active. NPCs can be selected as operation leaders, and operation attendance is a plain all-active-users checkbox list plus a leader selector.
+Mission authoring now has four Portuguese danger levels (BAIXO, MÉDIO, ALTO, ALTÍSSIMO), a reusable Enemy Register with a quantity per selected entry, and optional Discord image/thumbnail URLs. The player webhook uses a CCTV-style embed based on the supplied example; the developer webhook gets a separate status summary. Operation-start announcements use the same canonical operation briefing as the map: one AUTO mission, at most one carried MANUAL mission, and unresolved completed objectives, with messages split into Discord-valid batches and attendees’ combined Resources/Data totals. Operation start now disables its button while the dialog is open and while an operation is active. NPCs can be selected as operation leaders, and operation attendance is a plain all-active-users checkbox list plus a leader selector.
 
-Migration 12 adds online-presence heartbeats and a template binding on active plot missions. Migration 13 adds configurable minimum credit grades for each Arsenal item tier. Legacy duplicate copies of the same bank template are deactivated so one template cannot occupy multiple plots at once. Migration 11 adds the Enemy Register, structured recon fields, image metadata, NPC operation leaders, and EXTREME relocation risk. Automatic recon allocation is free; manual recon costs 1 BP, and faction-wide recon costs 1 BP for all revealed plots in that action. Loadouts have no weight, tier-count, or per-item quantity caps. Admins configure one minimum credit grade per tier; all items in that tier inherit it. Purchases still require enough Resources/Data. Run `python -m unittest discover -s tests` for the full regression suite. The latest targeted operation, migration, and Discord tests passed; full-suite completion and Windows-only visual behavior, PostgreSQL migration, and real Discord delivery still require verification. See `BugListing.txt` for remaining work.
+Migration 12 adds online-presence heartbeats and a template binding on active plot missions. Migration 13 adds configurable minimum credit grades for each Arsenal item tier. Legacy duplicate copies of the same bank template are deactivated so one template cannot occupy multiple plots at once. Migration 11 adds the Enemy Register, structured recon fields, image metadata, NPC operation leaders, and EXTREME relocation risk. Automatic recon allocation is free; manual recon costs 1 BP, and faction-wide recon costs 1 BP for all revealed plots in that action. Loadouts have no weight, tier-count, or per-item quantity caps. Admins configure one minimum credit grade per tier; all items in that tier inherit it. Purchases still require enough Resources/Data. Run `python -m unittest discover -s tests` for the full regression suite. The latest targeted operation, migration, and Discord tests passed; full-suite completion and Windows-only visual behavior, PostgreSQL migration, and real Discord delivery still require verification. See `BugListing.txt` for the short shared checklist of active follow-ups.
 
 ## Run from source
 
@@ -236,7 +236,7 @@ The `MOON` role remains stored and fully audited. In audit-log output for other 
 
 ## Active development / known limitations
 
-The map/operation and messenger features remain **work in progress**. See `BugListing.txt` for the current implementation backlog, including map interaction/performance, plot editing, operation resources and arsenal configuration, group-recipient selection, messaging notifications/typing state, and custom window stability. Items in that list are requests/known issues, not a claim that each one is already implemented.
+The map/operation and messenger features remain **work in progress**. See `BugListing.txt` for the current implementation backlog, including remaining Windows-only visual verification of the CRT filter and future user-requested work. Items in that list are requests/known issues, not a claim that each one is already implemented.
 
 
 ## v10.0.11 WIP update
@@ -246,7 +246,7 @@ The map/operation and messenger features remain **work in progress**. See `BugLi
 - Map plot fills now use solid faction colors with no stipple texture or visible outline.
 - Double-click a polygon vertex while editing a boundary to remove it (minimum three vertices retained).
 - Window dragging stability remains a WIP item and requires Windows GUI testing; this build is not declared release-ready.
-- Remaining operation economy, arsenal, recon/government reveal, notifications/typing status, and complete secondary-window redesign are tracked in `BugListing.txt`.
+- Remaining visual verification and newly agreed follow-up work are tracked in `BugListing.txt`.
 
 
 ## v10.0.14 WIP notes
@@ -270,7 +270,7 @@ The map/operation and messenger features remain **work in progress**. See `BugLi
 
 - Native Windows title-bar dragging is now deferred until the initiating Tk mouse binding has unwound. A process-wide guard prevents multiple custom top-level windows from entering overlapping native move loops. Win32 failures are contained rather than escaping the Tk event callback. This is a crash-mitigation change and still requires repeated-drag testing on Windows.
 - The locked main window continues to reject title-bar dragging while startup/loading is in progress.
-- This release does not claim to finish the remaining BugListing backlog.
+- This work-in-progress build still requires hands-on Windows visual verification; see `BugListing.txt`.
 
 
 ## v10.0.16 WIP notes
@@ -376,3 +376,23 @@ Windows custom-titlebar dragging now posts `WM_NCLBUTTONDOWN / HTCAPTION` asynch
 - A manually reconned mission remains in the operation briefing until it relocates, at which point its recon intel is cleared. The mission is not reassigned as the next operation's automatic fallback while that manual intel remains.
 - Manual recon can only be used once per operation. The map button disables after use and the service rejects duplicate attempts.
 - Regression suite: 122 tests passing in the development environment; Windows UI, live PostgreSQL, and Discord delivery still require manual validation.
+
+
+## v10.0.29 operation map readability and recon availability
+
+- Reworked plot details and mission briefing into clearer cards with shorter, grouped status information. The briefing is driven by operation-scoped AUTO, MANUAL, and unresolved objective records rather than a duplicate list of plot reports.
+- Renamed the OPERATIONS toolbar action to OPERATION HISTORY and replaced the plain message box with a selectable history window and a detail panel.
+- The request-to-join button is disabled for users already assigned to the active operation; the service also rejects join requests from participants.
+- Recon buttons display why an action is unavailable, including no active operation, a missing/invalid selected plot, a consumed manual recon, no unused Mission Bank entry, or no eligible neutral plot. A short recon guide explains costs and what each recon type reveals.
+- Manual recon can allocate an unused Mission Bank template added after the operation began, placing it on an unoccupied neutral plot adjacent to LSH. The selected plot remains only the recon action location.
+- Regression suite: 122 automated tests pass. Windows UI and live database behavior should still be verified before release.
+
+
+## v10.0.30 canonical mission lifecycle
+
+- Operation map markers, briefing text, and operation-start Discord announcements now share the same selection rules: one AUTO, one carried MANUAL, and any completed missions still awaiting conquest/extraction. Unused bank candidates are not drawn as active map missions.
+- Manual recon creates a mission instance from the selected or randomly allocated Mission Bank template, but keeps it hidden until the next operation. It remains the single carried manual mission until relocation succeeds.
+- Successful MANUAL relocation deactivates the mission in place and retires its Mission Bank template; it is not moved to another plot or recreated under the same template. Successful AUTO relocation still moves the mission to an eligible neutral plot. A mission that relocated in the current operation is excluded from recon allocation until a later operation.
+- Completed missions remain in briefing while conquest or extraction is pending. Once both are complete, the active map copy is removed.
+- Added a designed MANUAL RECON SUCCESS dialog showing the selected mission, 1 BP cost, and next-operation timing.
+- Migration 14 adds operation-scoped manual-template selection and deactivates legacy duplicate active manual placements.

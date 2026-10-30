@@ -18,7 +18,7 @@ from datetime import datetime
 from PIL import Image, ImageSequence
 
 APP_NAME = "LSH DATA BANK"
-BUILD = "10.0.28"
+BUILD = "10.0.47"
 
 
 
@@ -113,6 +113,392 @@ def apply_window_icon(window):
         except tk.TclError:
             # Some platforms/window managers do not support .ico files.
             pass
+
+
+class CRTDisplayEffect:
+    """Click-through CRT raster and application-wide phosphor color themes."""
+    COLOR_KEY = "#ff00ff"
+    PALETTES = {
+        "Classic Green": dict(BG="#070B09", PANEL="#0D1511", PANEL_LIGHT="#111E17", GREEN="#54F5A1", GREEN_DIM="#2D9B69", CYAN="#54DDF5", WHITE="#D9E7DE", MUTED="#779587", YELLOW="#F0CA70", RED="#FF6868", FIELD_VALUE="#D9E7DE", line="#07110B", glow="#244B32", roll="#8CFFB0", trail="#4DBB78"),
+        "Amber Terminal": dict(BG="#100A04", PANEL="#211307", PANEL_LIGHT="#321D0A", GREEN="#FFBD59", GREEN_DIM="#B87528", CYAN="#FFE0A1", WHITE="#FFF0D6", MUTED="#B99A72", YELLOW="#FFE16B", RED="#FF7468", FIELD_VALUE="#FFF0D6", line="#1A0F05", glow="#63390F", roll="#FFF0B0", trail="#E9A447"),
+        "Ice Blue": dict(BG="#050C12", PANEL="#0A1923", PANEL_LIGHT="#102633", GREEN="#75DFFF", GREEN_DIM="#3186A5", CYAN="#A9F1FF", WHITE="#E0F7FF", MUTED="#779EAE", YELLOW="#F6D77A", RED="#FF788C", FIELD_VALUE="#E0F7FF", line="#06121A", glow="#16465B", roll="#D2FAFF", trail="#51BBD8"),
+        "Violet Neon": dict(BG="#0C0612", PANEL="#190D22", PANEL_LIGHT="#271335", GREEN="#D6A0FF", GREEN_DIM="#8B55B7", CYAN="#8DEBFF", WHITE="#F1E3FF", MUTED="#A58BB7", YELLOW="#F9D27C", RED="#FF779D", FIELD_VALUE="#F1E3FF", line="#100817", glow="#422054", roll="#F4D8FF", trail="#AD69D8"),
+        "Cyberpunk": dict(BG="#100611", PANEL="#1E0A20", PANEL_LIGHT="#30102F", GREEN="#FF65D4", GREEN_DIM="#B43D91", CYAN="#58F4FF", WHITE="#FFE7F9", MUTED="#B58AAE", YELLOW="#F8E56B", RED="#FF625F", FIELD_VALUE="#FFE7F9", line="#14071A", glow="#532052", roll="#FFF0FC", trail="#F05CCB"),
+        "Ruby Phosphor": dict(BG="#100506", PANEL="#210A0D", PANEL_LIGHT="#341116", GREEN="#FF7785", GREEN_DIM="#B33C4C", CYAN="#FFB3C1", WHITE="#FFE8EB", MUTED="#B88A91", YELLOW="#FFD477", RED="#FF514F", FIELD_VALUE="#FFE8EB", line="#18070A", glow="#5C1725", roll="#FFDDE3", trail="#E6536B"),
+        "Monochrome": dict(BG="#08090A", PANEL="#141618", PANEL_LIGHT="#202326", GREEN="#E7ECEF", GREEN_DIM="#8D969D", CYAN="#C1D8E5", WHITE="#FFFFFF", MUTED="#9CA7AE", YELLOW="#F2D58A", RED="#FF7777", FIELD_VALUE="#FFFFFF", line="#090B0D", glow="#343B40", roll="#FFFFFF", trail="#AEBBC3"),
+    }
+    THEME_KEYS = ("BG", "PANEL", "PANEL_LIGHT", "GREEN", "GREEN_DIM", "CYAN", "WHITE", "MUTED", "YELLOW", "RED", "FIELD_VALUE")
+
+    def __init__(self, root):
+        self.root, self.enabled, self.animations = root, False, True
+        self.palette = "Classic Green"
+        self.overlay = self.canvas = None
+        self._last_size = None
+        self._roll_y = 0
+        self._roll_items = []
+        self._after_id = None
+        self._foreground_hwnd = None
+        self._active_target = None
+        self._last_overlay_geometry = None
+        self._bound_windows = set()
+        self._last_window_scan = 0.0
+        if sys.platform == "win32": self._create_overlay()
+
+    def _create_overlay(self):
+        try:
+            overlay = tk.Toplevel(self.root)
+            overlay.withdraw(); overlay.overrideredirect(True)
+            overlay.configure(bg=self.COLOR_KEY)
+            overlay.attributes("-topmost", True); overlay.attributes("-transparentcolor", self.COLOR_KEY)
+            canvas = tk.Canvas(overlay, bg=self.COLOR_KEY, bd=0, highlightthickness=0, relief="flat", takefocus=False)
+            canvas.pack(fill="both", expand=True); overlay.update_idletasks()
+            hwnd = int(overlay.winfo_id()); user32 = ctypes.windll.user32
+            get_long, set_long = user32.GetWindowLongPtrW, user32.SetWindowLongPtrW
+            get_long.argtypes=[ctypes.c_void_p,ctypes.c_int]; get_long.restype=ctypes.c_ssize_t
+            set_long.argtypes=[ctypes.c_void_p,ctypes.c_int,ctypes.c_ssize_t]; set_long.restype=ctypes.c_ssize_t
+            user32.GetAncestor.argtypes=[ctypes.c_void_p,ctypes.c_uint]; user32.GetAncestor.restype=ctypes.c_void_p
+            user32.SetLayeredWindowAttributes.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_ubyte,ctypes.c_uint]
+            hwnd=user32.GetAncestor(hwnd,2) or hwnd
+            # WS_EX_LAYERED | TRANSPARENT | TOOLWINDOW | NOACTIVATE
+            set_long(hwnd,-20,get_long(hwnd,-20) | 0x00080000 | 0x00000020 | 0x00000080 | 0x08000000)
+            user32.SetLayeredWindowAttributes(hwnd,0x00FF00FF,82,0x00000003)
+            self.overlay, self.canvas = overlay, canvas
+            self._bind_toplevel_events()
+            # Polling is only a safety net for focus changes. Movement/resize is
+            # event-driven, so the filter follows a dragged window immediately.
+            self._after_id = self.root.after(400, self._tick)
+        except (tk.TclError,AttributeError,OSError): self.overlay=self.canvas=None
+
+    def _bind_toplevel_events(self):
+        """Bind geometry/focus events once per app window for immediate tracking."""
+        try:
+            windows = self._all_toplevels()
+        except tk.TclError:
+            return
+        for window in windows:
+            if window is self.overlay:
+                continue
+            key = id(window)
+            if key in self._bound_windows:
+                continue
+            try:
+                window.bind("<Configure>", self._on_window_configure, add="+")
+                window.bind("<FocusIn>", self._on_window_focus, add="+")
+                window.bind("<Map>", self._on_window_focus, add="+")
+                self._bound_windows.add(key)
+            except tk.TclError:
+                pass
+
+    def _window_is_foreground(self, window):
+        if sys.platform != "win32":
+            return True
+        try:
+            user32 = ctypes.windll.user32
+            user32.GetForegroundWindow.restype = ctypes.c_void_p
+            user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+            user32.GetAncestor.restype = ctypes.c_void_p
+            foreground = user32.GetForegroundWindow()
+            if not foreground:
+                return False
+            fg_root = user32.GetAncestor(foreground, 2) or foreground
+            hwnd = int(window.winfo_id())
+            window_root = user32.GetAncestor(hwnd, 2) or hwnd
+            return window_root == fg_root
+        except (AttributeError, OSError, tk.TclError, ValueError):
+            return False
+
+    def _position_overlay(self, target):
+        """Move the click-through overlay to a target without forcing a redraw."""
+        if not self.enabled or self.overlay is None or target is None or target is self.overlay:
+            return
+        try:
+            if not target.winfo_exists() or not target.winfo_viewable():
+                return
+            x, y = target.winfo_rootx(), target.winfo_rooty()
+            width, height = target.winfo_width(), target.winfo_height()
+            if width <= 1 or height <= 1:
+                return
+            geometry = (id(target), x, y, width, height, self.palette)
+            if geometry == self._last_overlay_geometry:
+                return
+            # A geometry update is needed for either movement or resize. It is
+            # deliberately the only native reposition call (no duplicate Win32 call).
+            self.overlay.geometry(f"{width}x{height}+{x}+{y}")
+            if not self.overlay.winfo_viewable():
+                self.overlay.deiconify()
+            size = (id(target), width, height, self.palette)
+            if size != self._last_size:
+                self._draw(width, height)
+                self._last_size = size
+            self._active_target = target
+            self._last_overlay_geometry = geometry
+        except tk.TclError:
+            self._last_overlay_geometry = None
+
+    def _on_window_configure(self, event):
+        """Only reposition for the selected target; never select on Configure.
+
+        Windows sends Configure events to an owned/root window while a separate
+        Toplevel is being moved. Treating those events as focus signals lets the
+        main window steal the CRT overlay mid-drag. Selection is exclusively
+        driven by FocusIn/Map and the foreground-window poll in _active_window.
+        """
+        try:
+            window = event.widget
+            if not self.enabled or window is self.overlay:
+                return
+            if window is self._active_target:
+                self._position_overlay(window)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _on_window_focus(self, event=None):
+        if not self.enabled:
+            return
+        try:
+            widget = event.widget if event is not None else None
+            if widget is None:
+                return
+            try:
+                window = widget.winfo_toplevel()
+            except tk.TclError:
+                return
+            if not isinstance(window, (tk.Tk, tk.Toplevel)):
+                return
+            if window is not self.overlay and self._window_is_foreground(window):
+                # FocusIn identifies the actual Tk top-level being interacted
+                # with. Keep it selected during subsequent owner Configure events.
+                self._active_target = window
+                self._position_overlay(window)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _all_toplevels(self):
+        """Recursively find all Tk top-levels, including nested/modal dialogs."""
+        result=[self.root]; seen=set()
+        def walk(widget):
+            try: children=widget.winfo_children()
+            except tk.TclError: return
+            for child in children:
+                if id(child) in seen: continue
+                seen.add(id(child))
+                if isinstance(child,tk.Toplevel): result.append(child)
+                walk(child)
+        walk(self.root)
+        return result
+
+    def _apply_ui_palette(self, name):
+        palette = self.PALETTES.get(name, self.PALETTES["Classic Green"])
+        # Map every known palette color back to its semantic role so switching
+        # palettes works repeatedly, not just from the original green theme.
+        color_roles = {}
+        for theme in self.PALETTES.values():
+            for role in self.THEME_KEYS:
+                color_roles.setdefault(theme[role].lower(), role)
+        # Legacy accent literals used by older command-window widgets map to
+        # semantic roles as well, so those controls change theme too.
+        color_roles.update({"#26382e": "PANEL_LIGHT", "#24553d": "GREEN_DIM"})
+        new = {role: palette[role] for role in self.THEME_KEYS}
+        globals().update(new)
+
+        # These modules keep their own constants. Update them too, so windows
+        # created AFTER changing the palette use the selected colors at creation.
+        module_aliases = {
+            "map_view": {"BG": "BACKGROUND", "WHITE": "TEXT", "FIELD_VALUE": "TEXT"},
+            "setup_wizard": {"BG": "BG"},
+        }
+        for module_name, aliases in module_aliases.items():
+            for loaded_name, module in tuple(sys.modules.items()):
+                if loaded_name == module_name or loaded_name.endswith("." + module_name):
+                    for role in self.THEME_KEYS:
+                        target_name = aliases.get(role, role)
+                        if hasattr(module, target_name):
+                            try:
+                                setattr(module, target_name, new[role])
+                            except (AttributeError, TypeError):
+                                pass
+
+        def recolor(widget):
+            try:
+                if isinstance(widget, tk.Canvas):
+                    for item in widget.find_all():
+                        cfg = widget.itemconfig(item)
+                        changes = {}
+                        for option in ("fill", "outline", "activefill", "activeoutline"):
+                            if option in cfg:
+                                current = str(cfg[option][-1]).lower()
+                                role = color_roles.get(current)
+                                if role:
+                                    changes[option] = new[role]
+                        if changes:
+                            try: widget.itemconfigure(item, **changes)
+                            except tk.TclError: pass
+                if isinstance(widget, tk.Text):
+                    for tag in widget.tag_names():
+                        try:
+                            cfg = widget.tag_configure(tag)
+                            changes = {}
+                            for option in ("foreground", "background"):
+                                if option in cfg:
+                                    role = color_roles.get(str(cfg[option][-1]).lower())
+                                    if role: changes[option] = new[role]
+                            if changes: widget.tag_configure(tag, **changes)
+                        except tk.TclError: pass
+                for option in ("bg", "background", "fg", "foreground", "activebackground",
+                               "activeforeground", "highlightbackground", "highlightcolor",
+                               "insertbackground", "selectbackground", "selectforeground",
+                               "disabledforeground", "troughcolor"):
+                    try:
+                        role = color_roles.get(str(widget.cget(option)).lower())
+                        if role: widget.configure(**{option: new[role]})
+                    except (tk.TclError, TypeError): pass
+                for child in widget.winfo_children(): recolor(child)
+            except tk.TclError:
+                pass
+
+        for top in self._all_toplevels():
+            recolor(top)
+        self._last_size = None
+
+    def configure(self, enabled=None, animations=None, palette=None):
+        if enabled is not None: self.enabled=bool(enabled)
+        if animations is not None: self.animations=bool(animations)
+        if palette in self.PALETTES:
+            changed=palette != self.palette; self.palette=palette
+            if changed: self._apply_ui_palette(palette); self._last_size=None
+        if not self.enabled and self.overlay is not None:
+            self._last_overlay_geometry = None
+            try: self.overlay.withdraw()
+            except tk.TclError: pass
+        elif self.enabled and self.overlay is None and sys.platform == "win32": self._create_overlay()
+
+    def _active_window(self):
+        if sys.platform == "win32":
+            try:
+                user32 = ctypes.windll.user32
+                user32.GetForegroundWindow.restype = ctypes.c_void_p
+                user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+                user32.GetAncestor.restype = ctypes.c_void_p
+                foreground = user32.GetForegroundWindow()
+                if foreground:
+                    fg_root = user32.GetAncestor(foreground, 2) or foreground
+                    if foreground == self._foreground_hwnd:
+                        cached = self._active_target
+                        try:
+                            if cached is not None and cached.winfo_exists() and cached.winfo_viewable() and cached is not self.overlay:
+                                hwnd = int(cached.winfo_id())
+                                root_hwnd = user32.GetAncestor(hwnd, 2) or hwnd
+                                if root_hwnd == fg_root:
+                                    return cached
+                        except (tk.TclError, OSError, ValueError):
+                            pass
+                    self._foreground_hwnd = foreground
+                    windows = self._all_toplevels()
+                    # First pass: exact native top-level match. The old code
+                    # accepted the root ancestor on its first pass, so the main
+                    # window often stole the overlay from Operations/Messages.
+                    for window in windows:
+                        if window is self.overlay:
+                            continue
+                        try:
+                            if not window.winfo_exists() or not window.winfo_viewable(): continue
+                            hwnd = int(window.winfo_id())
+                            if hwnd == foreground:
+                                self._active_target = window
+                                return window
+                        except (tk.TclError, OSError, ValueError):
+                            continue
+                    # Second pass: compare root HWNDs, preferring the most recently
+                    # focused top-level if several Tk wrappers share native ancestry.
+                    candidates = []
+                    for window in windows:
+                        if window is self.overlay:
+                            continue
+                        try:
+                            if not window.winfo_exists() or not window.winfo_viewable(): continue
+                            hwnd = int(window.winfo_id())
+                            root_hwnd = user32.GetAncestor(hwnd, 2) or hwnd
+                            if root_hwnd == fg_root:
+                                candidates.append(window)
+                        except (tk.TclError, OSError, ValueError):
+                            continue
+                    if candidates:
+                        self._active_target = candidates[-1]
+                        return self._active_target
+                    self._active_target = None
+                    return None
+            except (tk.TclError, AttributeError, OSError):
+                pass
+        try:
+            focused = self.root.focus_get()
+            return focused.winfo_toplevel() if focused is not None else self.root
+        except tk.TclError:
+            return self.root
+
+    def _draw(self,width,height):
+        if self.canvas is None: return
+        self.canvas.delete("crt")
+        self._roll_items = []
+        palette=self.PALETTES.get(self.palette,self.PALETTES["Classic Green"])
+        # Static scanlines are drawn only when the active window changes size.
+        for y in range(1,height,6):
+            self.canvas.create_line(0,y,width,y,fill=palette["line"],width=1,tags=("crt","scanlines"))
+        # Reuse the same five sweep lines on each animation frame.
+        for off,color,thick in ((-4,palette["glow"],3),(-2,palette["trail"],2),(0,palette["roll"],1),(2,palette["trail"],2),(4,palette["glow"],3)):
+            item=self.canvas.create_line(0,0,width,0,fill=color,width=thick,tags=("crt","rolling-line"))
+            self._roll_items.append((item,off))
+
+    def _tick(self):
+        try:
+            if not self.root.winfo_exists(): return
+            now = time.monotonic()
+            if now - self._last_window_scan >= 2.0:
+                self._bind_toplevel_events()
+                self._last_window_scan = now
+            if self.enabled and self.overlay is not None:
+                target=self._active_window()
+                if target is None or target is self.overlay:
+                    if self.overlay.winfo_viewable(): self.overlay.withdraw()
+                    self._last_overlay_geometry=None
+                else:
+                    # Do not call update_idletasks here: forcing a full layout pass
+                    # every frame caused visible flicker and slowed modal windows.
+                    try:
+                        x,y=target.winfo_rootx(),target.winfo_rooty()
+                        width,height=target.winfo_width(),target.winfo_height()
+                        target_key=id(target)
+                    except tk.TclError:
+                        target=None; width=height=0; target_key=None
+                    if target is not None and width>1 and height>1:
+                        self._position_overlay(target)
+                        if self.animations and self._roll_items:
+                            self._roll_y=(self._roll_y+4)%height
+                            for item,off in self._roll_items:
+                                yy=(self._roll_y+off)%height
+                                self.canvas.coords(item,0,yy,width,yy)
+                        elif self._roll_items:
+                            # Hide the moving shine without deleting/recreating items.
+                            for item,_off in self._roll_items:
+                                self.canvas.coords(item,0,-10,width,-10)
+                    elif self.overlay.winfo_viewable():
+                        self.overlay.withdraw()
+                        self._last_overlay_geometry=None
+            elif self.overlay is not None and self.overlay.winfo_viewable():
+                self.overlay.withdraw()
+                self._last_overlay_geometry=None
+            self._after_id=self.root.after(400,self._tick)
+        except tk.TclError:
+            self._after_id=None
+
+    def close(self):
+        if self._after_id is not None:
+            try: self.root.after_cancel(self._after_id)
+            except tk.TclError: pass
+            self._after_id=None
+        if self.overlay is not None:
+            try: self.overlay.destroy()
+            except tk.TclError: pass
+            self.overlay=self.canvas=None
 
 
 def ensure_main_window_in_taskbar(window, main=True, resizable=True):
@@ -582,167 +968,6 @@ def apply_custom_chrome(window, title, main=False, resizable=True):
     window.bind("<Alt-F4>", lambda _e: close_window())
     return bar
 
-
-def style_scrollbar(widget):
-    """Replace Tk's Windows-native scrollbar with a fully custom LSH canvas bar.
-
-    Classic Tk scrollbars can still inherit Windows' native rendering and ignore
-    their requested colors. Drawing the track and thumb on a Canvas makes the
-    appearance consistent in Python runs and packaged Windows builds.
-    """
-    old_bar = getattr(widget, "vbar", None)
-    frame = getattr(widget, "frame", None)
-    if old_bar is None or frame is None:
-        return
-
-    try:
-        old_bar.destroy()
-        bar = tk.Canvas(
-            frame, width=12, bg=BG, highlightthickness=0, bd=0,
-            relief="flat", cursor="arrow",
-        )
-        bar.pack(side="right", fill="y")
-        widget.vbar = bar
-
-        state = {"first": 0.0, "last": 1.0, "drag_y": None, "drag_first": 0.0}
-        thumb = {"top": 0.0, "bottom": 1.0}
-
-        def redraw(_event=None):
-            height = max(1, bar.winfo_height())
-            bar.delete("all")
-            bar.create_rectangle(0, 0, 12, height, fill=BG, outline=BG, tags="track")
-            if state["last"] - state["first"] >= 0.999:
-                top, bottom = 0, height
-            else:
-                min_thumb = min(28, height)
-                top = int(state["first"] * height)
-                bottom = max(top + min_thumb, int(state["last"] * height))
-                bottom = min(height, bottom)
-                top = max(0, min(top, bottom - min_thumb))
-            thumb["top"], thumb["bottom"] = top, bottom
-            # Narrow inset gives the scrollbar a deliberate terminal look.
-            bar.create_rectangle(3, top + 2, 9, max(top + 3, bottom - 2),
-                                 fill=GREEN_DIM, outline=GREEN_DIM, tags="thumb")
-
-        def set_thumb(first, last):
-            try:
-                state["first"] = float(first)
-                state["last"] = float(last)
-                redraw()
-            except (ValueError, tk.TclError):
-                pass
-
-        def move_to_pointer(event):
-            height = max(1, bar.winfo_height())
-            span = max(0.001, state["last"] - state["first"])
-            fraction = (event.y / height) - span / 2
-            widget.yview_moveto(max(0.0, min(1.0, fraction)))
-
-        def press(event):
-            if thumb["top"] <= event.y <= thumb["bottom"]:
-                state["drag_y"] = event.y
-                state["drag_first"] = state["first"]
-                bar.configure(cursor="hand2")
-            else:
-                height = max(1, bar.winfo_height())
-                if event.y < thumb["top"]:
-                    widget.yview_scroll(-1, "pages")
-                else:
-                    widget.yview_scroll(1, "pages")
-
-        def drag(event):
-            if state["drag_y"] is None:
-                return
-            height = max(1, bar.winfo_height())
-            delta = (event.y - state["drag_y"]) / height
-            widget.yview_moveto(max(0.0, min(1.0, state["drag_first"] + delta)))
-
-        def release(_event):
-            state["drag_y"] = None
-            bar.configure(cursor="arrow")
-
-        bar.configure(cursor="arrow")
-        bar.bind("<Configure>", redraw)
-        bar.bind("<Button-1>", press)
-        bar.bind("<B1-Motion>", drag)
-        bar.bind("<ButtonRelease-1>", release)
-        bar.bind("<Enter>", lambda _e: bar.itemconfigure("thumb", fill=GREEN, outline=GREEN))
-        bar.bind("<Leave>", lambda _e: bar.itemconfigure("thumb", fill=GREEN_DIM, outline=GREEN_DIM))
-        widget.configure(yscrollcommand=set_thumb)
-        bar.bind("<MouseWheel>", lambda e: widget.yview_scroll(int(-1 * (e.delta / 120)), "units"))
-        redraw()
-    except tk.TclError:
-        # A scrollbar styling failure must never prevent the archive from opening.
-        pass
-
-
-def create_themed_scrollbar(parent, widget, width=12):
-    """Create a themed vertical scrollbar for a Listbox, Text, or Canvas."""
-    bar = tk.Canvas(parent, width=width, bg=BG, highlightthickness=0, bd=0,
-                    relief="flat", cursor="arrow")
-    state = {"first": 0.0, "last": 1.0, "drag_y": None, "drag_first": 0.0}
-    thumb = {"top": 0, "bottom": 1}
-
-    def redraw(_event=None):
-        height = max(1, bar.winfo_height())
-        bar.delete("all")
-        bar.create_rectangle(0, 0, width, height, fill=BG, outline=BG)
-        if state["last"] - state["first"] >= 0.999:
-            top, bottom = 0, height
-        else:
-            minimum = min(28, height)
-            top = int(state["first"] * height)
-            bottom = max(top + minimum, int(state["last"] * height))
-            bottom = min(height, bottom)
-            top = max(0, min(top, bottom - minimum))
-        thumb["top"], thumb["bottom"] = top, bottom
-        bar.create_rectangle(3, top + 2, width - 3, max(top + 3, bottom - 2),
-                             fill=GREEN_DIM, outline=GREEN_DIM, tags="thumb")
-
-    def set_thumb(first, last):
-        try:
-            state["first"], state["last"] = float(first), float(last)
-            redraw()
-        except (ValueError, tk.TclError):
-            pass
-
-    def press(event):
-        if thumb["top"] <= event.y <= thumb["bottom"]:
-            state["drag_y"] = event.y
-            state["drag_first"] = state["first"]
-            bar.configure(cursor="hand2")
-        else:
-            widget.yview_scroll(-1 if event.y < thumb["top"] else 1, "pages")
-
-    def drag(event):
-        if state["drag_y"] is None:
-            return
-        height = max(1, bar.winfo_height())
-        delta = (event.y - state["drag_y"]) / height
-        widget.yview_moveto(max(0.0, min(1.0, state["drag_first"] + delta)))
-
-    def release(_event=None):
-        state["drag_y"] = None
-        bar.configure(cursor="arrow")
-
-    def jump_to_pointer(event):
-        height = max(1, bar.winfo_height())
-        span = max(0.001, state["last"] - state["first"])
-        widget.yview_moveto(max(0.0, min(1.0, event.y / height - span / 2)))
-
-    widget.configure(yscrollcommand=set_thumb)
-    bar.bind("<Configure>", redraw)
-    bar.bind("<Button-1>", press)
-    bar.bind("<B1-Motion>", drag)
-    bar.bind("<ButtonRelease-1>", release)
-    bar.bind("<Double-Button-1>", jump_to_pointer)
-    bar.bind("<MouseWheel>", lambda event: widget.yview_scroll(
-        int(-event.delta / 120) or (-1 if event.delta > 0 else 1), "units"))
-    bar.bind("<Enter>", lambda _event: bar.itemconfigure("thumb", fill=GREEN, outline=GREEN))
-    bar.bind("<Leave>", lambda _event: bar.itemconfigure("thumb", fill=GREEN_DIM, outline=GREEN_DIM))
-    return bar
-
-
 # ============================================================
 # THEMED MODAL WINDOWS
 # ============================================================
@@ -865,11 +1090,15 @@ class LSHForm:
         canvas.bind("<Configure>", _sync_form_scroll)
         def _form_mousewheel(event):
             if getattr(event, "delta", 0):
-                canvas.yview_scroll(int(-event.delta / 120) or (-1 if event.delta > 0 else 1), "units")
+                delta = int(event.delta)
+                units = int(-delta / 120) if abs(delta) >= 120 else (-1 if delta > 0 else 1 if delta < 0 else 0)
+                if units:
+                    canvas.yview_scroll(units, "units")
             elif getattr(event, "num", None) == 4:
                 canvas.yview_scroll(-1, "units")
             elif getattr(event, "num", None) == 5:
                 canvas.yview_scroll(1, "units")
+            return "break"
         self._form_scroll_bindings = []
         for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             funcid = self.dialog.bind(sequence, _form_mousewheel, add="+")
@@ -1421,11 +1650,15 @@ class TemplateBuilderForm:
 
         def scroll_content(event):
             if getattr(event, "delta", 0):
-                canvas.yview_scroll(int(-event.delta / 120) or (-1 if event.delta > 0 else 1), "units")
+                delta = int(event.delta)
+                units = int(-delta / 120) if abs(delta) >= 120 else (-1 if delta > 0 else 1 if delta < 0 else 0)
+                if units:
+                    canvas.yview_scroll(units, "units")
             elif getattr(event, "num", None) == 4:
                 canvas.yview_scroll(-1, "units")
             elif getattr(event, "num", None) == 5:
                 canvas.yview_scroll(1, "units")
+            return "break"
 
         self._template_scroll_bindings = []
         for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
@@ -2019,6 +2252,165 @@ def themed_notice(parent, title, message, warning=False):
     dialog.wait_window()
 
 
+def style_scrollbar(widget):
+    """Replace Tk's Windows-native scrollbar with a fully custom LSH canvas bar.
+
+    Classic Tk scrollbars can still inherit Windows' native rendering and ignore
+    their requested colors. Drawing the track and thumb on a Canvas makes the
+    appearance consistent in Python runs and packaged Windows builds.
+    """
+    old_bar = getattr(widget, "vbar", None)
+    frame = getattr(widget, "frame", None)
+    if old_bar is None or frame is None:
+        return
+
+    try:
+        old_bar.destroy()
+        bar = tk.Canvas(
+            frame, width=12, bg=BG, highlightthickness=0, bd=0,
+            relief="flat", cursor="arrow",
+        )
+        bar.pack(side="right", fill="y")
+        widget.vbar = bar
+
+        state = {"first": 0.0, "last": 1.0, "drag_y": None, "drag_first": 0.0}
+        thumb = {"top": 0.0, "bottom": 1.0}
+
+        def redraw(_event=None):
+            height = max(1, bar.winfo_height())
+            bar.delete("all")
+            bar.create_rectangle(0, 0, 12, height, fill=BG, outline=BG, tags="track")
+            if state["last"] - state["first"] >= 0.999:
+                top, bottom = 0, height
+            else:
+                min_thumb = min(28, height)
+                top = int(state["first"] * height)
+                bottom = max(top + min_thumb, int(state["last"] * height))
+                bottom = min(height, bottom)
+                top = max(0, min(top, bottom - min_thumb))
+            thumb["top"], thumb["bottom"] = top, bottom
+            # Narrow inset gives the scrollbar a deliberate terminal look.
+            bar.create_rectangle(3, top + 2, 9, max(top + 3, bottom - 2),
+                                 fill=GREEN_DIM, outline=GREEN_DIM, tags="thumb")
+
+        def set_thumb(first, last):
+            try:
+                state["first"] = float(first)
+                state["last"] = float(last)
+                redraw()
+            except (ValueError, tk.TclError):
+                pass
+
+        def move_to_pointer(event):
+            height = max(1, bar.winfo_height())
+            span = max(0.001, state["last"] - state["first"])
+            fraction = (event.y / height) - span / 2
+            widget.yview_moveto(max(0.0, min(1.0, fraction)))
+
+        def press(event):
+            if thumb["top"] <= event.y <= thumb["bottom"]:
+                state["drag_y"] = event.y
+                state["drag_first"] = state["first"]
+                bar.configure(cursor="hand2")
+            else:
+                height = max(1, bar.winfo_height())
+                if event.y < thumb["top"]:
+                    widget.yview_scroll(-1, "pages")
+                else:
+                    widget.yview_scroll(1, "pages")
+
+        def drag(event):
+            if state["drag_y"] is None:
+                return
+            height = max(1, bar.winfo_height())
+            delta = (event.y - state["drag_y"]) / height
+            widget.yview_moveto(max(0.0, min(1.0, state["drag_first"] + delta)))
+
+        def release(_event):
+            state["drag_y"] = None
+            bar.configure(cursor="arrow")
+
+        bar.configure(cursor="arrow")
+        bar.bind("<Configure>", redraw)
+        bar.bind("<Button-1>", press)
+        bar.bind("<B1-Motion>", drag)
+        bar.bind("<ButtonRelease-1>", release)
+        bar.bind("<Enter>", lambda _e: bar.itemconfigure("thumb", fill=GREEN, outline=GREEN))
+        bar.bind("<Leave>", lambda _e: bar.itemconfigure("thumb", fill=GREEN_DIM, outline=GREEN_DIM))
+        widget.configure(yscrollcommand=set_thumb)
+        bar.bind("<MouseWheel>", lambda e: widget.yview_scroll(int(-1 * (e.delta / 120)), "units"))
+        redraw()
+    except tk.TclError:
+        # A scrollbar styling failure must never prevent the archive from opening.
+        pass
+
+
+def create_themed_scrollbar(parent, widget, width=12):
+    """Create a themed vertical scrollbar for a Listbox, Text, or Canvas."""
+    bar = tk.Canvas(parent, width=width, bg=BG, highlightthickness=0, bd=0,
+                    relief="flat", cursor="arrow")
+    state = {"first": 0.0, "last": 1.0, "drag_y": None, "drag_first": 0.0}
+    thumb = {"top": 0, "bottom": 1}
+
+    def redraw(_event=None):
+        height = max(1, bar.winfo_height())
+        bar.delete("all")
+        bar.create_rectangle(0, 0, width, height, fill=BG, outline=BG)
+        if state["last"] - state["first"] >= 0.999:
+            top, bottom = 0, height
+        else:
+            minimum = min(28, height)
+            top = int(state["first"] * height)
+            bottom = max(top + minimum, int(state["last"] * height))
+            bottom = min(height, bottom)
+            top = max(0, min(top, bottom - minimum))
+        thumb["top"], thumb["bottom"] = top, bottom
+        bar.create_rectangle(3, top + 2, width - 3, max(top + 3, bottom - 2),
+                             fill=GREEN_DIM, outline=GREEN_DIM, tags="thumb")
+
+    def set_thumb(first, last):
+        try:
+            state["first"], state["last"] = float(first), float(last)
+            redraw()
+        except (ValueError, tk.TclError):
+            pass
+
+    def press(event):
+        if thumb["top"] <= event.y <= thumb["bottom"]:
+            state["drag_y"] = event.y
+            state["drag_first"] = state["first"]
+            bar.configure(cursor="hand2")
+        else:
+            widget.yview_scroll(-1 if event.y < thumb["top"] else 1, "pages")
+
+    def drag(event):
+        if state["drag_y"] is None:
+            return
+        height = max(1, bar.winfo_height())
+        delta = (event.y - state["drag_y"]) / height
+        widget.yview_moveto(max(0.0, min(1.0, state["drag_first"] + delta)))
+
+    def release(_event=None):
+        state["drag_y"] = None
+        bar.configure(cursor="arrow")
+
+    def jump_to_pointer(event):
+        height = max(1, bar.winfo_height())
+        span = max(0.001, state["last"] - state["first"])
+        widget.yview_moveto(max(0.0, min(1.0, event.y / height - span / 2)))
+
+    widget.configure(yscrollcommand=set_thumb)
+    bar.bind("<Configure>", redraw)
+    bar.bind("<Button-1>", press)
+    bar.bind("<B1-Motion>", drag)
+    bar.bind("<ButtonRelease-1>", release)
+    bar.bind("<Double-Button-1>", jump_to_pointer)
+    bar.bind("<MouseWheel>", lambda event: widget.yview_scroll(
+        int(-event.delta / 120) or (-1 if event.delta > 0 else 1), "units"))
+    bar.bind("<Enter>", lambda _event: bar.itemconfigure("thumb", fill=GREEN, outline=GREEN))
+    bar.bind("<Leave>", lambda _event: bar.itemconfigure("thumb", fill=GREEN_DIM, outline=GREEN_DIM))
+    return bar
+
 # ============================================================
 # MAIN APPLICATION
 # ============================================================
@@ -2052,6 +2444,16 @@ class LSHApplication:
 
         self.setup_fonts()
         self.build_interface()
+        self.crt_effect = CRTDisplayEffect(self.root)
+        try:
+            display_preferences = load_app_preferences()
+            self.crt_effect.configure(
+                enabled=display_preferences.get("crt_filter", False),
+                animations=display_preferences.get("crt_animations", True),
+                palette=display_preferences.get("crt_palette", "Classic Green"),
+            )
+        except Exception:
+            self.crt_effect.configure(enabled=False)
         self.update_storage_status()
 
         # Ensure command entry gets focus and is enabled when main window gains focus
@@ -3421,20 +3823,41 @@ class LSHApplication:
             values = themed_form(
                 self.root,
                 "Application Preferences",
-                "Choose local startup and credential behavior for this Windows account.",
+                "Startup, credentials, and optional CRT display effects for this Windows account.",
                 [
                     {"key": "auto_connect", "label": "Auto-connect to database at startup",
                      "type": "checkbox", "default": preferences["auto_connect"]},
                     {"key": "remember_login", "label": "Remember login",
                      "help": "Uses Windows Credential Manager for the password.",
                      "type": "checkbox", "default": preferences["remember_login"]},
+                    {"key": "crt_filter", "label": "Enable tube-TV / CRT filter",
+                     "help": "Applies scanlines and a full interface color theme across LSH windows. Windows only.",
+                     "type": "checkbox", "default": preferences.get("crt_filter", False)},
+                    {"key": "crt_palette", "label": "Phosphor color palette",
+                     "help": "Changes panels, backgrounds, accents, text, scanlines, and animated phosphor shine together.",
+                     "type": "choice", "options": list(CRTDisplayEffect.PALETTES),
+                     "default": preferences.get("crt_palette", "Classic Green")},
+                    {"key": "crt_animations", "label": "Animate phosphor shine",
+                     "help": "Adds a soft, moving colored refresh glow. Disable for a static filter.",
+                     "type": "checkbox", "default": preferences.get("crt_animations", True)},
                 ],
-                width=600,
-                height=430,
+                width=620,
+                height=520,
             )
             if values is None:
                 return
-            save_app_preferences(auto_connect=values["auto_connect"])
+            save_app_preferences(
+                auto_connect=values["auto_connect"],
+                crt_filter=values["crt_filter"],
+                crt_animations=values["crt_animations"],
+                crt_palette=values["crt_palette"],
+            )
+            if hasattr(self, "crt_effect"):
+                self.crt_effect.configure(
+                    enabled=values["crt_filter"],
+                    animations=values["crt_animations"],
+                    palette=values["crt_palette"],
+                )
             if not values["remember_login"]:
                 save_remembered_login(
                     preferences["saved_username"], "", False
@@ -4522,11 +4945,21 @@ class LSHApplication:
     def close_application(self):
         self.stop_typewriter()
         try:
+            if getattr(self, "crt_effect", None):
+                self.crt_effect.close()
+        except Exception:
+            pass
+        try:
             if self.current_user and self.db:
                 OperationService(self.db).mark_offline(self.current_user["id"])
         except Exception:
             pass
 
+        try:
+            if self.db:
+                self.db.close()
+        except Exception:
+            pass
         try:
             self.root.destroy()
         except tk.TclError:
