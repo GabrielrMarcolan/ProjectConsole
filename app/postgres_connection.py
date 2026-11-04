@@ -30,18 +30,49 @@ def _preferences_path():
 def load_app_preferences():
     path = _preferences_path()
     if not path.is_file():
-        return {"auto_connect": False, "remember_login": False, "saved_username": "", "crt_filter": False, "crt_animations": True, "crt_palette": "Classic Green"}
+        return {
+            "auto_connect": False, "remember_login": False, "saved_username": "",
+            "crt_filter": False, "crt_animations": True,
+            "crt_palette": "Classic Green", "custom_themes": {},
+        }
     try:
         values = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError("Application preferences could not be read.") from exc
+    custom_themes = values.get("custom_themes", {})
+    if not isinstance(custom_themes, dict):
+        custom_themes = {}
+    theme_color_keys = {"bg", "panel", "accent", "text", "muted", "line", "button"}
+    valid_custom_themes = {}
+    for name, theme in custom_themes.items():
+        if (
+            not isinstance(name, str) or not name.strip()
+            or name in {"Classic Green", "Amber Terminal", "Ice Blue", "Violet Neon",
+                        "Cyberpunk", "Ruby Phosphor", "Monochrome"}
+            or not isinstance(theme, dict) or set(theme) != theme_color_keys
+            or not all(
+                isinstance(color, str) and len(color) == 7
+                and color.startswith("#")
+                and all(character in "0123456789abcdefABCDEF" for character in color[1:])
+                for color in theme.values()
+            )
+        ):
+            continue
+        valid_custom_themes[name.strip()] = dict(theme)
+    palette = str(values.get("crt_palette", "Classic Green"))
+    if palette not in {
+        "Classic Green", "Amber Terminal", "Ice Blue", "Violet Neon",
+        "Cyberpunk", "Ruby Phosphor", "Monochrome",
+    } and palette not in valid_custom_themes:
+        palette = "Classic Green"
     return {
         "auto_connect": bool(values.get("auto_connect", False)),
         "remember_login": bool(values.get("remember_login", False)),
         "saved_username": str(values.get("saved_username", "")),
         "crt_filter": bool(values.get("crt_filter", False)),
         "crt_animations": bool(values.get("crt_animations", True)),
-        "crt_palette": str(values.get("crt_palette", "Classic Green")) if str(values.get("crt_palette", "Classic Green")) in {"Classic Green", "Amber Terminal", "Ice Blue", "Violet Neon", "Cyberpunk", "Ruby Phosphor", "Monochrome"} else "Classic Green",
+        "crt_palette": palette,
+        "custom_themes": valid_custom_themes,
     }
 
 
@@ -315,6 +346,20 @@ class PostgreSQLConnectionError(RuntimeError):
 
 def _connection_error_detail(exc, sslrootcert=""):
     message = str(exc).lower()
+    sqlstate = getattr(exc, "sqlstate", "") or ""
+    if sqlstate == "28P01":
+        return "PostgreSQL rejected the database password for the configured username. Update the saved connection password."
+    if sqlstate == "3D000":
+        return "The configured PostgreSQL database does not exist. Check the database name."
+    if sqlstate == "28000":
+        return "PostgreSQL rejected the configured database account or its access rules."
+    if sqlstate == "42501":
+        return (
+            "PostgreSQL accepted the connection, but the database account lacks permission "
+            "for an application operation. Check schema USAGE/CREATE privileges and table grants."
+        )
+    if sqlstate.startswith("08"):
+        return "The PostgreSQL connection was interrupted. Check the server and network route."
     if "does not match" in message or "hostname" in message or "host name" in message:
         return (
             "The server certificate name does not match the configured host. Use "
@@ -340,8 +385,8 @@ def _connection_error_detail(exc, sslrootcert=""):
         )
     if "timeout" in message or "timed out" in message:
         return "Connection timed out. Verify Tailscale is connected and the host allows TCP 5432."
-    if "password authentication failed" in message:
-        return "PostgreSQL rejected the username or password."
+    if "password authentication failed" in message or "senha falhou" in message:
+        return "PostgreSQL rejected the database password for the configured username. Update the saved connection password."
     if "no pg_hba.conf entry" in message:
         return "PostgreSQL host access rules do not allow this client."
     return "Check that PostgreSQL is running and listening on the configured host and port."

@@ -4,7 +4,7 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parent
-APP = ROOT / "app" / "main.py"
+APP = ROOT / "app" / "qt_main.py"
 INSTALLER = ROOT / "LSH-Installer.iss"
 
 
@@ -26,7 +26,7 @@ def main() -> int:
     print(f"Application version: {app_version}")
     print(f"Installer version:   {setup_version}")
     if app_version != setup_version:
-        print("VERSION CHECK FAILED: update BUILD in app/main.py and AppVersion in LSH-Installer.iss to match.")
+        print("VERSION CHECK FAILED: update QT_BUILD in app/qt_main.py and AppVersion in LSH-Installer.iss to match.")
         return 1
     print("Version check passed.")
     return 0

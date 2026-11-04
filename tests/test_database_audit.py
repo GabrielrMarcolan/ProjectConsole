@@ -82,6 +82,50 @@ class AuditApiTests(unittest.TestCase):
         self.assertEqual(rows[0]["actor_id"], self.user_id)
         self.assertEqual(rows[0]["object_id"], document_id)
 
+    def test_typed_document_and_record_can_share_one_transaction(self):
+        document_id = None
+        with self.assertRaisesRegex(ValueError, "Invalid rank"):
+            with self.db.connect() as con:
+                document_id = self.db.create_document(
+                    "Atomic typed document",
+                    "PERSONNEL",
+                    "PESQUISA",
+                    1,
+                    "body",
+                    self.user_id,
+                    connection=con,
+                )
+                self.db.add_personnel(
+                    document_id, "P-001", "Test Subject", "PESQUISA",
+                    "INVALID", "notes", self.user_id, connection=con,
+                )
+
+        self.assertIsNone(self.db.get_document(document_id))
+        self.assertFalse(any(
+            row["object_id"] == document_id
+            for row in self._audit_rows("DOCUMENT_CREATE")
+        ))
+
+    def test_document_listing_can_be_bounded_for_the_qt_table(self):
+        for index in range(3):
+            self.db.create_document(
+                f"Bounded document {index}",
+                "GENERAL",
+                "GENERAL",
+                1,
+                "body",
+                self.user_id,
+            )
+
+        user = self.db.authenticate("operator", "a-secure-password")
+        rows = self.db.list_documents(user, limit=2)
+
+        self.assertEqual(len(rows), 2)
+        self.assertEqual([row["title"] for row in rows], [
+            "Bounded document 2",
+            "Bounded document 1",
+        ])
+
     def test_admin_user_is_registered_and_creation_is_audited(self):
         users = [dict(user) for user in self.db.list_users()]
         self.assertTrue(any(user["id"] == self.user_id and user["role"] == "ADMIN" for user in users))

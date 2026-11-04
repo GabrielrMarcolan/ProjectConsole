@@ -4,7 +4,7 @@
 
 ## Current build status
 
-**Version: 10.1.5 — WORK IN PROGRESS.** CRT filter now uses denser raster scanlines, subtle glass-edge/vignette cues, sparse chroma fringe, and lightweight intermittent VHS tracking/noise bands. Animation is disabled when the filter is off and updates only small overlay regions while enabled. PostgreSQL connections use a pool when available, with a direct-connection fallback for compatibility; the Operations Map refreshes every 30 seconds to reduce remote database traffic. MOON operators receive normal operation BP while remaining hidden from other users’ BP lists. Each operation briefing is limited to one AUTO mission, at most one carried MANUAL mission, plus completed missions that still have conquest/extraction pending. AUTO missions can relocate between eligible neutral plots, and the relocated AUTO instance remains the operation's one AUTO mission rather than spawning an extra copy. Legacy extra active, incomplete placements are normalized at operation start. Manual recon costs 1 BP and creates a hidden mission instance from an administrator-selected or randomly chosen Mission Bank template. A blue manual-recon ping remains visible on the selected mission plot for the rest of that operation, while its details stay hidden until the next operation. The manual instance stays in briefings until relocation succeeds, then is deactivated and disappears; its reusable Mission Bank template remains available for a future manual recon. Completing missions is administrator-only and costs 0 BP; completed missions stay on their original plot until conquest and extraction are resolved. Conquest is automatic after mission completion and spends the configured conquer BP; extraction uses its configured BP cost. v10.0.36 adds themed confirmation/review windows for close operation, join requests, leave operation, mission completion, conquest, and extraction. v10.0.49 prevents owner-window Configure events from taking the CRT overlay away from a focused child window; v10.0.46 reduces CRT overlay work by caching the active window, moving the overlay only when geometry changes, reusing scanline/shine canvas items, and checking at 200 ms rather than 70 ms. Chat polling is now every 10 seconds, presence updates every 30 seconds, and conversation opening reuses cached list data to reduce blocking remote database calls.
+**Version: 10.2.8 — WORK IN PROGRESS.** The Windows build launches the PySide6 interface. PostgreSQL authentication and database requests use worker threads. The Qt app includes document/templates and trash, Operations/Admin Map workspace views, operation and squad workflows, messages, resources/arsenal, campaign and mission administration, audit log and Discord webhook settings. Seven built-in palettes and persistent custom themes are available; the tube-TV CRT tint follows the selected theme and the tracking band is translucent. The app has an in-window title bar and status bar. Console help is grouped by navigation, archive, and system commands. Operations history opens in a separate dialog, and player operation BP is distinguished from persistent NPC BP reserves. The Overview page includes an unread notification count and recent notification preview. Messages use a searchable conversation list and sender-aligned chat bubbles; notifications use an inbox/detail layout. Map information panes wrap and resize to selected territory content. Document commands support lookup by ID, title, legacy filename, or template number, filtered listings, typed creation, restore, and template-based structured records. Template creation/editing includes a guided field builder, body fields, sample preview, choice options, defaults, required fields, and indentation. Administrators can import legacy `.txt` archives from the Documents page; already-migrated documents/templates remain in the shared database, subject to access rules. Login remembering uses Windows Credential Manager. The legacy Tk interface and its console easter eggs remain in `app/main.py` and `app/map_view.py` as references. Existing PostgreSQL schema, data, and service-layer rules are retained.
 
 Mission authoring now has four Portuguese danger levels (BAIXO, MÉDIO, ALTO, ALTÍSSIMO), a reusable Enemy Register with a quantity per selected entry, and optional Discord image/thumbnail URLs. The player webhook uses a CCTV-style embed based on the supplied example; the developer webhook gets a separate status summary. Operation-start announcements use the same canonical operation briefing as the map: one AUTO mission, at most one carried MANUAL mission, and unresolved completed objectives, with messages split into Discord-valid batches and attendees’ combined Resources/Data totals. Operation start now disables its button while the dialog is open and while an operation is active. NPCs can be selected as operation leaders, and operation attendance is a plain all-active-users checkbox list plus a leader selector.
 
@@ -13,10 +13,10 @@ Migration 12 adds online-presence heartbeats and a template binding on active pl
 ## Run from source
 
 ```bash
-python app/main.py
+python app/qt_main.py
 ```
 
-Install `requirements.txt` first. Production uses PostgreSQL as its only storage backend. Existing local SQLite files are left untouched and are not imported.
+Install `requirements.txt` first. Production uses PostgreSQL as its only storage backend. Existing local SQLite files are left untouched and are not imported. `app/main.py` remains the legacy Tk interface during the staged PySide6 migration.
 
 ## Code layout
 
@@ -27,6 +27,7 @@ Install `requirements.txt` first. Production uses PostgreSQL as its only storage
 - `app/map_view.py` contains the interactive plot map and mission/operation screens.
 - `app/postgres_connection.py` contains PostgreSQL settings and connectivity checks.
 - `app/setup_wizard.py` collects connection details and stores the password in Windows Credential Manager.
+- `app/qt_main.py`, `app/qt_app.py`, and `app/qt_auth.py` provide the shipped PySide6 interface and asynchronous database/authentication bridge.
 - `tests/` groups regression tests by database, form, and connection behavior.
 
 ## Database schema updates
@@ -43,7 +44,7 @@ python -m unittest discover -s tests
 
 ## TTRPG operations map
 
-**The operations/map feature is a work in progress; its rules and interface may change between releases.** Use `OPERATION` to open the map, mission reports, operation controls, squads, and messages. `MESSAGES` opens the same direct/group/squad messenger from the main console. `MAP` is shown in `HELP` only to administrators and opens the separate territory-authoring map. `PREFERENCES` configures startup database connection and remembered login. Only administrators can change plots, mission content, settings, and intervention quantity.
+**The operations/map feature is a work in progress; its rules and interface may change between releases.** The Qt app provides separate Operations and Admin Map windows, map image overlays, zoom/pan, territory actions, admin polygon authoring, and administrative territory controls. Operation setup, mission bank, squads, messages, and campaign controls are available from their workspace pages. Only administrators can change plots, mission content, settings, and intervention quantity.
 
 The administrator draws plots over `img\example_map.png`; new plots get sequential number names, and successful conquest renames a plot to its mission title when available. Use the mouse wheel for responsive cursor-centered zoom (including zooming well below the initial fit), drag the map with the left, middle, or right mouse button, mold starter/existing boundaries by dragging vertices, and right-click a boundary to add a vertex. The map uses saved RGB/hex palette colors, with selection highlighted pink; saved colors can be deleted from the palette. Automatic neighbors are inferred from boundaries up to seven image pixels apart; **MANUAL NEIGHBORS** in Admin Map can add or remove explicit adjacency links.
 
@@ -79,7 +80,7 @@ The distributable files are generated in `dist\`:
 - `LSH-Setup.exe` installs the application and creates Start Menu and optional desktop shortcuts.
 - Setup retains the stable LSH installer identity and previous install directory, so upgrades uninstall/replace the existing installation instead of registering a second app.
 
-Install the Python dependencies and Inno Setup 6, then double-click `build.bat` (or run it from a terminal). It runs `check_version.py` to verify that `BUILD` in `app/main.py` matches `AppVersion` in `LSH-Installer.iss`, runs the tests, rebuilds `dist\LSH.exe` with PyInstaller, and then compiles `dist\LSH-Setup.exe` with Inno Setup 6. It deletes stale output files first and fails unless both fresh outputs exist. The compiler is searched for in the standard 32-bit, 64-bit, per-user, and `PATH` locations. If the script stops at the Inno Setup check, install Inno Setup 6 from https://jrsoftware.org/isdl.php. This build is still WIP; passing tests does not replace testing the GUI and installer on Windows.
+Install the Python dependencies and Inno Setup 6, then double-click `build.bat` (or run it from a terminal). It runs `check_version.py` to verify that `BUILD` in `app/qt_main.py` matches `AppVersion` in `LSH-Installer.iss`, runs the tests, rebuilds `dist\LSH.exe` with PyInstaller, and then compiles `dist\LSH-Setup.exe` with Inno Setup 6. It deletes stale output files first and fails unless both fresh outputs exist. The compiler is searched for in the standard 32-bit, 64-bit, per-user, and `PATH` locations. If the script stops at the Inno Setup check, install Inno Setup 6 from https://jrsoftware.org/isdl.php. This build is still WIP; passing tests does not replace testing the GUI and installer on Windows.
 
 To install Python dependencies first:
 
@@ -93,18 +94,18 @@ Build the application **and installer** from the project root on Windows with:
 build.bat
 ```
 
-Expected fresh outputs are `dist\LSH.exe` and `dist\LSH-Setup.exe`. Do not distribute an old Setup if the build fails. Increment `BUILD` in `app/main.py` and `AppVersion` in `LSH-Installer.iss` together for a release; `check_version.py` enforces the match.
+Expected fresh outputs are `dist\LSH.exe` and `dist\LSH-Setup.exe`. Do not distribute an old Setup if the build fails. Increment `BUILD` in `app/qt_main.py` and `AppVersion` in `LSH-Installer.iss` together for a release; `check_version.py` enforces the match.
 
 ## PostgreSQL connection
 
-On first launch, run `DATABASE CONNECT` to open the setup dialog. The host, port, database, username, and TLS mode are prefilled with the shared server defaults. The supplied `root.crt` is bundled with the app and copied into per-user app data; PostgreSQL uses the CA bundled with the running app to avoid stale or inaccessible saved paths. If this Windows account already has the database password in Credential Manager, the wizard retrieves it locally; otherwise enter it once and choose **CONNECT & SAVE**. The wizard tests TCP reachability, TLS/database access, and schema creation permission before saving. Non-secret settings are stored in app data and the password in Windows Credential Manager. `PREFERENCES` can enable automatic database connection at startup and remembered operator login; remembered passwords are stored in Windows Credential Manager, never in the preferences file or either executable.
+On first launch, choose **DATABASE CONNECTION SETTINGS** on the Qt login screen. Enter the PostgreSQL host, port, database, username, and password. The supplied `root.crt` is bundled with the app; the password is saved in Windows Credential Manager and connection details are stored in per-user app data. Remembered operator credentials are also stored in Windows Credential Manager. The Console tab includes seven palettes and the persistent CRT display toggle.
 
 On PowerShell, set the variables for the current process before starting the app:
 
 ```powershell
 $env:LSH_DATABASE_URL = "postgresql://USER:PASSWORD@HOST:5432/DATABASE"
 $env:LSH_DATABASE_SSLMODE = "verify-full"
-python app/main.py
+python app/qt_main.py
 ```
 
 If the provider gives you a CA bundle, set `$env:LSH_DATABASE_SSLROOTCERT` to its path before starting the app.
@@ -146,7 +147,7 @@ Build the application **and installer** from the project root on Windows with:
 build.bat
 ```
 
-Expected fresh outputs are `dist\LSH.exe` and `dist\LSH-Setup.exe`. Do not distribute an old Setup if the build fails. Increment `BUILD` in `app/main.py` and `AppVersion` in `LSH-Installer.iss` together for a release; `check_version.py` enforces the match.
+Expected fresh outputs are `dist\LSH.exe` and `dist\LSH-Setup.exe`. Do not distribute an old Setup if the build fails. Increment `BUILD` in `app/qt_main.py` and `AppVersion` in `LSH-Installer.iss` together for a release; `check_version.py` enforces the match.
 
 For environment-based configuration, set the variables in the same PowerShell window that launches the app. Use the VM DNS name in the URL so it matches the TLS certificate, and URL-encode special characters in the username or password:
 
@@ -155,7 +156,7 @@ $env:LSH_DATABASE_URL = "postgresql://lsh_app:URL_ENCODED_PASSWORD@postgres-vm.e
 $env:LSH_DATABASE_SSLMODE = "verify-full"
 # Only if the server certificate uses a private CA:
 $env:LSH_DATABASE_SSLROOTCERT = "C:\certs\postgres-ca.crt"
-python app/main.py
+python app/qt_main.py
 ```
 
 Omit the `SSLROOTCERT` line if the certificate chains to a CA trusted by Windows. In the app, run `DATABASE STATUS`, then `DATABASE CONNECT`; success reports the database, role, and PostgreSQL version. The URL and password are not displayed. These environment variables last only for that PowerShell window. Do not commit real credentials to the repository.
@@ -396,3 +397,9 @@ Windows custom-titlebar dragging now posts `WM_NCLBUTTONDOWN / HTCAPTION` asynch
 - Completed missions remain in briefing while conquest or extraction is pending. Once both are complete, the active map copy is removed.
 - Added a designed MANUAL RECON SUCCESS dialog showing the selected mission, 1 BP cost, and next-operation timing.
 - Migration 14 adds operation-scoped manual-template selection and deactivates legacy duplicate active manual placements.
+
+## PySide6 desktop interface (10.2.8)
+
+`build.bat` now packages the PySide6 application. The Qt interface uses the existing PostgreSQL database, authentication rules, document access controls, and `OperationService`; remote database work runs outside the UI thread. On a new PC, choose **DATABASE CONNECTION SETTINGS** on the login screen. Database credentials are saved using Windows Credential Manager. If the database has no users, the login view offers the existing initial-admin bootstrap.
+
+The Qt build provides document/template/trash workflows, user administration, operation start/join/close and point summaries, separate Operations/Admin Maps with polygon editing, direct/group/squad messaging, notifications, arsenal and economy, mission-bank/campaign administration, audit log, and webhook settings. The Console tab has the legacy terminal aesthetic, seven selectable palettes, and a persistent CRT tube-TV filter toggle (`CRT ON`, `CRT OFF`, or `CRT TOGGLE`). The CRT effect adds scanlines, curved-glass edging, and a vignette without blocking input. The legacy Tk interface remains in `app/main.py` as a reference; the PostgreSQL schema and existing business rules remain unchanged.

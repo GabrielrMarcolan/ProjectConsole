@@ -616,7 +616,8 @@ class LSHDatabase:
             return True
 
     def create_document(self, title, doc_type, division, clearance, body, actor_id,
-                        template_name=None, template_number=None, created_at=None):
+                        template_name=None, template_number=None, created_at=None,
+                        connection=None):
         title = title.strip()
         if not title or not body.strip():
             raise ValueError("Title and document body are required.")
@@ -642,39 +643,45 @@ class LSHDatabase:
                 raise ValueError("Template document number must be a positive whole number.")
             if not template_name:
                 raise ValueError("A template name is required for a template document number.")
-        with self.connect() as con:
-            if actor_id is not None:
-                actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1",
-                                    (actor_id,)).fetchone()
-                if not actor:
-                    raise PermissionError("An active authenticated user is required to create documents.")
-                if int(clearance) > int(actor["clearance"]):
-                    raise PermissionError(
-                        f"You can create documents up to your own clearance (L{int(actor['clearance'])}).")
-            if template_number is not None:
-                duplicate_number = con.execute(
-                    """SELECT 1 FROM documents WHERE template_name=? COLLATE NOCASE
-                       AND template_number=?""",
-                    (template_name, template_number),
-                ).fetchone()
-                if duplicate_number:
-                    raise ValueError(
-                        f"Document number {template_number} is already used by template '{template_name}'."
-                    )
-            cur = con.execute("""INSERT INTO documents
-                (title,doc_type,template_name,template_number,division,clearance,body,
-                 created_by,updated_by,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
-                (title,doc_type,template_name,template_number,division,clearance,body,
-                 actor_id,actor_id,created_at,now_iso()))
-            did = cur.fetchone()[0]
-            details = f"title={title}; type={doc_type}"
-            if template_name:
-                details += f"; template={template_name}"
-            if template_number is not None:
-                details += f"; template_number={template_number}"
-            self.audit(con, actor_id, "DOCUMENT_CREATE", "document", did, details)
-            return did
+        if connection is None:
+            with self.connect() as con:
+                return self.create_document(
+                    title, doc_type, division, clearance, body, actor_id,
+                    template_name, template_number, created_at, connection=con,
+                )
+        con = connection
+        if actor_id is not None:
+            actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1",
+                                (actor_id,)).fetchone()
+            if not actor:
+                raise PermissionError("An active authenticated user is required to create documents.")
+            if int(clearance) > int(actor["clearance"]):
+                raise PermissionError(
+                    f"You can create documents up to your own clearance (L{int(actor['clearance'])}).")
+        if template_number is not None:
+            duplicate_number = con.execute(
+                """SELECT 1 FROM documents WHERE template_name=? COLLATE NOCASE
+                   AND template_number=?""",
+                (template_name, template_number),
+            ).fetchone()
+            if duplicate_number:
+                raise ValueError(
+                    f"Document number {template_number} is already used by template '{template_name}'."
+                )
+        cur = con.execute("""INSERT INTO documents
+            (title,doc_type,template_name,template_number,division,clearance,body,
+             created_by,updated_by,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
+            (title,doc_type,template_name,template_number,division,clearance,body,
+             actor_id,actor_id,created_at,now_iso()))
+        did = cur.fetchone()[0]
+        details = f"title={title}; type={doc_type}"
+        if template_name:
+            details += f"; template={template_name}"
+        if template_number is not None:
+            details += f"; template_number={template_number}"
+        self.audit(con, actor_id, "DOCUMENT_CREATE", "document", did, details)
+        return did
 
     def get_document(self, doc_id):
         with self.connect() as con:
@@ -689,8 +696,9 @@ class LSHDatabase:
                 (template_name.strip(), int(template_number)),
             ).fetchone()
 
-    def list_documents(self, user, doc_type=None, query=None, template_name=None):
-        sql = """SELECT id,title,doc_type,template_name,template_number,division,clearance,updated_at
+    def list_documents(self, user, doc_type=None, query=None, template_name=None, limit=None):
+        sql = """SELECT id,title,doc_type,template_name,template_number,division,clearance,updated_at,
+                        legacy_name
                  FROM documents WHERE deleted_at IS NULL AND clearance<=?"""
         params = [int(user["clearance"])]
         if not is_admin_role(user["role"]):
@@ -710,6 +718,9 @@ class LSHDatabase:
             like = f"%{query}%"
             params.extend([like, like, like])
         sql += " ORDER BY id DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(max(1, min(int(limit), 500)))
         with self.connect() as con:
             return con.execute(sql, params).fetchall()
 
@@ -850,42 +861,68 @@ class LSHDatabase:
                 return list(historical)
 
     def add_personnel(self, document_id, code, name, division, rank, ability, actor_id,
-                      clearance=1, credits=0):
+                      clearance=1, credits=0, connection=None):
         if division not in DIVISIONS:
             raise ValueError("New personnel must belong to CONQUISTA, PESQUISA, or RECONHECIMENTO.")
         if rank not in RANKS:
             raise ValueError("Invalid rank.")
-        with self.connect() as con:
-            con.execute("""INSERT INTO personnel(document_id,personnel_code,full_name,division,rank,ability,
-                           requisition_credits) VALUES(?,?,?,?,?,?,?)""",
-                        (document_id, code.strip(), name.strip(), division, rank, ability.strip(), int(credits)))
-            self.audit(con, actor_id, "PERSONNEL_CREATE", "document", document_id, f"code={code}; name={name}")
+        if connection is None:
+            with self.connect() as con:
+                return self.add_personnel(
+                    document_id, code, name, division, rank, ability, actor_id,
+                    clearance, credits, connection=con,
+                )
+        con = connection
+        con.execute("""INSERT INTO personnel(document_id,personnel_code,full_name,division,rank,ability,
+                       requisition_credits) VALUES(?,?,?,?,?,?,?)""",
+                    (document_id, code.strip(), name.strip(), division, rank, ability.strip(), int(credits)))
+        self.audit(con, actor_id, "PERSONNEL_CREATE", "document", document_id, f"code={code}; name={name}")
 
     def add_experiment(self, document_id, project_name, report_number, subject,
-                       ability_classification, status, actor_id):
-        with self.connect() as con:
-            con.execute("""INSERT INTO experiments
-                (document_id,project_name,report_number,subject,ability_classification,status)
-                VALUES(?,?,?,?,?,?)""",
-                (document_id, project_name, report_number, subject, ability_classification, status))
-            self.audit(con, actor_id, "EXPERIMENT_CREATE", "document", document_id,
-                       f"project={project_name}; report={report_number}; status={status}")
+                       ability_classification, status, actor_id, connection=None):
+        if connection is None:
+            with self.connect() as con:
+                return self.add_experiment(
+                    document_id, project_name, report_number, subject,
+                    ability_classification, status, actor_id, connection=con,
+                )
+        con = connection
+        con.execute("""INSERT INTO experiments
+            (document_id,project_name,report_number,subject,ability_classification,status)
+            VALUES(?,?,?,?,?,?)""",
+            (document_id, project_name, report_number, subject, ability_classification, status))
+        self.audit(con, actor_id, "EXPERIMENT_CREATE", "document", document_id,
+                   f"project={project_name}; report={report_number}; status={status}")
 
-    def add_mission(self, document_id, mission_code, status, allocation, actor_id):
-        with self.connect() as con:
-            con.execute("""INSERT INTO missions
-                (document_id,mission_code,status,requisition_allocation) VALUES(?,?,?,?)""",
-                (document_id, mission_code, status, int(allocation)))
-            self.audit(con, actor_id, "MISSION_CREATE", "document", document_id,
-                       f"mission={mission_code}; status={status}; allocation={allocation}")
+    def add_mission(self, document_id, mission_code, status, allocation, actor_id,
+                    connection=None):
+        if connection is None:
+            with self.connect() as con:
+                return self.add_mission(
+                    document_id, mission_code, status, allocation, actor_id,
+                    connection=con,
+                )
+        con = connection
+        con.execute("""INSERT INTO missions
+            (document_id,mission_code,status,requisition_allocation) VALUES(?,?,?,?)""",
+            (document_id, mission_code, status, int(allocation)))
+        self.audit(con, actor_id, "MISSION_CREATE", "document", document_id,
+                   f"mission={mission_code}; status={status}; allocation={allocation}")
 
-    def add_report(self, document_id, report_number, operator_name, subject, status, actor_id):
-        with self.connect() as con:
-            con.execute("""INSERT INTO reports
-                (document_id,report_number,operator_name,subject,status) VALUES(?,?,?,?,?)""",
-                (document_id, report_number, operator_name, subject, status))
-            self.audit(con, actor_id, "REPORT_CREATE", "document", document_id,
-                       f"report={report_number}; status={status}")
+    def add_report(self, document_id, report_number, operator_name, subject, status,
+                   actor_id, connection=None):
+        if connection is None:
+            with self.connect() as con:
+                return self.add_report(
+                    document_id, report_number, operator_name, subject, status,
+                    actor_id, connection=con,
+                )
+        con = connection
+        con.execute("""INSERT INTO reports
+            (document_id,report_number,operator_name,subject,status) VALUES(?,?,?,?,?)""",
+            (document_id, report_number, operator_name, subject, status))
+        self.audit(con, actor_id, "REPORT_CREATE", "document", document_id,
+                   f"report={report_number}; status={status}")
 
     def audit(self, con, actor_id, action, object_type=None, object_id=None, details=None):
         """Insert an audit row into a caller-owned transaction.

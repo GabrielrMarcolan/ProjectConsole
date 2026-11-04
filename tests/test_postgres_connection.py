@@ -16,7 +16,9 @@ from postgres_connection import (
     connection_settings,
     install_root_certificate,
     is_allowed_without_database,
+    load_app_preferences,
     save_connection_settings,
+    save_app_preferences,
     postgresql_tcp_diagnostic,
 )
 from setup_wizard import DEFAULT_CONNECTION_SETTINGS
@@ -32,6 +34,31 @@ class PostgreSQLConnectionTests(unittest.TestCase):
             "sslmode": "verify-full",
         })
         self.assertNotIn("password", DEFAULT_CONNECTION_SETTINGS)
+
+    def test_custom_theme_preferences_round_trip_and_ignore_invalid_palettes(self):
+        theme = {
+            "bg": "#101010", "panel": "#202020", "accent": "#55ffaa",
+            "text": "#ffffff", "muted": "#aaaaaa", "line": "#444444",
+            "button": "#303030",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "preferences.json"
+            with patch("postgres_connection._preferences_path", return_value=path):
+                save_app_preferences(
+                    custom_themes={"My Theme": theme},
+                    crt_palette="My Theme",
+                )
+                preferences = load_app_preferences()
+                self.assertEqual(preferences["custom_themes"], {"My Theme": theme})
+                self.assertEqual(preferences["crt_palette"], "My Theme")
+
+                path.write_text(json.dumps({
+                    "custom_themes": {"Bad": {**theme, "accent": "not-a-color"}},
+                    "crt_palette": "Bad",
+                }), encoding="utf-8")
+                preferences = load_app_preferences()
+                self.assertEqual(preferences["custom_themes"], {})
+                self.assertEqual(preferences["crt_palette"], "Classic Green")
 
     def test_tailscale_tcp_check_pings_peer_and_retries_once(self):
         class FakeSocket:
@@ -80,6 +107,21 @@ class PostgreSQLConnectionTests(unittest.TestCase):
             r"C:\certs\root.crt",
             _connection_error_detail("could not open root certificate file", r"C:\certs\root.crt"),
         )
+
+    def test_password_authentication_failure_has_actionable_diagnostic(self):
+        error = RuntimeError("credential rejected")
+        error.sqlstate = "28P01"
+
+        self.assertIn("Update the saved connection password", _connection_error_detail(error))
+
+    def test_schema_permission_failure_is_not_reported_as_a_server_outage(self):
+        error = RuntimeError("permission denied")
+        error.sqlstate = "42501"
+
+        detail = _connection_error_detail(error)
+
+        self.assertIn("accepted the connection", detail)
+        self.assertIn("USAGE/CREATE", detail)
 
     def test_missing_saved_certificate_path_falls_back_to_bundled_certificate(self):
         bundled_path = r"C:\Users\test\AppData\Local\LSHDataBank\root.crt"

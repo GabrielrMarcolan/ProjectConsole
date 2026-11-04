@@ -12,13 +12,13 @@ if root_certificate.is_file():
     app_data.append((str(root_certificate), '.'))
 
 a = Analysis(
-    ['app/main.py'],
-    pathex=[],
+    ['app/qt_main.py'],
+    pathex=['app'],
     binaries=[],
     datas=app_data,
     hiddenimports=[
         'psycopg', 'psycopg_binary', 'psycopg_pool', 'psycopg_pool.pool',
-        'psycopg_pool.base', 'psycopg_pool.postgres', 'keyring.backends.Windows',
+        'psycopg_pool.base', 'keyring.backends.Windows',
     ],
     hookspath=[],
     hooksconfig={},
