@@ -163,6 +163,27 @@ class OperationService:
         self.db = database
 
     @staticmethod
+    def _add_conversation_member(con, conversation_id, user_id):
+        joined_at = now_iso()
+        con.execute(
+            "INSERT INTO conversation_members(conversation_id,user_id,joined_at) VALUES(?,?,?)",
+            (int(conversation_id), int(user_id), joined_at),
+        )
+        last_message_id = con.execute(
+            "SELECT COALESCE(MAX(id),0) FROM user_messages WHERE conversation_id=?",
+            (int(conversation_id),),
+        ).fetchone()[0]
+        con.execute(
+            """INSERT INTO conversation_read_state(
+                   conversation_id,user_id,last_read_message_id,updated_at)
+               VALUES(?,?,?,?)
+               ON CONFLICT(conversation_id,user_id) DO UPDATE SET
+                   last_read_message_id=excluded.last_read_message_id,
+                   updated_at=excluded.updated_at""",
+            (int(conversation_id), int(user_id), int(last_message_id), joined_at),
+        )
+
+    @staticmethod
     def _admin(con, actor_id):
         actor = con.execute(
             "SELECT id, role, active FROM users WHERE id=?", (actor_id,)
@@ -698,14 +719,15 @@ class OperationService:
     def mission_bank(self):
         with self.db.connect() as con:
             return con.execute(
-                "SELECT id,title,danger FROM operation_mission_bank ORDER BY id"
+                "SELECT id,title,danger,archived_at FROM operation_mission_bank ORDER BY id"
             ).fetchall()
 
     def available_mission_bank(self):
         """Return templates that do not currently have an active plot binding."""
         with self.db.connect() as con:
             return con.execute("""SELECT b.id,b.title,b.danger FROM operation_mission_bank b
-                WHERE NOT EXISTS (SELECT 1 FROM map_missions m WHERE m.template_id=b.id AND m.active=1)
+                WHERE b.archived_at IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM map_missions m WHERE m.template_id=b.id AND m.active=1)
                 ORDER BY b.id""").fetchall()
 
     def delete_bank_mission(self, mission_id, actor_id):
@@ -1012,10 +1034,7 @@ class OperationService:
                     "INSERT INTO operation_squad_members(squad_id,user_id,joined_at) VALUES(?,?,?)",
                     (squad_id, user_id, now_iso()),
                 )
-                con.execute(
-                    "INSERT INTO conversation_members(conversation_id,user_id,joined_at) VALUES(?,?,?)",
-                    (chat_id, user_id, now_iso()),
-                )
+                self._add_conversation_member(con, chat_id, user_id)
             return squad_id
 
     def request_squad_join(self, squad_id, user_id, request_text):
@@ -1067,10 +1086,7 @@ class OperationService:
                     "SELECT id FROM message_conversations WHERE squad_id=?",
                     (request["squad_id"],),
                 ).fetchone()
-                con.execute(
-                    "INSERT INTO conversation_members(conversation_id,user_id,joined_at) VALUES(?,?,?)",
-                    (chat["id"], request["user_id"], now_iso()),
-                )
+                self._add_conversation_member(con, chat["id"], request["user_id"])
 
     def pending_squad_requests(self, actor_id):
         with self.db.connect() as con:
@@ -1211,10 +1227,7 @@ class OperationService:
             )
             conversation_id = int(cursor.fetchone()[0])
             for user_id in members:
-                con.execute(
-                    "INSERT INTO conversation_members(conversation_id,user_id,joined_at) VALUES(?,?,?)",
-                    (conversation_id, user_id, now_iso()),
-                )
+                self._add_conversation_member(con, conversation_id, user_id)
             return conversation_id
 
     def leave_conversation(self, conversation_id, user_id):
@@ -1317,10 +1330,7 @@ class OperationService:
             )
             conversation_id = int(cursor.fetchone()[0])
             for member in (first, second):
-                con.execute(
-                    "INSERT INTO conversation_members(conversation_id,user_id,joined_at) VALUES(?,?,?)",
-                    (conversation_id, member, now_iso()),
-                )
+                self._add_conversation_member(con, conversation_id, member)
             return conversation_id
 
     def conversations(self, user_id):
@@ -1335,11 +1345,62 @@ class OperationService:
                            JOIN users u ON u.id=other.user_id
                            WHERE other.conversation_id=c.id AND other.user_id<>?
                            ORDER BY other.user_id LIMIT 1) AS dm_user_id
+                          ,(SELECT MAX(m.created_at) FROM user_messages m
+                            WHERE m.conversation_id=c.id) AS last_message_at
                    FROM conversation_members mine
                    JOIN message_conversations c ON c.id=mine.conversation_id
                    WHERE mine.user_id=? ORDER BY c.id DESC""",
                 (int(user_id), int(user_id), int(user_id)),
             ).fetchall()
+
+    def conversation_unread_summaries(self, user_id):
+        with self.db.connect() as con:
+            rows = con.execute(
+                """SELECT cm.conversation_id,COUNT(m.id) AS unread_count,
+                          MAX(m.created_at) AS latest_unread_at
+                   FROM conversation_members cm
+                   LEFT JOIN conversation_read_state rs
+                     ON rs.conversation_id=cm.conversation_id AND rs.user_id=cm.user_id
+                   LEFT JOIN user_messages m
+                     ON m.conversation_id=cm.conversation_id
+                    AND m.id>COALESCE(rs.last_read_message_id,0)
+                    AND m.sender_id<>cm.user_id
+                   WHERE cm.user_id=?
+                   GROUP BY cm.conversation_id""",
+                (int(user_id),),
+            ).fetchall()
+            return {
+                int(row["conversation_id"]): {
+                    "unread_count": int(row["unread_count"] or 0),
+                    "latest_unread_at": row["latest_unread_at"],
+                }
+                for row in rows
+            }
+
+    def mark_conversation_read(self, conversation_id, user_id):
+        with self.db.connect() as con:
+            if not con.execute(
+                "SELECT 1 FROM conversation_members WHERE conversation_id=? AND user_id=?",
+                (int(conversation_id), int(user_id)),
+            ).fetchone():
+                raise PermissionError("You are not a member of this conversation.")
+            last_message = con.execute(
+                "SELECT COALESCE(MAX(id),0) FROM user_messages WHERE conversation_id=?",
+                (int(conversation_id),),
+            ).fetchone()[0]
+            con.execute(
+                """INSERT INTO conversation_read_state(
+                       conversation_id,user_id,last_read_message_id,updated_at)
+                   VALUES(?,?,?,?)
+                   ON CONFLICT(conversation_id,user_id) DO UPDATE SET
+                       last_read_message_id=excluded.last_read_message_id,
+                       updated_at=excluded.updated_at""",
+                (int(conversation_id), int(user_id), int(last_message), now_iso()),
+            )
+            return int(last_message)
+
+    def unread_message_summary(self, user_id):
+        return self.conversation_unread_summaries(user_id)
 
     def conversation_members(self, conversation_id, viewer_id):
         """Return roster details only when the requesting user belongs to the channel."""
@@ -1565,7 +1626,10 @@ class OperationService:
                    AND extracted_at IS NOT NULL AND plot_id IN (SELECT id FROM map_plots WHERE owner='LSH')"""
             )
             for template_row in resolved_manual_templates:
-                con.execute("DELETE FROM operation_mission_bank WHERE id=?", (template_row["template_id"],))
+                con.execute(
+                    "UPDATE operation_mission_bank SET archived_at=COALESCE(archived_at,?) WHERE id=?",
+                    (now_iso(), template_row["template_id"]),
+                )
             for mission in con.execute(
                 "SELECT id,plot_id,relocation_risk FROM map_missions WHERE active=1 AND recon_count>0 AND completed_at IS NULL"
             ).fetchall():
@@ -1730,7 +1794,8 @@ class OperationService:
                 con.execute("UPDATE map_missions SET active=0 WHERE active=1 AND completed_at IS NULL")
 
             bank = con.execute("""SELECT b.* FROM operation_mission_bank b
-                WHERE NOT EXISTS (SELECT 1 FROM map_missions m WHERE m.template_id=b.id AND m.active=1)
+                WHERE b.archived_at IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM map_missions m WHERE m.template_id=b.id AND m.active=1)
                 ORDER BY b.id""").fetchall()
             bank_by_id = {int(row["id"]): row for row in bank}
             if auto_mission_template_id is not None:
@@ -1860,7 +1925,8 @@ class OperationService:
             else:
                 manual_candidates = con.execute(
                     """SELECT b.* FROM operation_mission_bank b
-                       WHERE NOT EXISTS (SELECT 1 FROM map_missions m WHERE m.template_id=b.id AND m.active=1)
+                       WHERE b.archived_at IS NULL
+                         AND NOT EXISTS (SELECT 1 FROM map_missions m WHERE m.template_id=b.id AND m.active=1)
                        ORDER BY b.id"""
                 ).fetchall()
                 manual_template = random.choice(manual_candidates) if manual_candidates else None
@@ -2208,7 +2274,8 @@ class OperationService:
                 ).fetchone()
             if mission is None and not manual:
                 templates = con.execute("""SELECT b.* FROM operation_mission_bank b
-                    WHERE NOT EXISTS (SELECT 1 FROM map_missions m WHERE m.template_id=b.id AND m.active=1)
+                    WHERE b.archived_at IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM map_missions m WHERE m.template_id=b.id AND m.active=1)
                     ORDER BY b.id""").fetchall()
                 if templates:
                     template = random.choice(templates)
@@ -2410,7 +2477,14 @@ class OperationService:
                 )
                 if not changed.fetchone():
                     raise ValueError("Plot ownership changed before the conquest was recorded.")
-                con.execute("DELETE FROM map_plot_intel WHERE plot_id=?", (plot["id"],))
+                con.execute(
+                    """DELETE FROM map_plot_intel
+                       WHERE plot_id=? AND NOT EXISTS (
+                           SELECT 1 FROM government_interventions
+                           WHERE operation_id=? AND plot_id=?
+                       )""",
+                    (plot["id"], operation_id, plot["id"]),
+                )
             return {"success": bool(success), "cost": cost, "owner": "LSH" if action == "CONQUER" and success else plot["owner"]}
 
     def complete_mission(self, plot_id, user_id, success=True, npc_id=None):
@@ -2424,8 +2498,9 @@ class OperationService:
             npc = None
             success = True
             mission = con.execute(
-                """SELECT id,title,rewards,completed_at FROM map_missions
-                   WHERE plot_id=? AND active=1 ORDER BY id DESC LIMIT 1""",
+                """SELECT m.id,m.title,m.rewards,m.completed_at,m.template_id,p.name AS plot_name
+                   FROM map_missions m JOIN map_plots p ON p.id=m.plot_id
+                   WHERE m.plot_id=? AND m.active=1 ORDER BY m.id DESC LIMIT 1""",
                 (int(plot_id),),
             ).fetchone()
             if not mission:
@@ -2445,10 +2520,11 @@ class OperationService:
             if mission["completed_at"]:
                 raise ValueError("This mission has already been completed.")
             if success:
+                completed_at = now_iso()
                 cursor = con.execute(
                     """UPDATE map_missions SET completed_at=?,completed_by=?
                        WHERE id=? AND completed_at IS NULL RETURNING id""",
-                    (now_iso(), int(user_id), mission["id"]),
+                    (completed_at, int(user_id), mission["id"]),
                 )
                 if not cursor.fetchone():
                     raise ValueError("This mission was completed by another participant.")
@@ -2479,6 +2555,38 @@ class OperationService:
                             "INSERT INTO user_notifications(user_id,title,body,category,created_at) VALUES(?,?,?,?,?)",
                             (reward_user_id, "Mission rewards granted", f"{mission['title']}: " + ", ".join(f"{key.title()} +{value}" for key, value in rewards.items()), "ECONOMY", now_iso()),
                         )
+                if mission["template_id"] is not None:
+                    con.execute(
+                        """UPDATE operation_mission_bank SET archived_at=COALESCE(archived_at,?)
+                           WHERE id=?""",
+                        (completed_at, mission["template_id"]),
+                    )
+                admins = [
+                    int(row["id"])
+                    for row in con.execute(
+                        "SELECT id,role FROM users WHERE active=1"
+                    ).fetchall()
+                    if is_admin_role(row["role"])
+                ]
+                archived_text = (
+                    " Its Mission Bank entry is archived for reference."
+                    if mission["template_id"] is not None
+                    else " Its completed record remains in mission history."
+                )
+                for admin_id in admins:
+                    con.execute(
+                        """INSERT INTO user_notifications
+                           (user_id,title,body,category,created_at)
+                           VALUES(?,?,?,?,?)""",
+                        (
+                            admin_id,
+                            "Mission completed",
+                            f'{mission["title"]} on {mission["plot_name"]} was marked complete.'
+                            f"{archived_text}",
+                            "MISSION",
+                            completed_at,
+                        ),
+                    )
             details = f"result={'SUCCESS' if success else 'FAILED'}"
             if npc:
                 details = f"acting_npc={npc['name']}; {details}"

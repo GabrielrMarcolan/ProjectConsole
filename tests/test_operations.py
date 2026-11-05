@@ -97,6 +97,56 @@ class OperationServiceTests(unittest.TestCase):
         self.assertEqual(int(direct["dm_user_id"]), self.admin_id)
         self.assertEqual(direct["dm_name"], "Game Master")
 
+    def test_conversation_unread_count_and_read_marker(self):
+        conversation_id = self.service.dm_conversation(self.player_id, self.admin_id)
+        self.service.send_message(conversation_id, self.admin_id, "First unread")
+        self.service.send_message(conversation_id, self.player_id, "Own message")
+        self.service.send_message(conversation_id, self.admin_id, "Second unread")
+
+        unread = self.service.conversation_unread_summaries(self.player_id)
+        self.assertEqual(unread[conversation_id]["unread_count"], 2)
+        self.assertIsNotNone(unread[conversation_id]["latest_unread_at"])
+
+        self.service.mark_conversation_read(conversation_id, self.player_id)
+        self.assertEqual(
+            self.service.conversation_unread_summaries(self.player_id)[conversation_id]["unread_count"],
+            0,
+        )
+        self.service.send_message(conversation_id, self.admin_id, "New unread")
+        self.assertEqual(
+            self.service.conversation_unread_summaries(self.player_id)[conversation_id]["unread_count"],
+            1,
+        )
+
+    def test_new_squad_member_does_not_inherit_older_messages_as_unread(self):
+        recruit_id = self.db.create_user(
+            "recruit", "New Recruit", "secure-password-789", rank="AGENTE"
+        )
+        squad_id = self.service.create_squad(
+            "Night Shift", self.admin_id, [self.player_id], self.player_id
+        )
+        with self.db.connect() as con:
+            conversation_id = int(con.execute(
+                "SELECT id FROM message_conversations WHERE squad_id=?",
+                (squad_id,),
+            ).fetchone()["id"])
+        self.service.send_message(conversation_id, self.player_id, "Earlier briefing")
+        self.service.request_squad_join(squad_id, recruit_id, "Requesting squad access.")
+        with self.db.connect() as con:
+            request_id = int(con.execute(
+                "SELECT id FROM squad_join_requests WHERE squad_id=? AND user_id=?",
+                (squad_id, recruit_id),
+            ).fetchone()["id"])
+        self.service.respond_squad_join(request_id, self.admin_id, True)
+
+        unread = self.service.conversation_unread_summaries(recruit_id)
+        self.assertEqual(unread[conversation_id]["unread_count"], 0)
+        self.service.send_message(conversation_id, self.player_id, "New update")
+        self.assertEqual(
+            self.service.conversation_unread_summaries(recruit_id)[conversation_id]["unread_count"],
+            1,
+        )
+
     def test_presence_heartbeat_marks_user_online_then_offline(self):
         self.assertNotIn(self.player_id, self.service.online_user_ids())
         self.service.mark_online(self.player_id)
@@ -484,6 +534,45 @@ class OperationServiceTests(unittest.TestCase):
         north = next(plot for plot in self.service.list_plots() if plot["id"] == self.plot_ids[1])
         self.assertEqual(north["owner"], "LSH")
 
+    def test_conquering_completed_mission_preserves_current_government_intervention(self):
+        self.service.save_settings(
+            {"government_interventions_per_operation": 1}, self.admin_id
+        )
+        self._mission()
+        with patch("app.operations.random.shuffle", side_effect=lambda rows: None):
+            operation_id = self.service.start_operation(
+                "Intervention and mission", [self.player_id], self.admin_id
+            )
+        with self.service.db.connect() as connection:
+            target = connection.execute(
+                "SELECT plot_id FROM government_interventions WHERE operation_id=?",
+                (operation_id,),
+            ).fetchone()
+            connection.execute(
+                "UPDATE operation_points SET balance=3 WHERE user_id=?",
+                (self.player_id,),
+            )
+        self.assertEqual(int(target["plot_id"]), self.plot_ids[1])
+        self.service.recon(self.plot_ids[1], self.player_id)
+        self.service.faction_recon("GOVERNMENT", self.player_id)
+        self.service.complete_mission(self.plot_ids[1], self.admin_id)
+        self.service.perform_territory_action(
+            self.plot_ids[1], self.player_id, "CONQUER"
+        )
+
+        plot = next(
+            row for row in self.service.list_plots(viewer_id=self.player_id)
+            if int(row["id"]) == self.plot_ids[1]
+        )
+        with self.service.db.connect() as connection:
+            intervention = connection.execute(
+                "SELECT 1 FROM government_interventions WHERE operation_id=? AND plot_id=?",
+                (operation_id, self.plot_ids[1]),
+            ).fetchone()
+        self.assertIsNotNone(intervention)
+        self.assertEqual(plot["owner"], "GOVERNMENT")
+        self.assertEqual(plot["actual_owner"], "GOVERNMENT")
+
     def test_defense_requires_lsh_plot_adjacent_to_enemy_or_government(self):
         self.service.set_owner(self.plot_ids[1], "LSH", self.admin_id)
         self.service.start_operation("Friday session", [self.player_id], self.admin_id)
@@ -783,6 +872,42 @@ class OperationServiceTests(unittest.TestCase):
         after = self.service.active_operation(self.player_id)["attendees"][0]["balance"]
         self.assertTrue(result["success"])
         self.assertEqual(before, after)
+        admin_notification = self.service.notifications(self.admin_id)[0]
+        self.assertEqual(admin_notification["title"], "Mission completed")
+        self.assertIn("Resgate: Elfo Negro", admin_notification["body"])
+        self.assertIn("mission history", admin_notification["body"])
+
+    def test_completed_bank_mission_is_archived_and_notified_to_admin(self):
+        template_id = self.service.create_bank_mission(
+            "Archived rescue", "Recover the missing contact.", "LOW",
+            actor_id=self.admin_id,
+        )
+        self.service.start_operation(
+            "Archive completed mission", [self.player_id], self.admin_id,
+            auto_mission_template_id=template_id,
+        )
+        with self.db.connect() as con:
+            plot = con.execute(
+                "SELECT plot_id FROM map_missions WHERE template_id=? AND active=1",
+                (template_id,),
+            ).fetchone()
+        try:
+            self.service.complete_mission(int(plot["plot_id"]), self.admin_id)
+        except ValueError as exc:
+            if "Recon the mission" not in str(exc):
+                raise
+            self.service.recon(int(plot["plot_id"]), self.player_id)
+            self.service.complete_mission(int(plot["plot_id"]), self.admin_id)
+
+        archived = self.service.bank_mission_details(template_id)
+        self.assertTrue(archived["archived_at"])
+        self.assertNotIn(
+            template_id, {int(row["id"]) for row in self.service.available_mission_bank()}
+        )
+        self.assertTrue(any(
+            "Archived rescue" in row["body"] and "archived for reference" in row["body"]
+            for row in self.service.notifications(self.admin_id)
+        ))
 
     def test_squad_clearance_leader_and_squad_membership_requests(self):
         high_clearance = self.db.create_user(

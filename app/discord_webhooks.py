@@ -183,31 +183,45 @@ def build_developer_payload(event, mission):
                         "description": description[:4000], "color": 0x54DDF5}]}
 
 
-def send_webhook(event, mission, url=None, channel="missions"):
+def send_webhook(event, mission, url=None, channel="missions", on_error=None):
     explicit_url = bool(url)
     url = (url or get_webhook_url(channel)).strip()
     if not url: return False
     payloads = [build_developer_payload(event, mission)] if channel == "developer" else build_payloads(event, mission)
-    threading.Thread(target=_safe_post_batch, args=(url, payloads), daemon=True, name="LSH-Discord-Webhook-Batch").start()
+    threading.Thread(
+        target=_safe_post_batch, args=(url, payloads, on_error),
+        daemon=True, name="LSH-Discord-Webhook-Batch",
+    ).start()
     if not explicit_url and channel == "missions":
         dev_url = get_webhook_url("developer")
         if dev_url and dev_url != url:
             dev_payload = build_developer_payload(event, mission)
-            threading.Thread(target=_safe_post, args=(dev_url, dev_payload), daemon=True, name="LSH-Discord-Dev-Webhook").start()
+            threading.Thread(
+                target=_safe_post, args=(dev_url, dev_payload, on_error),
+                daemon=True, name="LSH-Discord-Dev-Webhook",
+            ).start()
     return True
 
 
-def _safe_post(url, payload):
+def _report_webhook_error(on_error, error):
+    if on_error:
+        status = getattr(error, "code", None)
+        on_error(f"HTTP {status}" if status else type(error).__name__)
+
+
+def _safe_post(url, payload, on_error=None):
     try: _post(url, payload)
-    except (URLError, HTTPError, OSError, ValueError): return
+    except (URLError, HTTPError, OSError, ValueError) as error:
+        _report_webhook_error(on_error, error)
 
 
-def _safe_post_batch(url, payloads):
+def _safe_post_batch(url, payloads, on_error=None):
     """Post chunks sequentially so mission announcements stay in order."""
     for payload in payloads:
         try:
             _post(url, payload)
-        except (URLError, HTTPError, OSError, ValueError):
+        except (URLError, HTTPError, OSError, ValueError) as error:
+            _report_webhook_error(on_error, error)
             return
 
 

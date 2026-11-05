@@ -51,14 +51,49 @@ class PostgreSQLConnectionTests(unittest.TestCase):
                 preferences = load_app_preferences()
                 self.assertEqual(preferences["custom_themes"], {"My Theme": theme})
                 self.assertEqual(preferences["crt_palette"], "My Theme")
+                self.assertEqual(preferences["crt_intensity"], 100)
+                self.assertEqual(
+                    (preferences["crt_grain"], preferences["crt_vignette"],
+                     preferences["crt_chroma"], preferences["crt_scanlines"],
+                     preferences["crt_scanline_thickness"], preferences["crt_text_chroma"]),
+                    (40, 50, 25, 45, 1, 0),
+                )
+
+                save_app_preferences(
+                    crt_intensity=145, crt_grain=78,
+                    crt_vignette=61, crt_chroma=42, crt_scanlines=88,
+                    crt_scanline_thickness=3, crt_text_chroma=64,
+                )
+                preferences = load_app_preferences()
+                self.assertEqual(preferences["crt_intensity"], 145)
+                self.assertEqual(
+                    (preferences["crt_grain"], preferences["crt_vignette"],
+                     preferences["crt_chroma"], preferences["crt_scanlines"],
+                     preferences["crt_scanline_thickness"], preferences["crt_text_chroma"]),
+                    (78, 61, 42, 88, 3, 64),
+                )
 
                 path.write_text(json.dumps({
                     "custom_themes": {"Bad": {**theme, "accent": "not-a-color"}},
                     "crt_palette": "Bad",
+                    "crt_intensity": 999,
+                    "crt_grain": -5,
+                    "crt_vignette": "bad",
+                    "crt_chroma": 300,
+                    "crt_scanlines": -10,
+                    "crt_scanline_thickness": 8,
+                    "crt_text_chroma": -10,
                 }), encoding="utf-8")
                 preferences = load_app_preferences()
                 self.assertEqual(preferences["custom_themes"], {})
                 self.assertEqual(preferences["crt_palette"], "Classic Green")
+                self.assertEqual(preferences["crt_intensity"], 160)
+                self.assertEqual(
+                    (preferences["crt_grain"], preferences["crt_vignette"],
+                     preferences["crt_chroma"], preferences["crt_scanlines"],
+                     preferences["crt_scanline_thickness"], preferences["crt_text_chroma"]),
+                    (0, 50, 100, 0, 3, 0),
+                )
 
     def test_tailscale_tcp_check_pings_peer_and_retries_once(self):
         class FakeSocket:

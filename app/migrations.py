@@ -904,6 +904,56 @@ def _add_operation_manual_mission_template(connection, is_postgres):
         WHERE m.active=0 AND m.template_id IS NOT NULL AND mi.recon_type='MANUAL')""")
 
 
+def _add_conversation_read_state(connection, _is_postgres):
+    connection.execute("""CREATE TABLE IF NOT EXISTS conversation_read_state (
+        conversation_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        last_read_message_id INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY(conversation_id,user_id),
+        FOREIGN KEY(conversation_id) REFERENCES message_conversations(id) ON DELETE CASCADE,
+        FOREIGN KEY(user_id) REFERENCES users(id)
+    )""")
+    connection.execute("""INSERT INTO conversation_read_state(
+            conversation_id,user_id,last_read_message_id,updated_at)
+        SELECT cm.conversation_id,cm.user_id,COALESCE(MAX(m.id),0),?
+        FROM conversation_members cm
+        LEFT JOIN user_messages m ON m.conversation_id=cm.conversation_id
+        GROUP BY cm.conversation_id,cm.user_id
+        ON CONFLICT(conversation_id,user_id) DO NOTHING""",
+        (datetime.now(timezone.utc).isoformat(timespec="seconds"),))
+
+
+def _archive_mission_bank_templates(connection, is_postgres):
+    if is_postgres:
+        columns = {row["column_name"] for row in connection.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema=current_schema() AND table_name='operation_mission_bank'"
+        ).fetchall()}
+    else:
+        columns = {
+            row[1] for row in connection.execute(
+                "PRAGMA table_info(operation_mission_bank)"
+            ).fetchall()
+        }
+    if "archived_at" not in columns:
+        connection.execute(
+            "ALTER TABLE operation_mission_bank ADD COLUMN archived_at TEXT"
+        )
+    connection.execute(
+        """UPDATE operation_mission_bank SET archived_at=(
+               SELECT MAX(m.completed_at) FROM map_missions m
+               WHERE m.template_id=operation_mission_bank.id
+                 AND m.completed_at IS NOT NULL
+           )
+           WHERE archived_at IS NULL AND EXISTS (
+               SELECT 1 FROM map_missions m
+               WHERE m.template_id=operation_mission_bank.id
+                 AND m.completed_at IS NOT NULL
+           )"""
+    )
+
+
 MIGRATIONS = (
     Migration(1, "create_initial_schema", _create_initial_schema),
     Migration(
@@ -923,6 +973,8 @@ MIGRATIONS = (
     Migration(12, "online_presence_and_unique_mission_template_binding", _add_presence_and_unique_template_binding),
     Migration(13, "configurable_arsenal_tier_credit_grade_requirements", _add_arsenal_tier_grade_requirements),
     Migration(14, "operation_scoped_manual_mission_template", _add_operation_manual_mission_template),
+    Migration(15, "per_conversation_message_read_state", _add_conversation_read_state),
+    Migration(16, "archive_completed_mission_bank_templates", _archive_mission_bank_templates),
 )
 
 

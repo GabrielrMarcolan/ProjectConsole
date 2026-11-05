@@ -1,7 +1,15 @@
 import unittest
 from unittest.mock import patch
 
-from app.discord_webhooks import build_developer_payload, build_payload, build_payloads, send_webhook
+from urllib.error import HTTPError
+
+from app.discord_webhooks import (
+    _safe_post_batch,
+    build_developer_payload,
+    build_payload,
+    build_payloads,
+    send_webhook,
+)
 
 
 class DiscordWebhookTests(unittest.TestCase):
@@ -79,6 +87,22 @@ class DiscordWebhookTests(unittest.TestCase):
     def test_webhook_is_noop_when_not_configured(self):
         with patch("app.discord_webhooks.get_webhook_url", return_value=""):
             self.assertFalse(send_webhook("mission_created", {"title": "Example"}))
+
+    def test_batch_delivery_reports_discord_http_errors_without_revealing_url(self):
+        error = HTTPError(
+            "https://discord.com/api/webhooks/private-token",
+            401, "Unauthorized", {}, None,
+        )
+        reported = []
+        with patch("app.discord_webhooks._post", side_effect=error):
+            _safe_post_batch(
+                "https://discord.com/api/webhooks/private-token",
+                [{"content": "test"}],
+                reported.append,
+            )
+        error.close()
+        self.assertEqual(reported, ["HTTP 401"])
+        self.assertNotIn("private-token", repr(reported))
 
 
 if __name__ == "__main__":

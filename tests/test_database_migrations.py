@@ -29,8 +29,12 @@ class DatabaseMigrationTests(unittest.TestCase):
                 row["name"] for row in connection.execute("PRAGMA table_info(map_plots)")
             }
             mission_columns = {row["name"] for row in connection.execute("PRAGMA table_info(map_missions)")}
+            bank_columns = {row["name"] for row in connection.execute("PRAGMA table_info(operation_mission_bank)")}
             operation_columns = {row["name"] for row in connection.execute("PRAGMA table_info(operations)")}
             presence_table = connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='user_presence'").fetchone()
+            read_state_table = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='conversation_read_state'"
+            ).fetchone()
             new_settings = {
                 row["key"]: row["value"]
                 for row in connection.execute(
@@ -60,12 +64,16 @@ class DatabaseMigrationTests(unittest.TestCase):
                 (12, "online_presence_and_unique_mission_template_binding"),
                 (13, "configurable_arsenal_tier_credit_grade_requirements"),
                 (14, "operation_scoped_manual_mission_template"),
+                (15, "per_conversation_message_read_state"),
+                (16, "archive_completed_mission_bank_templates"),
             ],
         )
         self.assertIn("custom_color", plot_columns)
         self.assertIn("template_id", mission_columns)
+        self.assertIn("archived_at", bank_columns)
         self.assertIn("manual_mission_template_id", operation_columns)
         self.assertIsNotNone(presence_table)
+        self.assertIsNotNone(read_state_table)
         self.assertEqual(government_setting, 5)
         self.assertEqual(
             new_settings,

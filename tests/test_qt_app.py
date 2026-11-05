@@ -7,7 +7,10 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QSplitter, QWidget
+from PySide6.QtWidgets import (
+    QApplication, QLabel, QMessageBox, QPlainTextEdit, QScrollArea, QSplitter,
+    QWidget,
+)
 from PySide6.QtCore import QPoint, QSize, Qt
 from PySide6.QtGui import QImage
 
@@ -16,8 +19,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from qt_app import (
     CONSOLE_HELP,
     CRTOverlay,
+    CRTTextChromaEffect,
     DEFAULT_TEMPLATE_BODY_PATTERN,
     MainWindow,
+    THEMES,
 )
 
 
@@ -47,21 +52,117 @@ class QtAppTests(unittest.TestCase):
         window = MainWindow(auth)
         try:
             self.assertEqual(window.workspace_tabs.count(), 2)
-            self.assertEqual(window.pages.count(), 8)
+            self.assertEqual(window.pages.count(), 9)
             self.assertEqual(window.workspace_tabs.tabText(1), "CONSOLE")
             self.assertTrue(window.windowFlags() & Qt.WindowType.FramelessWindowHint)
             self.assertEqual(window.title_bar.title.text(), window.windowTitle())
             self.assertIs(window.app_status_bar.parentWidget(), window.window_shell)
             self.assertTrue(window.app_status_bar.isSizeGripEnabled())
             self.assertEqual(window.page_names[3], "ADMIN MAP")
+            self.assertEqual(window.page_names[4], "MESSENGER")
+            self.assertEqual(window.page_names[8], "PREFERENCES")
+            self.assertEqual(window.nav.item(4).text(), "MESSENGER")
+            self.assertNotIn("MSN", window.messenger_title.text())
+            self.assertEqual(window.messenger_account_status.alignment(),
+                             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self.assertFalse(hasattr(window, "operations_table"))
             self.assertEqual(window.map_action.count(), 7)
             self.assertIn("1 BP total", window.map_action.itemText(1))
             self.assertEqual(window.map_action.itemData(0), "manual_recon")
+            self.assertEqual(window.map_side_tabs.tabText(0), "DETAILS")
+            self.assertEqual(window.map_side_tabs.tabText(1), "PLOTS")
+            self.assertEqual(window.map_side_tabs.tabText(2), "ATTENDEES")
+            self.assertTrue(window.map_side_tabs.usesScrollButtons())
+            self.assertGreaterEqual(window.map_side_tabs.minimumWidth(), 280)
+            self.assertTrue(window.map_admin_controls.isHidden())
+            window.map_admin_tools_toggle.setChecked(True)
+            self.assertFalse(window.map_admin_controls.isHidden())
+            self.assertEqual(window.presence_timer.interval(), 5000)
+            self.assertEqual(window.poll_timer.interval(), 2000)
             self.assertTrue(window.overview_notifications_button.text().startswith("OPEN"))
             self.assertGreater(window.message_bubble_layout.count(), 0)
         finally:
             window.close()
+
+    def test_crt_window_mask_rounds_outer_corners(self):
+        window = MainWindow(_Auth())
+        try:
+            window._set_crt_window_style(True)
+            self.assertFalse(window.mask().isEmpty())
+            self.assertFalse(window.mask().contains(QPoint(0, 0)))
+            self.assertTrue(window.mask().contains(window.rect().center()))
+            window._set_crt_window_style(False)
+            self.assertTrue(window.mask().isEmpty())
+        finally:
+            window.close()
+
+    def test_map_shows_personal_bp_and_admin_operation_bp(self):
+        player_auth = _Auth()
+        player_auth._user = {
+            "id": 2, "role": "PLAYER", "clearance": 2,
+            "display_name": "Test Player",
+        }
+        player = MainWindow(player_auth)
+        try:
+            player._show_map_plots((
+                [], [], [{"id": 2, "balance": 5}],
+                {
+                    "status": "ACTIVE", "present": True,
+                    "attendees": [{
+                        "id": 2, "display_name": "Test Player",
+                        "username": "player", "balance": 5,
+                    }],
+                },
+                {2},
+            ))
+            self.assertEqual(player.map_bp_status.text(), "YOUR OPERATION BP // 5 BP")
+            self.assertEqual(player.map_attendees_table.rowCount(), 1)
+            self.assertEqual(player.map_attendees_table.item(0, 3).text(), "5")
+            self.assertEqual(player.map_attendees_table.item(0, 4).text(), "ONLINE")
+        finally:
+            player.close()
+
+        admin = MainWindow(_Auth())
+        try:
+            admin._show_map_plots((
+                [], [{"id": 8, "name": "Field Commander", "balance": 3}],
+                [], {
+                    "status": "ACTIVE",
+                    "attendees": [
+                        {
+                            "id": 2, "display_name": "Player One",
+                            "username": "player", "balance": 4,
+                        },
+                        {
+                            "id": 3, "display_name": "Second Player",
+                            "username": "second", "balance": 2,
+                        },
+                    ],
+                },
+                {3},
+            ))
+            self.assertEqual(
+                admin.map_bp_status.text(),
+                "PLAYER OPERATION BP // 6 TOTAL ACROSS 2 ATTENDEES",
+            )
+            self.assertIn("3 BP", admin.map_npc.itemText(1))
+            self.assertEqual(admin.map_attendees_table.rowCount(), 2)
+            self.assertEqual(admin.map_attendees_table.item(0, 3).text(), "4")
+            self.assertEqual(admin.map_attendees_table.item(0, 4).text(), "OFFLINE")
+            self.assertEqual(admin.map_attendees_table.item(1, 4).text(), "ONLINE")
+        finally:
+            admin.close()
+
+        player_auth = _Auth()
+        player_auth._user = {
+            "id": 2, "role": "PLAYER", "clearance": 2,
+            "display_name": "Test Player",
+        }
+        player = MainWindow(player_auth)
+        try:
+            self.assertFalse(player.map_action.model().item(3).isEnabled())
+        finally:
+            player.close()
 
     def test_frameless_window_detects_native_resize_edges(self):
         self.assertEqual(
@@ -118,12 +219,9 @@ class QtAppTests(unittest.TestCase):
                     Qt.WidgetAttribute.WA_TransparentForMouseEvents
                 )
             )
-            self.assertTrue(
-                window.crt_overlays[1].testAttribute(
-                    Qt.WidgetAttribute.WA_TransparentForMouseEvents
-                )
-            )
-            self.assertTrue(all(isinstance(overlay, CRTOverlay) for overlay in window.crt_overlays))
+            self.assertEqual(len(window.crt_overlays), 1)
+            self.assertIs(window.crt_overlays[0].parentWidget(), window)
+            self.assertIsInstance(window.crt_overlays[0], CRTOverlay)
         finally:
             window.close()
 
@@ -150,6 +248,7 @@ class QtAppTests(unittest.TestCase):
         self.assertTrue(
             overlay.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         )
+        self.assertEqual(overlay.timer.interval(), 150)
         overlay.close()
 
     def test_crt_frame_and_overlays_follow_initial_and_resized_window(self):
@@ -161,6 +260,8 @@ class QtAppTests(unittest.TestCase):
             window.show()
             self.application.processEvents()
             self.assertTrue(window.crt_frame_header.isVisible())
+            self.assertFalse(window.crt_overlays[0].isHidden())
+            self.assertEqual(window.crt_overlays[0].geometry(), window.rect())
             for overlay in window.crt_overlays:
                 self.assertEqual(overlay.geometry(), overlay.parentWidget().rect())
 
@@ -171,6 +272,61 @@ class QtAppTests(unittest.TestCase):
         finally:
             window.close()
 
+    def test_workspace_tab_switch_does_not_reposition_full_window_crt_overlay(self):
+        window = MainWindow(_Auth())
+        try:
+            window.resize(900, 600)
+            with patch("qt_app.save_app_preferences"):
+                window.set_crt_filter(True)
+            window.show()
+            self.application.processEvents()
+            overlay = window.crt_overlays[0]
+            with patch.object(
+                overlay, "setGeometry", wraps=overlay.setGeometry
+            ) as set_geometry, patch.object(
+                overlay, "raise_", wraps=overlay.raise_
+            ) as raise_overlay:
+                window.workspace_tabs.setCurrentIndex(1)
+                self.application.processEvents()
+                window.workspace_tabs.setCurrentIndex(0)
+                self.application.processEvents()
+            set_geometry.assert_not_called()
+            raise_overlay.assert_not_called()
+        finally:
+            window.close()
+
+    def test_preferences_controls_tune_and_persist_crt_effects(self):
+        window = MainWindow(_Auth())
+        try:
+            with patch("qt_app.save_app_preferences") as save_preferences:
+                window.crt_intensity_slider.setValue(135)
+                self.assertEqual(window.crt_overlays[0].intensity, 135)
+                self.assertEqual(window.crt_intensity_label.text(), "135%")
+                window.crt_grain_slider.setValue(75)
+                window.crt_vignette_slider.setValue(65)
+                window.crt_chroma_slider.setValue(40)
+                previous_layer = window.crt_overlays[0]._static_layer.cacheKey()
+                window.crt_scanlines_slider.setValue(80)
+                window.crt_scanline_thickness_slider.setValue(2)
+                window.crt_text_chroma_slider.setValue(55)
+                self.assertEqual(window.crt_overlays[0].grain, 75)
+                self.assertEqual(window.crt_overlays[0].vignette, 65)
+                self.assertEqual(window.crt_overlays[0].chroma, 40)
+                self.assertEqual(window.crt_overlays[0].scanlines, 80)
+                self.assertEqual(window.crt_overlays[0].scanline_thickness, 2)
+                self.assertNotEqual(
+                    window.crt_overlays[0]._static_layer.cacheKey(),
+                    previous_layer,
+                )
+                window.save_crt_display_preferences()
+                save_preferences.assert_called_once_with(
+                    crt_intensity=135, crt_grain=75,
+                    crt_vignette=65, crt_chroma=40, crt_scanlines=80,
+                    crt_scanline_thickness=2, crt_text_chroma=55,
+                )
+        finally:
+            window.close()
+
     def test_crt_uses_active_theme_color_and_readable_tracking_alpha(self):
         overlay = CRTOverlay()
         overlay.resize(100, 100)
@@ -178,6 +334,14 @@ class QtAppTests(unittest.TestCase):
         overlay.set_tint("#75dfff")
         self.assertEqual(overlay.tint.name(), "#75dfff")
         self.assertNotEqual(overlay._static_layer.cacheKey(), original_layer)
+        static_layer = overlay._static_layer.cacheKey()
+        overlay.set_effect_levels(scanlines=80)
+        self.assertEqual(overlay.scanlines, 80)
+        self.assertNotEqual(overlay._static_layer.cacheKey(), static_layer)
+        static_layer = overlay._static_layer.cacheKey()
+        overlay.set_effect_levels(scanline_thickness=2)
+        self.assertEqual(overlay.scanline_thickness, 2)
+        self.assertNotEqual(overlay._static_layer.cacheKey(), static_layer)
         window = MainWindow(_Auth())
         try:
             window.theme_selector.setCurrentText("Ice Blue")
@@ -188,6 +352,150 @@ class QtAppTests(unittest.TestCase):
             ))
             window._set_crt_window_style(True)
             self.assertIn("#75dfff", window.window_shell.styleSheet())
+        finally:
+            window.close()
+
+    def test_scanline_thickness_changes_band_height_and_spacing(self):
+        overlay = CRTOverlay(scanlines=100, scanline_thickness=1)
+        overlay.resize(90, 90)
+        overlay._rebuild_static_layer(force=True)
+        thin = overlay._static_layer.toImage()
+        overlay.set_effect_levels(scanline_thickness=3)
+        thick = overlay._static_layer.toImage()
+
+        def darkness(image, y):
+            color = image.pixelColor(10, y)
+            return color.red() + color.green() + color.blue()
+
+        def dark_runs(image):
+            runs = []
+            for y in range(90):
+                if darkness(image, y) < 70:
+                    if not runs or y > runs[-1][-1] + 1:
+                        runs.append([])
+                    runs[-1].append(y)
+            return runs
+
+        thin_runs = dark_runs(thin)
+        thick_runs = dark_runs(thick)
+        self.assertGreater(max(map(len, thick_runs)), max(map(len, thin_runs)))
+        self.assertGreater(
+            thick_runs[1][0] - thick_runs[0][0],
+            thin_runs[1][0] - thin_runs[0][0],
+        )
+
+    def test_preferences_page_and_console_command_open_the_same_workspace_page(self):
+        window = MainWindow(_Auth())
+        try:
+            window.console_input.setText("PREFERENCES")
+            window.execute_console_command()
+            self.assertEqual(window.workspace_tabs.currentIndex(), 0)
+            self.assertEqual(window.nav.currentRow(), 8)
+            self.assertEqual(window.pages.currentIndex(), 8)
+            self.assertIn("PREFERENCES", CONSOLE_HELP)
+            console = window.workspace_tabs.widget(1)
+            self.assertFalse(console.isAncestorOf(window.theme_selector))
+            self.assertFalse(console.isAncestorOf(window.crt_toggle))
+        finally:
+            window.close()
+
+    def test_open_console_destinations_target_their_correct_pages(self):
+        window = MainWindow(_Auth())
+        try:
+            destinations = {
+                "DOCUMENTS": 1,
+                "OPERATIONS": 2,
+                "MESSAGES": 4,
+                "RESOURCES": 5,
+                "NOTIFICATIONS": 6,
+                "ADMIN": 7,
+                "PREFERENCES": 8,
+            }
+            for name, row in destinations.items():
+                with self.subTest(destination=name):
+                    if name == "ADMIN":
+                        with patch.object(window, "refresh_users"):
+                            window.console_input.setText(f"OPEN {name}")
+                            window.execute_console_command()
+                    else:
+                        window.console_input.setText(f"OPEN {name}")
+                        window.execute_console_command()
+                    self.assertEqual(window.nav.currentRow(), row)
+                    self.assertEqual(window.workspace_tabs.currentIndex(), 0)
+        finally:
+            window.close()
+
+    def test_resources_page_restores_standard_loadout_controls(self):
+        window = MainWindow(_Auth())
+        try:
+            window.resize(900, 600)
+            scroll = window.page_widgets[5].findChild(QScrollArea)
+            self.assertIsNotNone(scroll)
+            self.assertIs(scroll.widget().findChild(type(window.arsenal_table)), window.arsenal_table)
+            window._show_resources((
+                {"credit_grade": "AGENTE", "resources_balance": 10,
+                 "data_balance": 5},
+                [{"id": 4, "name": "Field Kit", "tier": 1,
+                  "required_grade": "RECRUTA", "resource_cost": 2,
+                  "data_cost": 1, "active": True}],
+                [],
+                [],
+            ))
+            self.assertEqual(window.arsenal_table.rowCount(), 1)
+            self.assertEqual(window.loadout_table.rowCount(), 0)
+            self.assertTrue(window.save_standard_loadout_button.isEnabled())
+            self.assertTrue(window.apply_standard_loadout_button.isEnabled())
+            self.assertTrue(window.arsenal_table.isEnabled())
+            self.assertTrue(window.loadout_table.isEnabled())
+            self.assertEqual(
+                window.standard_loadout_status.text(),
+                "NO STANDARD LOADOUT SAVED",
+            )
+        finally:
+            window.close()
+
+    def test_text_chroma_is_applied_only_while_crt_is_enabled(self):
+        window = MainWindow(_Auth())
+        try:
+            panel = QWidget(window)
+            panel.setGeometry(20, 20, 240, 70)
+            panel.setStyleSheet("background: #102030")
+            background_label = QLabel("Panel label", panel)
+            background_label.setGeometry(8, 8, 200, 30)
+            with patch("qt_app.save_app_preferences"):
+                window.set_crt_filter(True)
+                window.show()
+                self.application.processEvents()
+                window.crt_text_chroma_slider.setValue(65)
+                self.application.processEvents()
+                with_chroma = background_label.grab().toImage()
+                self.assertIn(background_label, window._crt_text_chroma_effects)
+                effect = window._crt_text_chroma_effects[background_label]
+                window.crt_text_chroma_slider.setValue(0)
+                self.application.processEvents()
+                without_chroma = background_label.grab().toImage()
+                self.assertIsInstance(effect, CRTTextChromaEffect)
+                self.assertEqual(effect.diagonal_offset, QPoint(2, 2))
+                self.assertEqual(
+                    effect.RED_PHOSPHOR, CRTTextChromaEffect.RED_PHOSPHOR
+                )
+                self.assertEqual(
+                    effect.BLUE_PHOSPHOR, CRTTextChromaEffect.BLUE_PHOSPHOR
+                )
+                self.assertEqual(
+                    without_chroma.pixelColor(190, 15),
+                    with_chroma.pixelColor(190, 15),
+                )
+                window.nav.setCurrentRow(1)
+                self.application.processEvents()
+                self.assertTrue(all(
+                    label.isVisible()
+                    for label in window._crt_text_chroma_effects
+                ))
+                window.set_crt_filter(False)
+                self.assertFalse(window._crt_text_chroma_effects)
+                background_label.deleteLater()
+                panel.deleteLater()
         finally:
             window.close()
 
@@ -214,7 +522,7 @@ class QtAppTests(unittest.TestCase):
         finally:
             window.close()
 
-    def test_overview_notification_preview_and_msn_message_bubbles(self):
+    def test_overview_notification_preview_and_messenger_message_bubbles(self):
         window = MainWindow(_Auth())
         try:
             window._show_notifications((
@@ -226,6 +534,9 @@ class QtAppTests(unittest.TestCase):
             ))
             self.assertIn("1 UNREAD", window.overview_notifications_button.text())
             self.assertIn("New message", window.overview_notifications.item(0).text())
+            self.assertIn("NEW  |  MESSAGE", window.notification_list.item(0).text())
+            self.assertIn("Hello", window.notification_list.item(0).toolTip())
+            self.assertIn("NEW — UNREAD", window.notification_category.text())
             self.assertEqual(
                 window.notification_list.currentItem().data(Qt.ItemDataRole.UserRole)["id"],
                 11,
@@ -241,11 +552,163 @@ class QtAppTests(unittest.TestCase):
             self.assertEqual(window.message_contents.findChildren(
                 QWidget, "ownMessage"
             ).__len__(), 1)
-            window.conversation_list.addItem("DM // Alice")
-            window.conversation_list.addItem("GROUP // Team")
+            window._show_conversations(([
+                {
+                    "id": 101, "conversation_type": "DM", "name": None,
+                    "dm_name": "Alice", "dm_user_id": 2, "last_message_at": "now",
+                },
+                {
+                    "id": 102, "conversation_type": "GROUP", "name": "Team",
+                    "dm_name": None, "dm_user_id": None, "last_message_at": "yesterday",
+                },
+                {
+                    "id": 103, "conversation_type": "SQUAD", "name": "Alpha",
+                    "dm_name": None, "dm_user_id": None, "last_message_at": None,
+                },
+            ], {2}, {
+                101: {"unread_count": 3, "latest_unread_at": "now"},
+                102: {"unread_count": 0, "latest_unread_at": None},
+                103: {"unread_count": 1, "latest_unread_at": "earlier"},
+            }))
+            self.assertIn("🟢", window.conversation_list.item(0).text())
+            self.assertIn("3 NEW", window.conversation_list.item(0).text())
+            self.assertIn("👥", window.conversation_list.item(1).text())
+            self.assertIn("🛡", window.conversation_list.item(2).text())
+            self.assertIn("1 NEW", window.conversation_list.item(2).text())
             window._filter_conversations("alice")
             self.assertFalse(window.conversation_list.item(0).isHidden())
             self.assertTrue(window.conversation_list.item(1).isHidden())
+            window._selected_conversation = 101
+            window._show_messages([])
+            self.assertEqual(window.chat_title.text(), "Alice")
+            self.assertEqual(window.chat_presence.text(), "● ONLINE")
+            self.assertEqual(window.chat_avatar.text(), "👤")
+            self.assertNotIn("ONLINE", window.chat_title.text())
+            self.assertEqual(window.conversation_list.item(0).text().count("🟢"), 1)
+        finally:
+            window.close()
+
+    def test_custom_theme_can_be_deleted_but_builtin_themes_are_protected(self):
+        window = MainWindow(_Auth())
+        try:
+            custom_theme = dict(THEMES["Classic Green"])
+            window.themes["Temporary Theme"] = custom_theme
+            window.theme_selector.addItem("Temporary Theme")
+            window.theme_selector.setCurrentText("Temporary Theme")
+            window._current_theme = "Temporary Theme"
+
+            with (
+                patch(
+                    "qt_app.load_app_preferences",
+                    return_value={"custom_themes": {"Temporary Theme": custom_theme}},
+                ),
+                patch("qt_app.save_app_preferences") as save_preferences,
+                patch("qt_app.install_styles"),
+                patch(
+                    "qt_app.QMessageBox.question",
+                    return_value=QMessageBox.StandardButton.Yes,
+                ),
+            ):
+                window.delete_selected_theme()
+
+            self.assertNotIn("Temporary Theme", window.themes)
+            self.assertEqual(window.theme_selector.currentText(), "Classic Green")
+            save_preferences.assert_called_once_with(
+                custom_themes={}, crt_palette="Classic Green"
+            )
+
+            with patch("qt_app.QMessageBox.information") as show_info, \
+                 patch("qt_app.QMessageBox.question") as ask_delete:
+                window.theme_selector.setCurrentText("Ice Blue")
+                window.delete_selected_theme()
+            show_info.assert_called_once()
+            ask_delete.assert_not_called()
+        finally:
+            window.close()
+
+    def test_messenger_poll_appends_messages_without_changing_contacts(self):
+        window = MainWindow(_Auth())
+        try:
+            window.presence_timer.stop()
+            window._conversation_rows = [{
+                "id": 101, "conversation_type": "DM", "name": None,
+                "dm_name": "Alice", "dm_user_id": 2, "last_message_at": "before",
+            }]
+            window._online_user_ids = {2}
+            window._conversation_unread_summaries = {101: {"unread_count": 0}}
+            from PySide6.QtWidgets import QListWidgetItem
+            item = QListWidgetItem("🟢 Alice // ONLINE")
+            item.setData(Qt.ItemDataRole.UserRole, 101)
+            item.setData(Qt.ItemDataRole.UserRole + 1, "DM")
+            window.conversation_list.addItem(item)
+            window.conversation_list.setCurrentRow(0)
+            window.nav.setCurrentRow(4)
+            window.workspace_tabs.setCurrentIndex(0)
+            window._selected_conversation = 101
+            window._set_chat_header(101)
+            window._message_max_id = 1
+            window.operations.messages_after = lambda *_args: [{
+                "id": 2, "sender_id": 2, "message_text": "Just arrived",
+                "created_at": "later", "display_name": "Alice",
+            }]
+            window.operations.mark_conversation_read = lambda *_args: 2
+            window.operations.conversation_unread_summaries = lambda _user_id: {
+                101: {"unread_count": 0, "latest_unread_at": None}
+            }
+            window.operations.mark_online = lambda *_args: None
+            window.operations.online_user_ids = lambda **_kwargs: set()
+            window.auth = SimpleNamespace(
+                busy=False,
+                sessionActive=True,
+                run_background=lambda operation, success, failure: (
+                    success(operation()) or True
+                ),
+            )
+
+            window._poll_messages()
+
+            self.assertEqual(window.message_contents.findChildren(
+                QLabel, "messageBody"
+            )[0].text(), "Just arrived")
+            self.assertEqual(window.conversation_list.currentRow(), 0)
+            self.assertEqual(window.chat_title.text(), "Alice")
+        finally:
+            window.close()
+
+    def test_console_tab_automatically_focuses_command_input(self):
+        window = MainWindow(_Auth())
+        try:
+            window.show()
+            window.workspace_tabs.setCurrentIndex(1)
+            self.application.processEvents()
+            self.assertTrue(window.console_input.hasFocus())
+        finally:
+            window.close()
+
+    def test_qt_operation_start_sends_operation_briefing_webhook(self):
+        window = MainWindow(_Auth())
+        try:
+            window.operations = SimpleNamespace(
+                start_operation=lambda *_args, **_kwargs: 77,
+                active_operation=lambda: {"title": "Night Watch"},
+                operation_briefing_missions=lambda operation_id: [
+                    {"title": "Rescue", "briefing_type": "AUTO"}
+                ],
+                operation_economy_summary=lambda operation_id: {
+                    "resources": 12, "data": 3,
+                },
+            )
+            with patch("discord_webhooks.send_webhook", return_value=True) as send:
+                result = window._start_operation_with_webhook(
+                    "Night Watch", [1], [], "none", None, None, None
+                )
+            self.assertEqual(result, (77, True))
+            send.assert_called_once()
+            args, kwargs = send.call_args
+            self.assertEqual(args[0], "operation_briefing")
+            self.assertEqual(args[1]["operation_title"], "Night Watch")
+            self.assertEqual(args[1]["resources"], 12)
+            self.assertEqual(kwargs["on_error"], window.webhookError.emit)
         finally:
             window.close()
 

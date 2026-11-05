@@ -33,6 +33,9 @@ def load_app_preferences():
         return {
             "auto_connect": False, "remember_login": False, "saved_username": "",
             "crt_filter": False, "crt_animations": True,
+            "crt_intensity": 100, "crt_grain": 40,
+            "crt_vignette": 50, "crt_chroma": 25, "crt_scanlines": 45,
+            "crt_scanline_thickness": 1, "crt_text_chroma": 0,
             "crt_palette": "Classic Green", "custom_themes": {},
         }
     try:
@@ -65,12 +68,37 @@ def load_app_preferences():
         "Cyberpunk", "Ruby Phosphor", "Monochrome",
     } and palette not in valid_custom_themes:
         palette = "Classic Green"
+    try:
+        crt_intensity = int(values.get("crt_intensity", 100))
+    except (TypeError, ValueError):
+        crt_intensity = 100
+    effect_levels = {}
+    for setting, default in (
+        ("crt_grain", 40), ("crt_vignette", 50),
+        ("crt_chroma", 25), ("crt_scanlines", 45),
+        ("crt_text_chroma", 0),
+    ):
+        try:
+            effect_levels[setting] = max(
+                0, min(100, int(values.get(setting, default)))
+            )
+        except (TypeError, ValueError):
+            effect_levels[setting] = default
+    try:
+        scanline_thickness = max(
+            1, min(3, int(values.get("crt_scanline_thickness", 1)))
+        )
+    except (TypeError, ValueError):
+        scanline_thickness = 1
     return {
         "auto_connect": bool(values.get("auto_connect", False)),
         "remember_login": bool(values.get("remember_login", False)),
         "saved_username": str(values.get("saved_username", "")),
         "crt_filter": bool(values.get("crt_filter", False)),
         "crt_animations": bool(values.get("crt_animations", True)),
+        "crt_intensity": max(30, min(160, crt_intensity)),
+        "crt_scanline_thickness": scanline_thickness,
+        **effect_levels,
         "crt_palette": palette,
         "custom_themes": valid_custom_themes,
     }

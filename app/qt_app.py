@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import json
+import random
 import re
 from pathlib import Path
 import textwrap
 
-from PySide6.QtCore import QEvent, Qt, QTimer, QRect
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
+from PySide6.QtCore import QEvent, Qt, QTimer, QRect, QPoint, QRectF, Signal
+from PySide6.QtGui import (
+    QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
+    QRadialGradient, QRegion,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -18,6 +22,8 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QFrame,
+    QGridLayout,
+    QGraphicsEffect,
     QHBoxLayout,
     QHeaderView,
     QColorDialog,
@@ -33,6 +39,7 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QSpinBox,
     QScrollArea,
+    QSlider,
     QSplitter,
     QStackedWidget,
     QStatusBar,
@@ -77,6 +84,65 @@ THEMES = {
     "Ruby Phosphor": {"bg": "#100506", "panel": "#210a0d", "accent": "#ff7785", "text": "#ffe8eb", "muted": "#b88a91", "line": "#5c1725", "button": "#341116"},
     "Monochrome": {"bg": "#08090a", "panel": "#141618", "accent": "#e7ecef", "text": "#ffffff", "muted": "#9ca7ae", "line": "#343b40", "button": "#202326"},
 }
+
+
+class CRTTextChromaEffect(QGraphicsEffect):
+    RED_PHOSPHOR = (255, 35, 60)
+    BLUE_PHOSPHOR = (40, 90, 255)
+
+    def __init__(self, parent=None, amount=0):
+        super().__init__(parent)
+        self.amount = max(0, min(100, int(amount)))
+        self.offset = 1 + round(2 * self.amount / 100)
+        self.diagonal_offset = QPoint(self.offset, self.offset)
+        self._mask_cache_key = None
+        self._cached_red = QPixmap()
+        self._cached_blue = QPixmap()
+
+    def set_amount(self, amount):
+        self.amount = max(0, min(100, int(amount)))
+        self.offset = 1 + round(2 * self.amount / 100)
+        self.diagonal_offset = QPoint(self.offset, self.offset)
+        self._mask_cache_key = None
+        self.update()
+
+    def boundingRectFor(self, rect):
+        return rect.adjusted(-self.offset, -self.offset, self.offset, self.offset)
+
+    @staticmethod
+    def _tinted(source, color):
+        tinted = QPixmap(source.size())
+        tinted.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(tinted)
+        painter.drawPixmap(0, 0, source)
+        painter.setCompositionMode(
+            QPainter.CompositionMode.CompositionMode_SourceIn
+        )
+        painter.fillRect(tinted.rect(), color)
+        painter.end()
+        return tinted
+
+    def draw(self, painter):
+        offset = QPoint()
+        pixmap = self.sourcePixmap(
+            Qt.CoordinateSystem.LogicalCoordinates,
+            offset,
+            QGraphicsEffect.PixmapPadMode.PadToEffectiveBoundingRect,
+        )
+        if pixmap.isNull():
+            return
+        if pixmap.cacheKey() != self._mask_cache_key:
+            strength = self.amount / 100
+            self._cached_red = self._tinted(
+                pixmap, QColor(*self.RED_PHOSPHOR, round(165 * strength))
+            )
+            self._cached_blue = self._tinted(
+                pixmap, QColor(*self.BLUE_PHOSPHOR, round(165 * strength))
+            )
+            self._mask_cache_key = pixmap.cacheKey()
+        painter.drawPixmap(offset - self.diagonal_offset, self._cached_red)
+        painter.drawPixmap(offset + self.diagonal_offset, self._cached_blue)
+        painter.drawPixmap(offset, pixmap)
 TEMPLATE_CONTEXT_FIELDS = frozenset({
     "title", "division", "clearance", "clearance_name", "created_by",
     "timestamp", "template_name",
@@ -91,7 +157,7 @@ CONSOLE_HELP = """AVAILABLE COMMANDS
 NAVIGATION
   OPEN <destination>
     Destinations: WORKSPACE, MAP, ADMIN MAP, DOCUMENTS, OPERATIONS,
-                  MESSAGES, RESOURCES, NOTIFICATIONS, ADMIN
+                  MESSAGES, RESOURCES, NOTIFICATIONS, ADMIN, PREFERENCES
   MAP [ADMIN]       Open the operations or administrator map
   OPERATION         Open operations
   MISSION(S)        Open mission tools
@@ -112,7 +178,7 @@ DOCUMENT ARCHIVE
 
 SYSTEM
   STATUS | DATABASE | WHOAMI | REFRESH
-  PREFERENCES                    Open display and CRT controls
+  PREFERENCES                    Open visual theme and CRT controls
   THEME <name>                   Change visual theme
   CRT [ON|OFF|TOGGLE]            Toggle the tube-TV effect
   USERS | USER                   Open account management (clearance 4+)
@@ -195,24 +261,46 @@ class WindowTitleBar(QWidget):
 
 
 class CRTOverlay(QWidget):
-    def __init__(self, parent=None, tint="#54f5a1"):
+    def __init__(
+        self, parent=None, tint="#54f5a1", intensity=100,
+        grain=40, vignette=50, chroma=25, scanlines=45,
+        scanline_thickness=1,
+    ):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
         self.tint = QColor(tint)
+        self.intensity = max(30, min(160, int(intensity)))
+        self.grain = max(0, min(100, int(grain)))
+        self.vignette = max(0, min(100, int(vignette)))
+        self.chroma = max(0, min(100, int(chroma)))
+        self.scanlines = max(0, min(100, int(scanlines)))
+        self.scanline_thickness = max(1, min(3, int(scanline_thickness)))
         self.tracking_y = 0
         self._static_layer = QPixmap()
+        self._grain_tile = QPixmap(128, 128)
+        self._grain_tile.fill(Qt.GlobalColor.transparent)
+        grain_painter = QPainter(self._grain_tile)
+        grain_random = random.Random(217)
+        for _ in range(3200):
+            shade = grain_random.choice((220, 255))
+            alpha = grain_random.randint(25, 100)
+            grain_painter.fillRect(
+                grain_random.randrange(128), grain_random.randrange(128),
+                1, 1, QColor(shade, shade, shade, alpha),
+            )
+        grain_painter.end()
         self.timer = QTimer(self)
-        self.timer.setInterval(95)
+        self.timer.setInterval(150)
         self.timer.timeout.connect(self._advance_effect)
         self.hide()
 
     def _advance_effect(self):
         old_y = self.tracking_y
-        self.tracking_y = (self.tracking_y + 6) % max(1, self.height() + 40) - 20
-        band = QRect(0, self.tracking_y, self.width(), 18)
-        previous = QRect(0, old_y, self.width(), 18)
+        self.tracking_y = (self.tracking_y + 8) % max(1, self.height() + 28) - 14
+        band = QRect(0, self.tracking_y, self.width(), 12)
+        previous = QRect(0, old_y, self.width(), 12)
         self.update(band.united(previous))
 
     def showEvent(self, event):
@@ -229,13 +317,14 @@ class CRTOverlay(QWidget):
         super().resizeEvent(event)
         self._rebuild_static_layer()
 
-    def _rebuild_static_layer(self):
+    def _rebuild_static_layer(self, force=False):
         width, height = self.width(), self.height()
         if width <= 0 or height <= 0:
             self._static_layer = QPixmap()
             return
         if (
-            self._static_layer.size().width() == width
+            not force
+            and self._static_layer.size().width() == width
             and self._static_layer.size().height() == height
         ):
             return
@@ -243,46 +332,69 @@ class CRTOverlay(QWidget):
         self._static_layer.fill(Qt.GlobalColor.transparent)
         painter = QPainter(self._static_layer)
         tint_wash = QColor(self.tint)
-        tint_wash.setAlpha(9)
+        tint_wash.setAlpha(11)
         painter.fillRect(self.rect(), tint_wash)
         phosphor = QColor(self.tint)
-        phosphor.setAlpha(5)
-        painter.setPen(QPen(QColor(0, 0, 0, 38), 1))
-        for y in range(2, height, 3):
-            painter.drawLine(0, y, width, y)
+        phosphor.setAlpha(7)
+        painter.setOpacity(1)
+        if self.scanlines:
+            line_spacing = self.scanline_thickness + 2
+            painter.setPen(
+                QPen(
+                    QColor(0, 0, 0, round(105 * self.scanlines / 100)),
+                    self.scanline_thickness,
+                )
+            )
+            for y in range(2, height, line_spacing):
+                painter.drawLine(0, y, width, y)
         for x in range(0, width, 3):
             painter.setPen(QPen(phosphor, 1))
             painter.drawLine(x, 0, x, height)
             painter.drawLine(x + 1, 0, x + 1, height)
             painter.drawLine(x + 2, 0, x + 2, height)
 
-        gradient = QRadialGradient(
-            self.rect().center(), max(width, height) * 0.78
-        )
-        gradient.setColorAt(0.0, QColor(0, 0, 0, 0))
-        gradient.setColorAt(0.55, QColor(0, 0, 0, 12))
-        gradient.setColorAt(1.0, QColor(0, 0, 0, 72))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(gradient)
-        painter.drawRect(self.rect())
-
-        glass_tint = QColor(self.tint).lighter(150)
-        glass_tint.setAlpha(26)
-        glass_mid_tint = QColor(self.tint).lighter(130)
-        glass_mid_tint.setAlpha(7)
+        if self.grain:
+            painter.setOpacity(self.grain / 100)
+            painter.drawTiledPixmap(self.rect(), self._grain_tile)
+            painter.setOpacity(1)
+        if self.vignette:
+            gradient = QRadialGradient(
+                self.rect().center(), max(width, height) * 0.72
+            )
+            gradient.setColorAt(0.0, QColor(0, 0, 0, 0))
+            gradient.setColorAt(0.52, QColor(0, 0, 0, 15))
+            gradient.setColorAt(
+                1.0, QColor(0, 0, 0, round(145 * self.vignette / 100))
+            )
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(gradient)
+            painter.drawRect(self.rect())
+        if self.chroma:
+            chroma_alpha = round(80 * self.chroma / 100)
+            gradient = QLinearGradient(0, 0, width, 0)
+            gradient.setColorAt(0.0, QColor(255, 35, 60, chroma_alpha))
+            gradient.setColorAt(0.35, QColor(255, 35, 60, 0))
+            gradient.setColorAt(0.65, QColor(40, 90, 255, 0))
+            gradient.setColorAt(1.0, QColor(40, 90, 255, chroma_alpha))
+            painter.setBrush(gradient)
+            painter.drawRect(self.rect())
         glass = QRadialGradient(
             width * 0.16, height * 0.02, max(width, height) * 0.75
         )
-        glass.setColorAt(0.0, glass_tint)
-        glass.setColorAt(0.36, glass_mid_tint)
+        glass.setColorAt(
+            0.0, QColor(self.tint.red(), self.tint.green(), self.tint.blue(), 30)
+        )
+        glass.setColorAt(
+            0.36, QColor(self.tint.red(), self.tint.green(), self.tint.blue(), 9)
+        )
         glass.setColorAt(0.72, QColor(0, 0, 0, 0))
         painter.setBrush(glass)
+        painter.setPen(Qt.PenStyle.NoPen)
         painter.drawRoundedRect(self.rect().adjusted(2, 2, -2, -2), 22, 22)
-
         path = QPainterPath()
         path.addRoundedRect(self.rect().adjusted(5, 5, -5, -5), 22, 22)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor(0, 0, 0, 40), 2))
+        painter.setPen(QPen(QColor(0, 0, 0, 52), 2))
         painter.drawPath(path)
         painter.end()
 
@@ -295,22 +407,59 @@ class CRTOverlay(QWidget):
         self._rebuild_static_layer()
         self.update()
 
+    def set_intensity(self, intensity):
+        self.intensity = max(30, min(160, int(intensity)))
+        self.update()
+
+    def set_effect_levels(
+        self, grain=None, vignette=None, chroma=None, scanlines=None,
+        scanline_thickness=None,
+    ):
+        rebuild = False
+        if grain is not None:
+            grain = max(0, min(100, int(grain)))
+            rebuild |= grain != self.grain
+            self.grain = grain
+        if vignette is not None:
+            vignette = max(0, min(100, int(vignette)))
+            rebuild |= vignette != self.vignette
+            self.vignette = vignette
+        if chroma is not None:
+            chroma = max(0, min(100, int(chroma)))
+            rebuild |= chroma != self.chroma
+            self.chroma = chroma
+        if scanlines is not None:
+            scanlines = max(0, min(100, int(scanlines)))
+            if scanlines != self.scanlines:
+                self.scanlines = scanlines
+                rebuild = True
+        if scanline_thickness is not None:
+            scanline_thickness = max(1, min(3, int(scanline_thickness)))
+            if scanline_thickness != self.scanline_thickness:
+                self.scanline_thickness = scanline_thickness
+                rebuild = True
+        if rebuild:
+            self._rebuild_static_layer(force=True)
+        self.update()
+
     def paintEvent(self, event):
         if self._static_layer.isNull():
             self._rebuild_static_layer()
         painter = QPainter(self)
+        strength = 0.25 + (self.intensity - 30) / 130 * 0.75
+        painter.setOpacity(strength)
         rect = event.rect()
         painter.drawPixmap(rect, self._static_layer, rect)
-        band = QRect(0, self.tracking_y, self.width(), 18)
+        band = QRect(0, self.tracking_y, self.width(), 12)
         if rect.intersects(band):
             band_color = QColor(self.tint)
-            band_color.setAlpha(48)
+            band_color.setAlpha(round(35 * strength))
             glow_color = QColor(self.tint)
-            glow_color.setAlpha(16)
+            glow_color.setAlpha(round(12 * strength))
             painter.fillRect(
                 band.intersected(rect), band_color
             )
-            glow = QRect(0, self.tracking_y + 4, self.width(), 14)
+            glow = QRect(0, self.tracking_y + 3, self.width(), 8)
             painter.fillRect(glow.intersected(rect), glow_color)
         painter.end()
 
@@ -475,6 +624,8 @@ class LoginWindow(QWidget):
 
 
 class MainWindow(QMainWindow):
+    webhookError = Signal(str)
+
     def __init__(self, auth):
         super().__init__()
         self.auth = auth
@@ -526,16 +677,21 @@ class MainWindow(QMainWindow):
         self.nav = QListWidget()
         self.nav.setObjectName("nav")
         self.pages = QStackedWidget()
+        preferences = load_app_preferences()
+        self._display_preferences = preferences
+        self.themes = {**THEMES, **preferences.get("custom_themes", {})}
+        self._current_theme = preferences.get("crt_palette", "Classic Green")
         self.page_names = [
             "OVERVIEW", "DOCUMENTS", "OPERATIONS", "OPERATIONS MAP", "MESSAGES",
-            "RESOURCES", "NOTIFICATIONS", "ADMINISTRATION",
+            "RESOURCES", "NOTIFICATIONS", "ADMINISTRATION", "PREFERENCES",
         ]
         if is_admin_role(self.user["role"]):
             self.page_names[3] = "ADMIN MAP"
+        self.page_names[4] = "MESSENGER"
         self.page_widgets = [
             self._overview_page(), self._documents_page(), self._operations_page(),
             self._map_page(), self._messages_page(), self._resources_page(),
-            self._notifications_page(), self._admin_page(),
+            self._notifications_page(), self._admin_page(), self._preferences_page(),
         ]
         for name, page in zip(self.page_names, self.page_widgets):
             self.nav.addItem(QListWidgetItem(name))
@@ -574,54 +730,48 @@ class MainWindow(QMainWindow):
         command_row.addWidget(QLabel(">"))
         command_row.addWidget(self.console_input, 1)
         console_layout.addLayout(command_row)
-        theme_row = QHBoxLayout()
-        theme_row.addWidget(QLabel("VISUAL THEME"))
-        self.theme_selector = QComboBox()
-        preferences = load_app_preferences()
-        self.themes = {**THEMES, **preferences.get("custom_themes", {})}
-        self.theme_selector.addItems(self.themes)
-        self._current_theme = preferences.get("crt_palette", "Classic Green")
-        self.theme_selector.setCurrentText(self._current_theme)
-        apply_theme = QPushButton("APPLY THEME")
-        apply_theme.clicked.connect(self.apply_selected_theme)
-        custom_theme = QPushButton("CREATE THEME")
-        custom_theme.clicked.connect(self.create_custom_theme)
-        theme_row.addWidget(self.theme_selector)
-        theme_row.addWidget(apply_theme)
-        theme_row.addWidget(custom_theme)
-        self.crt_toggle = QPushButton("CRT DISPLAY: ON" if preferences["crt_filter"] else "CRT DISPLAY: OFF")
-        self.crt_toggle.setCheckable(True)
-        self.crt_toggle.setChecked(preferences["crt_filter"])
-        self.crt_toggle.toggled.connect(self.set_crt_filter)
-        theme_row.addWidget(self.crt_toggle)
-        audit_log = QPushButton("AUDIT LOG")
-        audit_log.clicked.connect(self.open_audit_log)
-        audit_log.setVisible(
-            is_admin_role(self.user["role"]) or int(self.user["clearance"]) >= 3
-        )
-        theme_row.addWidget(audit_log)
-        theme_row.addStretch(1)
-        console_layout.addLayout(theme_row)
         self.workspace_tabs.addTab(console, "CONSOLE")
         self.crt_overlays = [
-            CRTOverlay(container, self.themes.get(self._current_theme, THEMES["Classic Green"])["accent"]),
-            CRTOverlay(console, self.themes.get(self._current_theme, THEMES["Classic Green"])["accent"]),
+            CRTOverlay(
+                self,
+                self.themes.get(
+                    self._current_theme, THEMES["Classic Green"]
+                )["accent"],
+                preferences["crt_intensity"],
+                preferences["crt_grain"],
+                preferences["crt_vignette"],
+                preferences["crt_chroma"],
+                preferences["crt_scanlines"],
+                preferences["crt_scanline_thickness"],
+            ),
         ]
         self._crt_enabled = preferences["crt_filter"]
-        for page in (container, console):
+        self._crt_text_chroma_effects = {}
+        self._crt_text_chroma_original_transparency = {}
+        self._apply_crt_text_chroma(preferences["crt_text_chroma"])
+        for page in (self, container, console):
             page.installEventFilter(self)
-        self.workspace_tabs.currentChanged.connect(self._position_crt_overlays)
+        self.workspace_tabs.currentChanged.connect(self._workspace_tab_changed)
+        self.webhookError.connect(
+            lambda error: self.app_status_bar.showMessage(
+                f"MISSION WEBHOOK FAILED // {error}", 10000
+            )
+        )
         self._set_crt_window_style(self._crt_enabled)
         self._position_crt_overlays()
         self.console_write("LSH DATA BANK // SECURE CONSOLE READY")
         self.console_write("Type HELP to list available commands.")
         self.nav.setCurrentRow(0)
         self.poll_timer = QTimer(self)
-        self.poll_timer.setInterval(10000)
+        self.poll_timer.setInterval(2000)
         self.poll_timer.timeout.connect(self._poll_messages)
         self.poll_timer.start()
+        self.notification_timer = QTimer(self)
+        self.notification_timer.setInterval(30000)
+        self.notification_timer.timeout.connect(self._poll_notifications)
+        self.notification_timer.start()
         self.presence_timer = QTimer(self)
-        self.presence_timer.setInterval(30000)
+        self.presence_timer.setInterval(5000)
         self.presence_timer.timeout.connect(self._heartbeat_presence)
         self.presence_timer.start()
         self._overview_notifications_loaded = False
@@ -632,15 +782,27 @@ class MainWindow(QMainWindow):
         if getattr(self.auth, "busy", False) or not getattr(self.auth, "sessionActive", False):
             return
         self._run(
-            lambda: self.operations.mark_online(int(self.user["id"])),
-            lambda _result: None,
+            self._heartbeat_and_get_presence,
+            self._presence_updated,
             "UPDATING ONLINE PRESENCE",
         )
+
+    def _presence_updated(self, online_user_ids):
+        self._online_user_ids = set(online_user_ids)
+        if self.nav.currentRow() == 3:
+            self._update_attendee_presence(self._online_user_ids)
+        elif self.nav.currentRow() == 4:
+            self._update_conversation_presence(self._online_user_ids)
+
+    def _heartbeat_and_get_presence(self):
+        self.operations.mark_online(int(self.user["id"]))
+        return self.operations.online_user_ids(stale_after=15)
 
     def _navigate(self, index):
         if 0 <= index < self.pages.count():
             self.pages.setCurrentIndex(index)
             self.page_title.setText(self.page_names[index])
+            self._apply_crt_text_chroma(self._crt_text_chroma_amount())
             if index == 1:
                 self.refresh_documents()
             elif index == 2:
@@ -687,31 +849,42 @@ class MainWindow(QMainWindow):
             )
         elif action == "OPEN":
             destinations = {
-                "WORKSPACE": 0, "MAP": 1, "ADMIN MAP": 2, "DOCUMENTS": 3,
-                "OPERATIONS": 4, "MESSAGES": 5, "RESOURCES": 6,
-                "NOTIFICATIONS": 7, "ADMIN": 8,
+                "WORKSPACE": ("workspace", None),
+                "MAP": ("page", 3),
+                "ADMIN MAP": ("admin_map", None),
+                "DOCUMENTS": ("page", 1),
+                "OPERATIONS": ("page", 2),
+                "MESSAGES": ("page", 4),
+                "RESOURCES": ("page", 5),
+                "NOTIFICATIONS": ("page", 6),
+                "ADMIN": ("admin", 7),
+                "PREFERENCES": ("page", 8),
             }
-            destination = destinations.get(argument.upper())
+            destination, row = destinations.get(
+                argument.upper(), (None, None)
+            )
             if destination is None:
                 self.console_write("Unknown workspace. Type HELP for destinations.")
-            elif destination == 1:
-                self.nav.setCurrentRow(3)
-                self.workspace_tabs.setCurrentIndex(0)
-            elif destination == 2:
+            elif destination == "admin_map":
                 if is_admin_role(self.user["role"]):
                     self.nav.setCurrentRow(3)
                     self.workspace_tabs.setCurrentIndex(0)
                 else:
                     self.console_write("ACCESS DENIED // administrator role required")
-            elif destination == 0:
+            elif destination == "workspace":
                 self.workspace_tabs.setCurrentIndex(0)
-            else:
-                row = destination - 2
-                if row == 6 and not is_admin_role(self.user["role"]) and int(self.user["clearance"]) < 4:
+            elif destination == "admin":
+                if (
+                    not is_admin_role(self.user["role"])
+                    and int(self.user["clearance"]) < 4
+                ):
                     self.console_write("ACCESS DENIED // administrator clearance required")
                 else:
                     self.nav.setCurrentRow(row)
                     self.workspace_tabs.setCurrentIndex(0)
+            else:
+                self.nav.setCurrentRow(row)
+                self.workspace_tabs.setCurrentIndex(0)
         elif action == "MAP":
             if argument.upper() == "ADMIN":
                 if is_admin_role(self.user["role"]):
@@ -742,6 +915,10 @@ class MainWindow(QMainWindow):
         elif action == "MESSAGES":
             self.workspace_tabs.setCurrentIndex(0)
             self.nav.setCurrentRow(4)
+        elif action in ("BADAPPLE", "BAD-APPLE", "RICKROLL", "RICK-ROLL"):
+            self.console_write(
+                f"{action.replace('-', ' ')} easter egg is available in the legacy console only."
+            )
         elif action == "LIST":
             if argument.upper() == "USERS":
                 if is_admin_role(self.user["role"]) or int(self.user["clearance"]) >= 4:
@@ -866,10 +1043,8 @@ class MainWindow(QMainWindow):
             else:
                 self.crt_toggle.setChecked(enabled)
         elif action == "PREFERENCES":
-            self.workspace_tabs.setCurrentIndex(1)
-            self.console_write(
-                "DISPLAY PREFERENCES // use VISUAL THEME and CRT DISPLAY controls above."
-            )
+            self.workspace_tabs.setCurrentIndex(0)
+            self.nav.setCurrentRow(8)
         elif action == "CLEAR":
             self.console_output.clear()
         elif action in ("AUDIT_LOG", "AUDIT"):
@@ -1099,6 +1274,44 @@ class MainWindow(QMainWindow):
         layout.addWidget(buttons)
         dialog.exec()
 
+    def delete_selected_theme(self):
+        theme_name = self.theme_selector.currentText()
+        if theme_name not in self.themes:
+            return
+        if theme_name in THEMES:
+            QMessageBox.information(
+                self, "Built-in theme",
+                "Built-in themes cannot be deleted.",
+            )
+            return
+        if QMessageBox.question(
+            self, "Delete custom theme",
+            f"Delete the custom theme '{theme_name}'?",
+        ) != QMessageBox.StandardButton.Yes:
+            return
+
+        custom_themes = dict(load_app_preferences().get("custom_themes", {}))
+        custom_themes.pop(theme_name, None)
+        replacement = "Classic Green" if theme_name == self._current_theme else self._current_theme
+        try:
+            save_app_preferences(
+                custom_themes=custom_themes, crt_palette=replacement
+            )
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Theme not deleted", str(exc))
+            return
+
+        self.themes.pop(theme_name, None)
+        self.theme_selector.removeItem(self.theme_selector.findText(theme_name))
+        self._current_theme = replacement
+        self.theme_selector.setCurrentText(replacement)
+        install_styles(QApplication.instance(), replacement, self.themes)
+        accent = self.themes[replacement]["accent"]
+        for overlay in self.crt_overlays:
+            overlay.set_tint(accent)
+        self._set_crt_window_style(self._crt_enabled)
+        self.console_write(f"CUSTOM THEME DELETED // {theme_name}")
+
     def set_crt_filter(self, enabled):
         try:
             save_app_preferences(crt_filter=bool(enabled))
@@ -1109,6 +1322,9 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "CRT preference not saved", str(exc))
             return
         self._crt_enabled = bool(enabled)
+        self._apply_crt_text_chroma(
+            self.crt_text_chroma_slider.value() if enabled else 0
+        )
         self._set_crt_window_style(self._crt_enabled)
         self._position_crt_overlays()
         self.crt_toggle.setText("CRT DISPLAY: ON" if enabled else "CRT DISPLAY: OFF")
@@ -1120,15 +1336,25 @@ class MainWindow(QMainWindow):
     def _position_crt_overlays(self, _index=None):
         if not hasattr(self, "crt_overlays"):
             return
-        for index, overlay in enumerate(self.crt_overlays):
-            page = self.workspace_tabs.widget(index)
-            if overlay.parentWidget() is not page:
-                overlay.setParent(page)
-            overlay.setGeometry(page.rect())
-            should_show = self._crt_enabled and index == self.workspace_tabs.currentIndex()
-            overlay.setVisible(should_show)
-            if should_show:
+        for overlay in self.crt_overlays:
+            needs_raise = False
+            if overlay.parentWidget() is not self:
+                overlay.setParent(self)
+                needs_raise = True
+            if overlay.geometry() != self.rect():
+                overlay.setGeometry(self.rect())
+                needs_raise = True
+            should_show = self._crt_enabled
+            if overlay.isVisible() != should_show:
+                overlay.setVisible(should_show)
+                needs_raise |= should_show
+            if should_show and needs_raise and overlay.isVisible():
                 overlay.raise_()
+
+    def _workspace_tab_changed(self, index):
+        if index == 1:
+            QTimer.singleShot(0, self.console_input.setFocus)
+        self._apply_crt_text_chroma(self._crt_text_chroma_amount())
 
     def _set_crt_window_style(self, enabled):
         self.crt_frame_header.setVisible(enabled)
@@ -1144,9 +1370,16 @@ class MainWindow(QMainWindow):
                 "font: bold 9pt 'Consolas'; letter-spacing: 2px; }"
             )
             self.window_shell.layout().setContentsMargins(8, 8, 8, 8)
+            self._apply_crt_window_mask()
         else:
             self.window_shell.setStyleSheet("")
             self.window_shell.layout().setContentsMargins(0, 0, 0, 0)
+            self.clearMask()
+
+    def _apply_crt_window_mask(self):
+        path = QPainterPath()
+        path.addRoundedRect(self.rect().adjusted(0, 0, -1, -1), 18, 18)
+        self.setMask(QRegion(path.toFillPolygon().toPolygon()))
 
     def eventFilter(self, watched, event):
         if (
@@ -1213,12 +1446,17 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._position_crt_overlays()
+        if self._crt_enabled:
+            self._apply_crt_window_mask()
         QTimer.singleShot(0, self._position_crt_overlays)
 
     def showEvent(self, event):
         super().showEvent(event)
         QTimer.singleShot(0, self._position_crt_overlays)
         QTimer.singleShot(80, self._position_crt_overlays)
+        QTimer.singleShot(
+            0, lambda: self._apply_crt_text_chroma(self._crt_text_chroma_amount())
+        )
 
     @staticmethod
     def _page(title, description=""):
@@ -1273,7 +1511,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.overview_notifications)
         quick_links = QHBoxLayout()
         for label, destination in (
-            ("RESOURCES & ARSENAL", 5),
+            ("RESOURCES and ARSENAL", 5),
             ("NOTIFICATIONS", 6),
         ):
             button = QPushButton(label)
@@ -1369,16 +1607,22 @@ class MainWindow(QMainWindow):
     def _map_page(self):
         page, layout = self._page(
             "ADMIN MAP" if is_admin_role(self.user["role"]) else "OPERATIONS MAP",
-            "Operations map for mission reconnaissance and actions. Administrator tools and hidden territory intel appear for administrators.",
+            "Choose a territory from the map or list, review its details, then perform an operation action.",
         )
-        controls = QHBoxLayout()
+        top_controls = QHBoxLayout()
         refresh = QPushButton("REFRESH")
         refresh.clicked.connect(self.refresh_map)
-        controls.addWidget(refresh)
+        top_controls.addWidget(refresh)
         center = QPushButton("CENTER MAP")
         center.clicked.connect(lambda: self.map_canvas.center_map())
-        controls.addWidget(center)
-        controls.addWidget(QLabel("ACTION (POINT COST SHOWN)"))
+        top_controls.addWidget(center)
+        self.map_bp_status = QLabel("BP // LOADING")
+        self.map_bp_status.setObjectName("mapBpBalance")
+        top_controls.addWidget(self.map_bp_status, 1)
+        layout.addLayout(top_controls)
+
+        controls = QHBoxLayout()
+        controls.addWidget(QLabel("ACTION"))
         self.map_action = QComboBox()
         for label, code in (
             ("MANUAL RECON // 1 BP", "manual_recon"),
@@ -1390,45 +1634,69 @@ class MainWindow(QMainWindow):
             ("EXTRACT // 1 BP", "extract"),
         ):
             self.map_action.addItem(label, code)
-        controls.addWidget(self.map_action)
+        if not is_admin_role(self.user["role"]):
+            self.map_action.model().item(3).setEnabled(False)
+            self.map_action.setItemData(
+                3, "Mission completion is reserved for administrators/DMs.",
+                Qt.ItemDataRole.ToolTipRole,
+            )
+        controls.addWidget(self.map_action, 1)
+        self.map_npc = QComboBox()
+        self.map_npc.addItem("PLAYER BP", None)
+        self.map_npc.setVisible(is_admin_role(self.user["role"]))
+        controls.addWidget(self.map_npc)
         action = QPushButton("PERFORM ACTION")
         action.clicked.connect(self.perform_map_action)
         controls.addWidget(action)
         layout.addLayout(controls)
-        point_help = QLabel(
-            "PLAYER BP is operation-only. Manual recon costs 1 BP; faction recon costs "
-            "1 BP total per faction; complete mission is free; conquer, defend, and extract "
-            "cost 1 BP each. Administrators may select a persistent NPC BP reserve."
+        bp_note = QLabel(
+            "Player BP is operation-only; NPC BP reserves persist between operations."
         )
-        point_help.setWordWrap(True)
-        point_help.setObjectName("muted")
-        layout.addWidget(point_help)
+        bp_note.setObjectName("muted")
+        layout.addWidget(bp_note)
+
+        self.map_admin_tools_toggle = QPushButton("SHOW ADMIN MAP TOOLS")
+        self.map_admin_tools_toggle.setCheckable(True)
+        self.map_admin_tools_toggle.setVisible(is_admin_role(self.user["role"]))
+        layout.addWidget(self.map_admin_tools_toggle)
         self.map_admin_controls = QWidget()
-        admin_controls = QHBoxLayout(self.map_admin_controls)
+        admin_controls = QGridLayout(self.map_admin_controls)
         admin_controls.setContentsMargins(0, 0, 0, 0)
-        for label, callback in (
+        admin_buttons = (
             ("DRAW PLOT", self.begin_map_drawing),
             ("EDIT BOUNDARY", self.edit_map_boundary),
             ("SAVE BOUNDARY", self.save_map_boundary),
             ("CANCEL EDIT", self.cancel_map_drawing),
-            ("RENAME / COLOR", self.edit_map_plot),
-            ("MANUAL NEIGHBORS", self.edit_map_neighbors),
-        ):
+        )
+        for column, (label, callback) in enumerate(admin_buttons):
             button = QPushButton(label)
             button.clicked.connect(callback)
-            admin_controls.addWidget(button)
+            admin_controls.addWidget(button, 0, column)
+        for column, (label, callback) in enumerate((
+            ("RENAME / COLOR", self.edit_map_plot),
+            ("MANUAL NEIGHBORS", self.edit_map_neighbors),
+        )):
+            button = QPushButton(label)
+            button.clicked.connect(callback)
+            admin_controls.addWidget(button, 1, column)
         self.map_owner = QComboBox()
         self.map_owner.addItems(list(OWNERS))
-        admin_controls.addWidget(self.map_owner)
-        admin_controls.addWidget(QLabel("SPEND FROM"))
-        self.map_npc = QComboBox()
-        self.map_npc.addItem("PLAYER BP", None)
-        admin_controls.addWidget(self.map_npc)
+        admin_controls.addWidget(QLabel("SET TERRITORY OWNER"), 1, 2)
+        admin_controls.addWidget(self.map_owner, 1, 3)
         set_owner = QPushButton("SET OWNER")
         set_owner.clicked.connect(self.set_map_owner)
-        admin_controls.addWidget(set_owner)
-        self.map_admin_controls.setVisible(is_admin_role(self.user["role"]))
+        admin_controls.addWidget(set_owner, 0, 3)
+        self.map_admin_controls.setVisible(False)
+        self.map_admin_tools_toggle.toggled.connect(
+            lambda visible: (
+                self.map_admin_controls.setVisible(visible),
+                self.map_admin_tools_toggle.setText(
+                    "HIDE ADMIN MAP TOOLS" if visible else "SHOW ADMIN MAP TOOLS"
+                ),
+            )
+        )
         layout.addWidget(self.map_admin_controls)
+
         map_split = QSplitter(Qt.Orientation.Horizontal)
         self.map_splitter = map_split
         map_split.installEventFilter(self)
@@ -1438,38 +1706,82 @@ class MainWindow(QMainWindow):
         self.map_details.setReadOnly(True)
         self.map_details.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self.map_details.setPlaceholderText("Select a plot on the map to inspect its territory and mission status.")
-        map_split.addWidget(self.map_canvas)
-        map_split.addWidget(self.map_details)
-        self._map_detail_splitters[map_split] = self.map_details
-        self.map_splitter = map_split
-        map_split.setStretchFactor(0, 3)
-        map_split.setStretchFactor(1, 1)
-        layout.addWidget(map_split, 3)
+        self.map_side_tabs = QTabWidget()
+        self.map_side_tabs.setObjectName("mapSideTabs")
+        self.map_side_tabs.setMinimumWidth(280)
+        self.map_side_tabs.setUsesScrollButtons(True)
+        self.map_side_tabs.setElideMode(Qt.TextElideMode.ElideRight)
+        self.map_side_tabs.tabBar().setExpanding(False)
+        self.map_side_tabs.addTab(self.map_details, "DETAILS")
+        plot_list_page = QWidget()
+        plot_list_layout = QVBoxLayout(plot_list_page)
+        plot_list_layout.setContentsMargins(8, 8, 8, 8)
+        plot_list_layout.addWidget(QLabel("Select a row to locate a territory on the map."))
         self.plots_table = self._table(["ID", "PLOT", "OWNER", "COLOR", "MISSION"])
         self.plots_table.itemSelectionChanged.connect(
             self.select_map_table_row
         )
-        layout.addWidget(self.plots_table, 1)
+        plot_list_layout.addWidget(self.plots_table, 1)
+        self.map_side_tabs.addTab(plot_list_page, "PLOTS")
+        attendee_page = QWidget()
+        attendee_layout = QVBoxLayout(attendee_page)
+        attendee_layout.setContentsMargins(8, 8, 8, 8)
+        attendee_layout.addWidget(QLabel("INVITED / PRESENT USERS AND OPERATION BP"))
+        self.map_attendees_table = self._table(
+            ["ID", "ATTENDEE", "USERNAME", "BP", "PRESENCE"]
+        )
+        self.map_attendees_table.setColumnHidden(0, True)
+        attendee_layout.addWidget(self.map_attendees_table, 1)
+        self.map_side_tabs.addTab(attendee_page, "ATTENDEES")
+        map_split.addWidget(self.map_canvas)
+        map_split.addWidget(self.map_side_tabs)
+        self.map_splitter = map_split
+        map_split.setStretchFactor(0, 3)
+        map_split.setStretchFactor(1, 1)
+        map_split.setChildrenCollapsible(False)
+        map_split.setSizes([760, 300])
+        layout.addWidget(map_split, 3)
         return page
 
     def _messages_page(self):
         page, layout = self._page(
-            "MESSAGES",
-            "MSN-style contact list and conversation window. Select a contact or group to open the chat.",
+            "MESSENGER",
+            "Chat with contacts, groups, and squads.",
         )
+        banner = QFrame()
+        banner.setObjectName("messengerBanner")
+        banner_layout = QHBoxLayout(banner)
+        banner_layout.setContentsMargins(14, 8, 14, 8)
+        logo = QLabel("✉")
+        logo.setObjectName("messengerLogo")
+        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        banner_layout.addWidget(logo)
+        self.messenger_title = QLabel("MESSENGER")
+        self.messenger_title.setObjectName("messengerTitle")
+        banner_layout.addWidget(self.messenger_title)
+        banner_layout.addStretch(1)
+        self.messenger_account_status = QLabel("● ONLINE")
+        self.messenger_account_status.setObjectName("messengerOnline")
+        self.messenger_account_status.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        banner_layout.addWidget(self.messenger_account_status)
+        layout.addWidget(banner)
+
         controls = QHBoxLayout()
-        refresh = QPushButton("REFRESH CONVERSATIONS")
+        refresh = QPushButton("REFRESH")
         refresh.clicked.connect(self.refresh_conversations)
         controls.addWidget(refresh)
-        dm = QPushButton("NEW DIRECT MESSAGE")
+        dm = QPushButton("NEW MESSAGE")
         dm.clicked.connect(self.create_dm)
         controls.addWidget(dm)
-        group = QPushButton("NEW GROUP CHAT")
+        group = QPushButton("NEW GROUP")
         group.clicked.connect(self.create_group_chat)
         controls.addWidget(group)
         squads = QPushButton("SQUADS")
         squads.clicked.connect(self.open_squads)
         controls.addWidget(squads)
+        controls.addStretch(1)
         members = QPushButton("VIEW MEMBERS")
         members.clicked.connect(self.show_conversation_members)
         controls.addWidget(members)
@@ -1482,26 +1794,49 @@ class MainWindow(QMainWindow):
         layout.addLayout(controls)
         split = QSplitter(Qt.Orientation.Horizontal)
         contact_panel = QWidget()
+        contact_panel.setObjectName("messengerContacts")
         contact_layout = QVBoxLayout(contact_panel)
-        contact_layout.setContentsMargins(0, 0, 0, 0)
-        contact_layout.addWidget(QLabel("CONTACTS / CONVERSATIONS"))
+        contact_layout.setContentsMargins(8, 8, 8, 8)
+        contact_heading = QLabel("MY CONTACTS")
+        contact_heading.setObjectName("messengerSectionHeading")
+        contact_heading.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        contact_layout.addWidget(contact_heading)
+        self.conversation_summary = QLabel("Contacts and recent conversations")
+        self.conversation_summary.setObjectName("muted")
+        contact_layout.addWidget(self.conversation_summary)
         self.conversation_search = QLineEdit()
-        self.conversation_search.setPlaceholderText("Find a contact or group")
+        self.conversation_search.setPlaceholderText("Search contacts or conversations")
         self.conversation_search.textChanged.connect(self._filter_conversations)
         contact_layout.addWidget(self.conversation_search)
         self.conversation_list = QListWidget()
+        self.conversation_list.setObjectName("messengerContactList")
         self.conversation_list.currentRowChanged.connect(self.open_conversation)
         contact_layout.addWidget(self.conversation_list, 1)
         split.addWidget(contact_panel)
         chat_panel = QWidget()
+        chat_panel.setObjectName("messengerChat")
         chat = QVBoxLayout(chat_panel)
         chat.setContentsMargins(12, 0, 0, 0)
+        chat_header = QFrame()
+        chat_header.setObjectName("messengerChatHeader")
+        chat_header_layout = QHBoxLayout(chat_header)
+        chat_header_layout.setContentsMargins(12, 8, 12, 8)
+        self.chat_avatar = QLabel("💬")
+        self.chat_avatar.setObjectName("messengerAvatar")
+        self.chat_avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        chat_header_layout.addWidget(self.chat_avatar)
+        title_status = QVBoxLayout()
         self.chat_title = QLabel("Select a conversation")
-        self.chat_title.setObjectName("sectionTitle")
-        chat.addWidget(self.chat_title)
+        self.chat_title.setObjectName("messengerChatTitle")
+        title_status.addWidget(self.chat_title)
         self.chat_presence = QLabel("Select a conversation to view messages.")
-        self.chat_presence.setObjectName("muted")
-        chat.addWidget(self.chat_presence)
+        self.chat_presence.setObjectName("messengerChatPresence")
+        self.chat_presence.setProperty("online", False)
+        title_status.addWidget(self.chat_presence)
+        chat_header_layout.addLayout(title_status, 1)
+        chat.addWidget(chat_header)
         self.message_scroll = QScrollArea()
         self.message_scroll.setWidgetResizable(True)
         self.message_scroll.setObjectName("messageTranscript")
@@ -1552,6 +1887,9 @@ class MainWindow(QMainWindow):
         controls.addWidget(admin_map)
         layout.addLayout(controls)
         if is_admin_role(self.user["role"]):
+            mission_bank = QPushButton("MISSION BANK")
+            mission_bank.clicked.connect(self.open_mission_bank)
+            layout.addWidget(mission_bank)
             campaign = QPushButton("CAMPAIGN / MISSION TOOLS")
             campaign.clicked.connect(self.open_campaign_tools)
             layout.addWidget(campaign)
@@ -1885,7 +2223,10 @@ class MainWindow(QMainWindow):
         state["rows"] = [_plain(row) for row in rows]
         widget.clear()
         for row in rows:
-            widget.addItem(f"#{row['id']} // {row['danger']} // {row['title']}")
+            status = "ARCHIVED" if row.get("archived_at") else "AVAILABLE"
+            widget.addItem(
+                f"#{row['id']} // {status} // {row['danger']} // {row['title']}"
+            )
 
     def edit_bank_mission(self, existing, on_saved):
         dialog = QDialog(self)
@@ -2182,10 +2523,18 @@ class MainWindow(QMainWindow):
             form.addRow(f"Tier {tier} minimum credit grade", combo)
 
     def _resources_page(self):
-        page, layout = self._page(
-            "RESOURCES & ARSENAL",
+        page, outer_layout = self._page(
+            "RESOURCES and ARSENAL",
             "Review your Resources/Data balances, acquire active items, and manage your loadout.",
         )
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.addWidget(scroll, 1)
+        scroll.setWidget(content)
         self.economy_status = QLabel()
         self.economy_status.setObjectName("status")
         layout.addWidget(self.economy_status)
@@ -2204,6 +2553,25 @@ class MainWindow(QMainWindow):
         admin_adjust.setVisible(is_admin_role(self.user["role"]))
         controls.addWidget(admin_adjust)
         layout.addLayout(controls)
+        loadout_controls = QHBoxLayout()
+        self.save_standard_loadout_button = QPushButton(
+            "SAVE CURRENT LOADOUT AS STANDARD"
+        )
+        self.save_standard_loadout_button.clicked.connect(
+            self.save_standard_loadout
+        )
+        loadout_controls.addWidget(self.save_standard_loadout_button)
+        self.apply_standard_loadout_button = QPushButton(
+            "APPLY STANDARD LOADOUT"
+        )
+        self.apply_standard_loadout_button.clicked.connect(
+            self.apply_standard_loadout
+        )
+        loadout_controls.addWidget(self.apply_standard_loadout_button)
+        self.standard_loadout_status = QLabel("STANDARD LOADOUT PRESET")
+        self.standard_loadout_status.setObjectName("muted")
+        loadout_controls.addWidget(self.standard_loadout_status, 1)
+        layout.addLayout(loadout_controls)
         self.arsenal_table = self._table(
             ["ID", "ITEM", "TIER", "GRADE", "RESOURCES", "DATA", "ACTIVE"]
         )
@@ -2220,10 +2588,295 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.loadout_table, 1)
         return page
 
+    def _preferences_page(self):
+        page, layout = self._page(
+            "PREFERENCES",
+            "Choose your visual theme and tune the full-window CRT display.",
+        )
+        theme_box = QFrame()
+        theme_box.setObjectName("settingsPanel")
+        theme_layout = QVBoxLayout(theme_box)
+        theme_layout.addWidget(QLabel("VISUAL THEME"))
+        theme_row = QHBoxLayout()
+        self.theme_selector = QComboBox()
+        self.theme_selector.addItems(self.themes)
+        self.theme_selector.setCurrentText(self._current_theme)
+        apply_theme = QPushButton("APPLY THEME")
+        apply_theme.clicked.connect(self.apply_selected_theme)
+        create_theme = QPushButton("CREATE THEME")
+        create_theme.clicked.connect(self.create_custom_theme)
+        delete_theme = QPushButton("DELETE THEME")
+        delete_theme.clicked.connect(self.delete_selected_theme)
+        theme_row.addWidget(self.theme_selector, 1)
+        theme_row.addWidget(apply_theme)
+        theme_row.addWidget(create_theme)
+        theme_row.addWidget(delete_theme)
+        theme_layout.addLayout(theme_row)
+        layout.addWidget(theme_box)
+
+        crt_box = QFrame()
+        crt_box.setObjectName("settingsPanel")
+        crt_layout = QVBoxLayout(crt_box)
+        crt_header = QHBoxLayout()
+        crt_header.addWidget(QLabel("TUBE-TV CRT EFFECT"))
+        self.crt_toggle = QPushButton(
+            "CRT DISPLAY: ON" if self._display_preferences["crt_filter"]
+            else "CRT DISPLAY: OFF"
+        )
+        self.crt_toggle.setCheckable(True)
+        self.crt_toggle.setChecked(self._display_preferences["crt_filter"])
+        self.crt_toggle.toggled.connect(self.set_crt_filter)
+        crt_header.addWidget(self.crt_toggle)
+        crt_header.addStretch(1)
+        crt_layout.addLayout(crt_header)
+
+        self._crt_preferences_timer = QTimer(self)
+        self._crt_preferences_timer.setSingleShot(True)
+        self._crt_preferences_timer.timeout.connect(
+            self.save_crt_display_preferences
+        )
+        self._saved_crt_settings = {
+            key: self._display_preferences[key]
+            for key in (
+                "crt_intensity", "crt_grain", "crt_vignette",
+                "crt_chroma", "crt_scanlines", "crt_scanline_thickness",
+                "crt_text_chroma",
+            )
+        }
+        self.crt_intensity_slider, self.crt_intensity_label = (
+            self._make_crt_control(crt_layout, "Effect strength", "crt_intensity", 30, 160)
+        )
+        self.crt_grain_slider, self.crt_grain_label = self._make_crt_control(
+            crt_layout, "Film grain", "crt_grain", 0, 100
+        )
+        self.crt_vignette_slider, self.crt_vignette_label = self._make_crt_control(
+            crt_layout, "Edge vignette", "crt_vignette", 0, 100
+        )
+        self.crt_chroma_slider, self.crt_chroma_label = self._make_crt_control(
+            crt_layout, "Chroma blend", "crt_chroma", 0, 100
+        )
+        self.crt_scanlines_slider, self.crt_scanlines_label = self._make_crt_control(
+            crt_layout, "Scanlines", "crt_scanlines", 0, 100
+        )
+        self.crt_scanline_thickness_slider, self.crt_scanline_thickness_label = (
+            self._make_crt_control(
+                crt_layout, "Scanline thickness", "crt_scanline_thickness", 1, 3,
+                suffix=" px",
+            )
+        )
+        self.crt_text_chroma_slider, self.crt_text_chroma_label = self._make_crt_control(
+            crt_layout, "Letter chroma", "crt_text_chroma", 0, 100
+        )
+        hint = QLabel(
+            "Film grain adds analog texture; scanlines add horizontal bands; vignette "
+            "darkens the edges; chroma blend adds screen color fringing; letter chroma "
+            "adds an offset phosphor fringe to text."
+        )
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        crt_layout.addWidget(hint)
+        layout.addWidget(crt_box)
+
+        audit_log = QPushButton("OPEN AUDIT LOG")
+        audit_log.clicked.connect(self.open_audit_log)
+        audit_log.setVisible(
+            is_admin_role(self.user["role"]) or int(self.user["clearance"]) >= 3
+        )
+        layout.addWidget(audit_log, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addStretch(1)
+        return page
+
+    def _make_crt_control(
+        self, parent_layout, title, setting, minimum, maximum, suffix="%"
+    ):
+        row = QHBoxLayout()
+        label = QLabel(title)
+        label.setMinimumWidth(130)
+        slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setRange(minimum, maximum)
+        slider.setValue(self._display_preferences[setting])
+        slider.setMaximumWidth(260)
+        value_label = QLabel(f"{slider.value()}{suffix}")
+        value_label.setMinimumWidth(42)
+        row.addWidget(label)
+        if setting == "crt_intensity":
+            row.addWidget(QLabel("WEAKER"))
+        row.addWidget(slider)
+        if setting == "crt_intensity":
+            row.addWidget(QLabel("STRONGER"))
+        row.addWidget(value_label)
+        row.addStretch(1)
+        parent_layout.addLayout(row)
+        slider.valueChanged.connect(
+            lambda value, key=setting, display=value_label, unit=suffix:
+            self._set_crt_control_value(key, value, display, unit)
+        )
+        slider.sliderReleased.connect(self.save_crt_display_preferences)
+        return slider, value_label
+
+    def _set_crt_control_value(self, setting, value, display, suffix="%"):
+        display.setText(f"{value}{suffix}")
+        for overlay in self.crt_overlays:
+            if setting == "crt_intensity":
+                overlay.set_intensity(value)
+            elif setting == "crt_text_chroma":
+                self._apply_crt_text_chroma(value)
+            else:
+                overlay.set_effect_levels(**{
+                    {
+                        "crt_grain": "grain",
+                        "crt_vignette": "vignette",
+                        "crt_chroma": "chroma",
+                        "crt_scanlines": "scanlines",
+                        "crt_scanline_thickness": "scanline_thickness",
+                    }[setting]: value
+                })
+        self._crt_preferences_timer.start(250)
+
+    def save_crt_display_preferences(self):
+        self._crt_preferences_timer.stop()
+        values = {
+            "crt_intensity": self.crt_intensity_slider.value(),
+            "crt_grain": self.crt_grain_slider.value(),
+            "crt_vignette": self.crt_vignette_slider.value(),
+            "crt_chroma": self.crt_chroma_slider.value(),
+            "crt_scanlines": self.crt_scanlines_slider.value(),
+            "crt_scanline_thickness": self.crt_scanline_thickness_slider.value(),
+            "crt_text_chroma": self.crt_text_chroma_slider.value(),
+        }
+        try:
+            save_app_preferences(**values)
+        except (OSError, ValueError) as exc:
+            controls = (
+                self.crt_intensity_slider, self.crt_grain_slider,
+                self.crt_vignette_slider, self.crt_chroma_slider,
+                self.crt_scanlines_slider, self.crt_scanline_thickness_slider,
+                self.crt_text_chroma_slider,
+            )
+            for control in controls:
+                control.blockSignals(True)
+            for setting, control in zip(values, controls):
+                control.setValue(self._saved_crt_settings[setting])
+            for control in controls:
+                control.blockSignals(False)
+            self.crt_intensity_label.setText(
+                f"{self._saved_crt_settings['crt_intensity']}%"
+            )
+            self.crt_grain_label.setText(
+                f"{self._saved_crt_settings['crt_grain']}%"
+            )
+            self.crt_vignette_label.setText(
+                f"{self._saved_crt_settings['crt_vignette']}%"
+            )
+            self.crt_chroma_label.setText(
+                f"{self._saved_crt_settings['crt_chroma']}%"
+            )
+            self.crt_scanlines_label.setText(
+                f"{self._saved_crt_settings['crt_scanlines']}%"
+            )
+            self.crt_scanline_thickness_label.setText(
+                f"{self._saved_crt_settings['crt_scanline_thickness']} px"
+            )
+            self.crt_text_chroma_label.setText(
+                f"{self._saved_crt_settings['crt_text_chroma']}%"
+            )
+            for overlay in self.crt_overlays:
+                overlay.set_intensity(self._saved_crt_settings["crt_intensity"])
+                overlay.set_effect_levels(
+                    grain=self._saved_crt_settings["crt_grain"],
+                    vignette=self._saved_crt_settings["crt_vignette"],
+                    chroma=self._saved_crt_settings["crt_chroma"],
+                    scanlines=self._saved_crt_settings["crt_scanlines"],
+                    scanline_thickness=self._saved_crt_settings[
+                        "crt_scanline_thickness"
+                    ],
+                )
+            self._apply_crt_text_chroma(
+                self._saved_crt_settings["crt_text_chroma"]
+                if self._crt_enabled else 0
+            )
+            QMessageBox.warning(self, "CRT preferences not saved", str(exc))
+            return
+        self._saved_crt_settings = values
+
+    def _apply_crt_text_chroma(self, amount):
+        amount = max(0, min(100, int(amount))) if self._crt_enabled else 0
+        if amount == 0:
+            self._clear_crt_text_chroma()
+            return
+        visible_labels = set()
+        for label in self.findChildren(QLabel):
+            if not label.isVisible() or not label.text().strip():
+                continue
+            visible_labels.add(label)
+            effect = self._crt_text_chroma_effects.get(label)
+            if effect is None:
+                if label.graphicsEffect() is not None or self._label_has_background(label):
+                    continue
+                effect = CRTTextChromaEffect(label, amount)
+                self._crt_text_chroma_original_transparency[label] = (
+                    label.styleSheet(),
+                    label.autoFillBackground(),
+                    label.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground),
+                )
+                label.setStyleSheet(
+                    (label.styleSheet().rstrip(";") + "; " if label.styleSheet() else "")
+                    + "background: transparent;"
+                )
+                label.setAutoFillBackground(False)
+                label.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+                label.setGraphicsEffect(effect)
+                self._crt_text_chroma_effects[label] = effect
+            else:
+                effect.set_amount(amount)
+        for label in tuple(self._crt_text_chroma_effects):
+            if label not in visible_labels:
+                self._remove_crt_text_chroma(label)
+
+    def _crt_text_chroma_amount(self):
+        slider = getattr(self, "crt_text_chroma_slider", None)
+        return slider.value() if slider is not None else self._display_preferences[
+            "crt_text_chroma"
+        ]
+
+    def _remove_crt_text_chroma(self, label):
+        effect = self._crt_text_chroma_effects.pop(label, None)
+        if effect is None:
+            return
+        if label.graphicsEffect() is effect:
+            label.setGraphicsEffect(None)
+        stylesheet, auto_fill, translucent = (
+            self._crt_text_chroma_original_transparency.pop(label)
+        )
+        label.setStyleSheet(stylesheet)
+        label.setAutoFillBackground(auto_fill)
+        label.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, translucent)
+
+    def _clear_crt_text_chroma(self):
+        for label in tuple(self._crt_text_chroma_effects):
+            self._remove_crt_text_chroma(label)
+
+    @staticmethod
+    def _label_has_background(label):
+        if label.autoFillBackground():
+            return True
+        stylesheet = label.styleSheet()
+        backgrounds = re.findall(
+            r"(?:^|;)\s*background(?:-color)?\s*:\s*([^;]+)",
+            stylesheet,
+            flags=re.IGNORECASE,
+        )
+        return any(
+            "transparent" not in value.lower()
+            and "none" not in value.lower()
+            and not re.search(r"rgba\([^)]*,\s*0(?:\.0+)?\s*\)", value, re.I)
+            for value in backgrounds
+        )
+
     def _notifications_page(self):
         page, layout = self._page(
             "NOTIFICATIONS",
-            "MSN-style inbox for system and message alerts. Select an item to read or mark it read.",
+            "Your alerts in one place. NEW items have not been read; select one to see its full details.",
         )
         controls = QHBoxLayout()
         refresh = QPushButton("REFRESH")
@@ -2238,6 +2891,7 @@ class MainWindow(QMainWindow):
         layout.addLayout(controls)
         split = QSplitter(Qt.Orientation.Horizontal)
         self.notification_list = QListWidget()
+        self.notification_list.setSpacing(4)
         self.notification_list.currentRowChanged.connect(
             self._show_notification_detail
         )
@@ -2248,7 +2902,9 @@ class MainWindow(QMainWindow):
         self.notification_title.setObjectName("sectionTitle")
         self.notification_category = QLabel("")
         self.notification_category.setObjectName("muted")
+        self.notification_category.setWordWrap(True)
         self.notification_body = QLabel("")
+        self.notification_body.setObjectName("notificationBody")
         self.notification_body.setWordWrap(True)
         self.notification_body.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
@@ -3278,13 +3934,14 @@ class MainWindow(QMainWindow):
                 self.operations.economy_balances(user_id),
                 self.operations.arsenal_items(),
                 self.operations.user_loadout(user_id),
+                self.operations.standard_loadout(user_id),
             ),
             self._show_resources,
             "LOADING RESOURCES",
         )
 
     def _show_resources(self, result):
-        balance, items, loadout = result
+        balance, items, loadout, preset = result
         self.economy_status.setText(
             f"CREDIT GRADE: {balance['credit_grade']}    "
             f"RESOURCES: {balance['resources_balance']}    DATA: {balance['data_balance']}"
@@ -3296,6 +3953,9 @@ class MainWindow(QMainWindow):
         )
         self._set_table(
             self.loadout_table, loadout, ["id", "name", "tier", "quantity"], "loadout"
+        )
+        self.standard_loadout_status.setText(
+            "STANDARD LOADOUT SAVED" if preset else "NO STANDARD LOADOUT SAVED"
         )
 
     def acquire_item(self):
@@ -3318,6 +3978,24 @@ class MainWindow(QMainWindow):
             lambda: self.operations.release_arsenal_item(int(self.user["id"]), int(item_id)),
             lambda _result: self.refresh_resources(),
             "UPDATING LOADOUT",
+        )
+
+    def save_standard_loadout(self):
+        user_id = int(self.user["id"])
+        self._run(
+            lambda: self.operations.save_standard_loadout(user_id),
+            lambda count: self.standard_loadout_status.setText(
+                f"STANDARD LOADOUT SAVED // {count} ITEM TYPE(S)"
+            ),
+            "SAVING STANDARD LOADOUT",
+        )
+
+    def apply_standard_loadout(self):
+        user_id = int(self.user["id"])
+        self._run(
+            lambda: self.operations.apply_standard_loadout(user_id),
+            lambda count: self.refresh_resources(),
+            "APPLYING STANDARD LOADOUT",
         )
 
     def admin_adjust_economy(self):
@@ -3366,6 +4044,16 @@ class MainWindow(QMainWindow):
             "LOADING NOTIFICATIONS",
         )
 
+    @staticmethod
+    def _notification_time(value):
+        value = str(value or "")
+        try:
+            return datetime.fromisoformat(
+                value.replace("Z", "+00:00")
+            ).astimezone().strftime("%b %d, %Y  %I:%M %p")
+        except ValueError:
+            return value or "Time unavailable"
+
     def _show_notifications(self, result):
         rows, unread = result
         previous = self._rows.get("notification")
@@ -3374,12 +4062,24 @@ class MainWindow(QMainWindow):
         selected_row = -1
         for index, row in enumerate(rows):
             notification = _plain(row)
+            category = str(notification.get("category", "SYSTEM")).upper()
+            status = "NEW" if not notification.get("read_at") else "READ"
+            title = str(notification.get("title", "Notification"))
+            body = str(notification.get("body", "")).strip()
+            preview = body.replace("\r", " ").replace("\n", " ")
+            if len(preview) > 100:
+                preview = preview[:97].rstrip() + "..."
+            lines = [
+                title,
+                f"{status}  |  {category}",
+                self._notification_time(notification.get("created_at")),
+            ]
+            if preview:
+                lines.append(preview)
             item = QListWidgetItem(
-                f"{'●' if not notification.get('read_at') else '○'}  "
-                f"{notification.get('title', 'Notification')}\n"
-                f"{notification.get('category', 'SYSTEM')}  // "
-                f"{notification.get('created_at', '')}"
+                "\n".join(lines)
             )
+            item.setToolTip(body or title)
             item.setData(Qt.ItemDataRole.UserRole, notification)
             self.notification_list.addItem(item)
             if int(notification["id"]) == int(previous or -1):
@@ -3397,13 +4097,19 @@ class MainWindow(QMainWindow):
         )
         self.overview_notifications.clear()
         if not rows:
-            self.overview_notifications.addItem("No recent notifications.")
+            self.overview_notifications.addItem(
+                "You're all caught up. New alerts will appear here."
+            )
         for row in rows[:5]:
             notification = _plain(row)
-            marker = "● " if not notification.get("read_at") else ""
+            status = "NEW" if not notification.get("read_at") else "READ"
+            category = str(notification.get("category", "SYSTEM")).upper()
+            body = str(notification.get("body", "")).strip()
             self.overview_notifications.addItem(
-                f"{marker}{notification.get('title', 'Notification')}  // "
-                f"{notification.get('body', '')}"
+                f"{status}  |  {category}  |  "
+                f"{notification.get('title', 'Notification')}\n"
+                f"{self._notification_time(notification.get('created_at'))}"
+                + (f"  |  {body}" if body else "")
             )
 
     def _show_notification_detail(self, row):
@@ -3417,13 +4123,20 @@ class MainWindow(QMainWindow):
             if notification else "Select a notification"
         )
         self.notification_category.setText(
-            str(notification.get("category", "")) if notification else ""
+            (
+                f"{'NEW — UNREAD' if not notification.get('read_at') else 'READ'}"
+                f"  |  {str(notification.get('category', 'SYSTEM')).upper()}"
+            ) if notification else ""
         )
         self.notification_body.setText(
-            str(notification.get("body", "")) if notification else ""
+            str(notification.get("body", "")) if notification else
+            "Select an alert from the list to read its full message."
         )
         self.notification_created.setText(
-            str(notification.get("created_at", "")) if notification else ""
+            (
+                "Received  "
+                + self._notification_time(notification.get("created_at"))
+            ) if notification else ""
         )
 
     def mark_notification_read(self):
@@ -3673,7 +4386,7 @@ class MainWindow(QMainWindow):
             item.setData(Qt.ItemDataRole.UserRole, int(user["id"]))
             item.setCheckState(Qt.CheckState.Checked)
             attendees.addItem(item)
-        form.addRow("Present users", attendees)
+        form.addRow("Invited / present users", attendees)
         squad_list = QListWidget()
         for squad in squads:
             item = QListWidgetItem(f"{squad['name']} // {squad['member_count']} MEMBERS")
@@ -3722,17 +4435,55 @@ class MainWindow(QMainWindow):
         automatic_mission = auto_mission.currentData()
         manual_mission = manual_mission.currentData()
         self._run(
-            lambda: self.operations.start_operation(
-                operation_title, selected, int(self.user["id"]),
-                squad_ids=selected_squads,
-                leader_id=leader_value if leader_kind == "player" else None,
-                leader_npc_id=leader_value if leader_kind == "npc" else None,
-                auto_mission_template_id=automatic_mission,
-                manual_mission_template_id=manual_mission,
+            lambda: self._start_operation_with_webhook(
+                operation_title, selected, selected_squads, leader_kind,
+                leader_value, automatic_mission, manual_mission,
             ),
-            lambda _result: self.refresh_operations(),
+            self._operation_started,
             "STARTING OPERATION",
         )
+
+    def _start_operation_with_webhook(
+        self, title, user_ids, squad_ids, leader_kind, leader_value,
+        automatic_mission, manual_mission,
+    ):
+        operation_id = self.operations.start_operation(
+            title, user_ids, int(self.user["id"]),
+            squad_ids=squad_ids,
+            leader_id=leader_value if leader_kind == "player" else None,
+            leader_npc_id=leader_value if leader_kind == "npc" else None,
+            auto_mission_template_id=automatic_mission,
+            manual_mission_template_id=manual_mission,
+        )
+        active = self.operations.active_operation()
+        missions = self.operations.operation_briefing_missions(operation_id)
+        balances = self.operations.operation_economy_summary(operation_id)
+        try:
+            from .discord_webhooks import send_webhook
+        except ImportError:
+            from discord_webhooks import send_webhook
+        configured = send_webhook(
+            "operation_briefing",
+            {
+                "missions": missions,
+                **balances,
+                "operation_title": (active or {}).get("title") or title,
+            },
+            on_error=self.webhookError.emit,
+        )
+        return operation_id, configured
+
+    def _operation_started(self, result):
+        _operation_id, webhook_configured = result
+        if webhook_configured:
+            self.app_status_bar.showMessage(
+                "OPERATION STARTED // MISSION BRIEFING SENT TO WEBHOOK", 8000
+            )
+        else:
+            self.app_status_bar.showMessage(
+                "OPERATION STARTED // MISSION WEBHOOK IS NOT CONFIGURED", 10000
+            )
+        self.refresh_operations()
 
     def close_operation(self):
         if not is_admin_role(self.user["role"]):
@@ -3819,14 +4570,20 @@ class MainWindow(QMainWindow):
         )
 
     def refresh_map(self):
+        user_id = int(self.user["id"])
+        admin = is_admin_role(self.user["role"])
         self._run(
             lambda: (
                 self.operations.list_plots(
-                    include_unrevealed=is_admin_role(self.user["role"]),
-                    viewer_id=int(self.user["id"]),
+                    include_unrevealed=admin,
+                    viewer_id=user_id,
                 ),
                 self.operations.npc_point_balances()
-                if is_admin_role(self.user["role"]) else [],
+                if admin else [],
+                self.operations.point_balances(user_id),
+                self.operations.active_operation() if admin
+                else self.operations.active_operation(user_id),
+                self.operations.online_user_ids(stale_after=25),
             ),
             self._show_map_plots,
             "LOADING PLOTS",
@@ -3851,11 +4608,53 @@ class MainWindow(QMainWindow):
         return int(value) if value is not None else None
 
     def _show_map_plots(self, result):
-        rows, npc_rows = result
+        rows, npc_rows, player_balances, active_operation, online_user_ids = result
         self._map_plots_by_id = {int(row["id"]): _plain(row) for row in rows}
         self.map_canvas.set_plots(rows)
         if is_admin_role(self.user["role"]):
             self._populate_npc_selector(self.map_npc, npc_rows)
+        attendees = active_operation.get("attendees", []) if active_operation else []
+        attendee_rows = []
+        for person in attendees:
+            person = _plain(person)
+            attendee_rows.append({
+                "id": person["id"],
+                "display_name": person.get("display_name", ""),
+                "username": person.get("username", ""),
+                "balance": int(person.get("balance") or 0),
+                "presence": (
+                    "ONLINE" if int(person["id"]) in online_user_ids else "OFFLINE"
+                ),
+            })
+        self._set_table(
+            self.map_attendees_table, attendee_rows,
+            ["id", "display_name", "username", "balance", "presence"],
+        )
+        self.map_attendees_table.setColumnHidden(0, True)
+        if not attendees:
+            self.map_attendees_table.setRowCount(1)
+            self.map_attendees_table.setItem(
+                0, 1, QTableWidgetItem("No invited attendees in an active operation.")
+            )
+        if active_operation and active_operation.get("status") == "ACTIVE":
+            if is_admin_role(self.user["role"]):
+                attendees = active_operation.get("attendees", [])
+                total = sum(int(row["balance"] or 0) for row in attendees)
+                self.map_bp_status.setText(
+                    f"PLAYER OPERATION BP // {total} TOTAL ACROSS {len(attendees)} ATTENDEES"
+                )
+            elif active_operation.get("present"):
+                user_id = int(self.user["id"])
+                balance = next(
+                    (int(row["balance"]) for row in player_balances
+                     if int(row["id"]) == user_id),
+                    0,
+                )
+                self.map_bp_status.setText(f"YOUR OPERATION BP // {balance} BP")
+            else:
+                self.map_bp_status.setText("YOUR OPERATION BP // NOT ASSIGNED")
+        else:
+            self.map_bp_status.setText("NO ACTIVE OPERATION // PLAYER BP: 0")
         self._set_table(
             self.plots_table, rows,
             ["id", "name", "owner", "custom_color", "mission_title"], "plot",
@@ -3917,7 +4716,6 @@ class MainWindow(QMainWindow):
             lines.extend(["", "NO ACTIVE MISSION"])
         details = "\n".join(lines)
         self.map_details.setPlainText(details)
-        self._fit_info_panel(self.map_splitter, self.map_details, details)
 
     @staticmethod
     def _fit_info_panel(splitter, info, text):
@@ -4321,29 +5119,139 @@ class MainWindow(QMainWindow):
         self.refresh_map()
 
     def refresh_conversations(self):
+        user_id = int(self.user["id"])
         self._run(
-            lambda: self.operations.conversations(int(self.user["id"])),
+            lambda: (
+                self.operations.conversations(user_id),
+                self.operations.online_user_ids(stale_after=25),
+                self.operations.conversation_unread_summaries(user_id),
+            ),
             self._show_conversations,
             "LOADING CONVERSATIONS",
         )
 
-    def _show_conversations(self, rows):
+    def _show_conversations(self, result):
+        rows, online_user_ids, unread_summaries = result
+        self._online_user_ids = set(online_user_ids)
+        self._conversation_rows = [_plain(row) for row in rows]
+        self._conversation_unread_summaries = unread_summaries
         previous = self._selected_conversation
         self.conversation_list.blockSignals(True)
         self.conversation_list.clear()
-        for row in rows:
-            item = _plain(row)
-            kind = item.get("conversation_type", "CHAT")
-            name = item.get("name") or item.get("dm_name") or f"{kind} #{item['id']}"
-            entry = QListWidgetItem(f"{kind} // {name}")
+        for item in self._conversation_rows:
+            unread_count = int(
+                unread_summaries.get(int(item["id"]), {}).get("unread_count", 0)
+            )
+            entry = QListWidgetItem()
             entry.setData(Qt.ItemDataRole.UserRole, int(item["id"]))
+            entry.setData(
+                Qt.ItemDataRole.UserRole + 1,
+                item.get("conversation_type", "CHAT"),
+            )
+            entry.setData(Qt.ItemDataRole.UserRole + 2, unread_count)
+            entry.setText(self._conversation_item_text(item, unread_summaries))
+            self._style_conversation_item(entry, item)
             self.conversation_list.addItem(entry)
             if int(item["id"]) == previous:
                 self.conversation_list.setCurrentItem(entry)
         self.conversation_list.blockSignals(False)
+        online_count = sum(
+            1 for row in self._conversation_rows
+            if row.get("conversation_type") == "DM"
+            and int(row.get("dm_user_id") or -1) in self._online_user_ids
+        )
+        self.conversation_summary.setText(
+            f"{online_count} contact(s) online // {len(rows)} recent conversations"
+        )
         self._filter_conversations(self.conversation_search.text())
         if self.conversation_list.currentRow() < 0 and self.conversation_list.count():
             self.conversation_list.setCurrentRow(0)
+
+    @staticmethod
+    def _conversation_name(row):
+        kind = row.get("conversation_type", "CHAT")
+        return row.get("name") or row.get("dm_name") or f"{kind} #{row['id']}"
+
+    def _conversation_item_text(self, row, unread_summaries=None):
+        kind = row.get("conversation_type", "CHAT")
+        name = self._conversation_name(row)
+        if kind == "DM":
+            online = int(row.get("dm_user_id") or -1) in getattr(
+                self, "_online_user_ids", set()
+            )
+            entry_text = f"{'🟢' if online else '⚪'}  {name}  // {'ONLINE' if online else 'OFFLINE'}"
+        elif kind == "SQUAD":
+            entry_text = f"🛡️  SQUAD // {name}"
+        else:
+            entry_text = f"👥  GROUP // {name}"
+        summaries = (
+            getattr(self, "_conversation_unread_summaries", {})
+            if unread_summaries is None else unread_summaries
+        )
+        unread = summaries.get(int(row["id"]), {})
+        unread_count = int(unread.get("unread_count", 0))
+        if unread_count:
+            entry_text += f"\n🔴 {unread_count} NEW"
+            timestamp = unread.get("latest_unread_at")
+            if timestamp:
+                entry_text += f"  // {timestamp}"
+        elif row.get("last_message_at"):
+            entry_text += f"\nLAST MESSAGE  // {row['last_message_at']}"
+        return entry_text
+
+    def _style_conversation_item(self, item, row):
+        kind = row.get("conversation_type", "CHAT")
+        online = (
+            kind == "DM"
+            and int(row.get("dm_user_id") or -1)
+            in getattr(self, "_online_user_ids", set())
+        )
+        item.setForeground(QColor("#54f5a1" if online else "#d9e7de"))
+
+    def _update_conversation_presence(self, online_user_ids):
+        self._online_user_ids = set(online_user_ids)
+        rows_by_id = {int(row["id"]): row for row in self._conversation_rows}
+        for index in range(self.conversation_list.count()):
+            item = self.conversation_list.item(index)
+            row = rows_by_id.get(int(item.data(Qt.ItemDataRole.UserRole)))
+            if row:
+                item.setText(self._conversation_item_text(row))
+                self._style_conversation_item(item, row)
+        online_count = sum(
+            1 for row in self._conversation_rows
+            if row.get("conversation_type") == "DM"
+            and int(row.get("dm_user_id") or -1) in self._online_user_ids
+        )
+        self.conversation_summary.setText(
+            f"{online_count} contact(s) online // {len(self._conversation_rows)} recent conversations"
+        )
+        if self._selected_conversation is not None:
+            self._set_chat_header(self._selected_conversation)
+
+    def _update_attendee_presence(self, online_user_ids):
+        for index in range(self.map_attendees_table.rowCount()):
+            user_item = self.map_attendees_table.item(index, 0)
+            presence_item = self.map_attendees_table.item(index, 4)
+            if not user_item or not presence_item:
+                continue
+            user_id = int(user_item.data(Qt.ItemDataRole.UserRole))
+            presence_item.setText(
+                "ONLINE" if user_id in online_user_ids else "OFFLINE"
+            )
+
+    def _update_unread_summaries(self, summaries):
+        self._conversation_unread_summaries = summaries
+        rows_by_id = {int(row["id"]): row for row in self._conversation_rows}
+        for index in range(self.conversation_list.count()):
+            item = self.conversation_list.item(index)
+            conversation_id = int(item.data(Qt.ItemDataRole.UserRole))
+            row = rows_by_id.get(conversation_id)
+            if not row:
+                continue
+            summary = summaries.get(conversation_id, {})
+            unread_count = int(summary.get("unread_count", 0))
+            item.setData(Qt.ItemDataRole.UserRole + 2, unread_count)
+            item.setText(self._conversation_item_text(row, summaries))
 
     def _filter_conversations(self, text):
         query = text.strip().casefold()
@@ -4357,11 +5265,21 @@ class MainWindow(QMainWindow):
         item = self.conversation_list.item(row)
         conversation_id = int(item.data(Qt.ItemDataRole.UserRole))
         self._selected_conversation = conversation_id
+        self._set_chat_header(conversation_id)
         self._run(
-            lambda: self.operations.messages(conversation_id, int(self.user["id"])),
+            lambda: self._load_conversation_messages(conversation_id),
             self._show_messages,
             "LOADING MESSAGES",
         )
+
+    def _load_conversation_messages(self, conversation_id):
+        messages = self.operations.messages(
+            conversation_id, int(self.user["id"])
+        )
+        self.operations.mark_conversation_read(
+            conversation_id, int(self.user["id"])
+        )
+        return messages
 
     def _show_messages(self, rows):
         self._message_max_id = 0
@@ -4369,15 +5287,58 @@ class MainWindow(QMainWindow):
             message = _plain(row)
             self._message_max_id = max(self._message_max_id, int(message["id"]))
         self._render_message_bubbles(rows)
-        self.chat_title.setText(
-            self.conversation_list.currentItem().text()
-            if self.conversation_list.currentItem() else "Conversation"
+        if self._selected_conversation is not None:
+            self._set_chat_header(self._selected_conversation)
+
+    def _set_chat_header(self, conversation_id):
+        row = next(
+            (row for row in self._conversation_rows
+             if int(row["id"]) == int(conversation_id)),
+            None,
         )
-        self.chat_presence.setText(
-            "Direct conversation" if self.conversation_list.currentItem()
-            and self.conversation_list.currentItem().text().startswith("DM //")
-            else "Group conversation"
-        )
+        if not row:
+            self.chat_title.setText("Select a conversation")
+            self.chat_presence.setText("")
+            self.chat_avatar.setText("✉")
+            return
+        kind = row.get("conversation_type", "CHAT")
+        self.chat_title.setText(self._conversation_name(row))
+        if kind == "DM":
+            online = int(row.get("dm_user_id") or -1) in self._online_user_ids
+            self.chat_presence.setText("● ONLINE" if online else "● OFFLINE")
+            self.chat_presence.setProperty("online", online)
+            self.chat_avatar.setText("👤")
+        elif kind == "SQUAD":
+            self.chat_presence.setText("SQUAD CONVERSATION")
+            self.chat_presence.setProperty("online", False)
+            self.chat_avatar.setText("🛡")
+        else:
+            self.chat_presence.setText("GROUP CONVERSATION")
+            self.chat_presence.setProperty("online", False)
+            self.chat_avatar.setText("👥")
+        self.chat_presence.style().unpolish(self.chat_presence)
+        self.chat_presence.style().polish(self.chat_presence)
+
+    def _conversation_type_label(self):
+        item = self.conversation_list.currentItem()
+        if not item:
+            return "Select a conversation to view messages."
+        kind = item.data(Qt.ItemDataRole.UserRole + 1)
+        if kind == "DM":
+            user_id = next(
+                (
+                    int(row["dm_user_id"])
+                    for row in getattr(self, "_conversation_rows", [])
+                    if int(row["id"]) == self._selected_conversation
+                    and row.get("dm_user_id") is not None
+                ),
+                None,
+            )
+            online = user_id is not None and user_id in getattr(
+                self, "_online_user_ids", set()
+            )
+            return "ONLINE" if online else "OFFLINE"
+        return "SQUAD CONVERSATION" if kind == "SQUAD" else "GROUP CONVERSATION"
 
     def _render_message_bubbles(self, rows, append=False):
         if not append:
@@ -4446,26 +5407,54 @@ class MainWindow(QMainWindow):
         self.open_conversation(self.conversation_list.currentRow())
 
     def _poll_messages(self):
-        if self._selected_conversation is None or self.auth.busy:
+        if (
+            self.workspace_tabs.currentIndex() != 0
+            or self.nav.currentRow() != 4
+            or self.auth.busy
+            or not self.auth.sessionActive
+        ):
             return
         conversation_id = self._selected_conversation
         after_id = self._message_max_id
+        user_id = int(self.user["id"])
 
-        def append(rows):
-            if not rows:
-                return
-            for row in rows:
-                message = _plain(row)
-                self._message_max_id = max(self._message_max_id, int(message["id"]))
-            self._render_message_bubbles(rows, append=True)
+        def poll():
+            rows = (
+                self.operations.messages_after(conversation_id, user_id, after_id)
+                if conversation_id is not None else []
+            )
+            if rows and conversation_id is not None:
+                self.operations.mark_conversation_read(conversation_id, user_id)
+            unread = self.operations.conversation_unread_summaries(user_id)
+            return rows, unread
 
-        self.auth.run_background(
-            lambda: self.operations.messages_after(conversation_id, int(self.user["id"]), after_id),
-            append,
-            lambda error: self.app_status_bar.showMessage(
+        def update(result):
+            rows, unread = result
+            if conversation_id == self._selected_conversation and rows:
+                for row in rows:
+                    message = _plain(row)
+                    self._message_max_id = max(
+                        self._message_max_id, int(message["id"])
+                    )
+                self._render_message_bubbles(rows, append=True)
+                latest_message = _plain(rows[-1])
+                for conversation in self._conversation_rows:
+                    if int(conversation["id"]) == conversation_id:
+                        conversation["last_message_at"] = latest_message["created_at"]
+                        break
+            self._update_unread_summaries(unread)
+
+        def failed(error):
+            self.app_status_bar.showMessage(
                 f"Message refresh failed: {error}", 5000
-            ),
-        )
+            )
+
+        self.auth.run_background(poll, update, failed)
+
+    def _poll_notifications(self):
+        if self.auth.busy or not self.auth.sessionActive:
+            return
+        self.refresh_notifications()
 
     def create_dm(self):
         self._run(self.operations.list_users, self._choose_dm_user, "LOADING USERS")
@@ -4727,6 +5716,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.poll_timer.stop()
+        self.notification_timer.stop()
         self.presence_timer.stop()
         QApplication.instance().removeEventFilter(self)
         super().closeEvent(event)
@@ -4754,6 +5744,28 @@ def install_styles(app: QApplication, theme_name="Classic Green", themes=None):
         QPushButton#closeButton:hover {{ background: #b8323e; color: #ffffff; }}
         #pageTitle {{ background: {panel}; border-bottom: 1px solid {line}; font-size: 12pt; font-weight: 600; }}
         #sectionTitle {{ color: {accent}; font-size: 15pt; font-weight: 600; }}
+        #mapBpBalance {{ color: {accent}; background: {panel}; border: 1px solid {line}; border-radius: 4px; padding: 9px 14px; font-size: 11pt; font-weight: 700; }}
+        QFrame#settingsPanel {{ background: {panel}; border: 1px solid {line}; border-radius: 5px; }}
+        QFrame#settingsPanel QLabel {{ background: transparent; }}
+        QSlider::groove:horizontal {{ height: 6px; background: {line}; border-radius: 3px; }}
+        QSlider::handle:horizontal {{ width: 14px; margin: -5px 0; border-radius: 7px; background: {accent}; }}
+        QSlider::sub-page:horizontal {{ background: {accent}; border-radius: 3px; }}
+        QTabWidget#mapSideTabs::pane {{ border: 1px solid {line}; }}
+        QTabWidget#mapSideTabs QTabBar::tab {{ padding: 5px 8px; margin-right: 2px; }}
+        #messengerBanner {{ background: {panel}; border: 1px solid {line}; border-top: 3px solid #1687d9; }}
+        #messengerBanner QLabel, #messengerContacts QLabel, #messengerChatHeader QLabel {{ background: transparent; }}
+        #messengerLogo {{ color: #1687d9; font-size: 20pt; font-weight: 700; }}
+        #messengerTitle {{ color: #1687d9; font-size: 12pt; font-weight: 700; }}
+        #messengerOnline {{ color: #32c96a; font-weight: 700; }}
+        #messengerContacts {{ background: {panel}; border: 1px solid {line}; }}
+        #messengerSectionHeading {{ color: #1687d9; font-weight: 700; }}
+        QListWidget#messengerContactList::item {{ padding: 12px 8px; border-bottom: 1px solid {line}; }}
+        QListWidget#messengerContactList::item:selected {{ background: {button}; border-left: 3px solid #1687d9; }}
+        #messengerChatHeader {{ background: {panel}; border-bottom: 2px solid #1687d9; }}
+        #messengerAvatar {{ color: #1687d9; font-size: 22pt; min-width: 42px; }}
+        #messengerChatTitle {{ color: {accent}; font-size: 11pt; font-weight: 600; }}
+        #messengerChatPresence {{ color: {muted}; font-size: 9pt; }}
+        #messengerChatPresence[online="true"] {{ color: #32c96a; }}
         #eyebrow {{ color: {muted}; letter-spacing: 2px; }}
         #status {{ color: #d2a85d; }}
         #appStatus {{ color: {accent}; font-size: 9pt; padding: 0 8px; }}
