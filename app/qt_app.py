@@ -99,6 +99,16 @@ class CRTTextChromaEffect(QGraphicsEffect):
         self._cached_red = QPixmap()
         self._cached_blue = QPixmap()
 
+    @staticmethod
+    def _text_mask(source, color):
+        bitmap = source.createMaskFromColor(
+            color, Qt.MaskMode.MaskInColor
+        )
+        mask = QPixmap(source.size())
+        mask.fill(Qt.GlobalColor.white)
+        mask.setMask(bitmap)
+        return mask
+
     def set_amount(self, amount):
         self.amount = max(0, min(100, int(amount)))
         self.offset = 1 + round(2 * self.amount / 100)
@@ -131,15 +141,30 @@ class CRTTextChromaEffect(QGraphicsEffect):
         )
         if pixmap.isNull():
             return
-        if pixmap.cacheKey() != self._mask_cache_key:
+        widget = self.parent()
+        palette = widget.palette() if isinstance(widget, QWidget) else None
+        if isinstance(widget, (QPushButton, QComboBox)):
+            text_color = palette.color(palette.ColorRole.ButtonText)
+        elif isinstance(widget, (QListWidget, QTableWidget)):
+            text_color = palette.color(palette.ColorRole.Text)
+        else:
+            text_color = palette.color(palette.ColorRole.WindowText)
+        cache_key = (
+            pixmap.cacheKey(),
+            text_color.rgba() if palette else QColor(Qt.GlobalColor.white).rgba(),
+        )
+        if cache_key != self._mask_cache_key:
             strength = self.amount / 100
+            text_mask = self._text_mask(
+                pixmap, text_color if palette else QColor(Qt.GlobalColor.white)
+            )
             self._cached_red = self._tinted(
-                pixmap, QColor(*self.RED_PHOSPHOR, round(165 * strength))
+                text_mask, QColor(*self.RED_PHOSPHOR, round(165 * strength))
             )
             self._cached_blue = self._tinted(
-                pixmap, QColor(*self.BLUE_PHOSPHOR, round(165 * strength))
+                text_mask, QColor(*self.BLUE_PHOSPHOR, round(165 * strength))
             )
-            self._mask_cache_key = pixmap.cacheKey()
+            self._mask_cache_key = cache_key
         painter.drawPixmap(offset - self.diagonal_offset, self._cached_red)
         painter.drawPixmap(offset + self.diagonal_offset, self._cached_blue)
         painter.drawPixmap(offset, pixmap)
@@ -278,6 +303,11 @@ class CRTOverlay(QWidget):
         self.scanlines = max(0, min(100, int(scanlines)))
         self.scanline_thickness = max(1, min(3, int(scanline_thickness)))
         self.tracking_y = 0
+        self.tracking_height = 12
+        self.tracking_shift = 0
+        self.glitch_y = -100
+        self.glitch_height = 0
+        self.glitch_shift = 0
         self._static_layer = QPixmap()
         self._grain_tile = QPixmap(128, 128)
         self._grain_tile.fill(Qt.GlobalColor.transparent)
@@ -292,16 +322,41 @@ class CRTOverlay(QWidget):
             )
         grain_painter.end()
         self.timer = QTimer(self)
-        self.timer.setInterval(150)
+        self.timer.setInterval(90)
         self.timer.timeout.connect(self._advance_effect)
         self.hide()
 
     def _advance_effect(self):
-        old_y = self.tracking_y
-        self.tracking_y = (self.tracking_y + 8) % max(1, self.height() + 28) - 14
-        band = QRect(0, self.tracking_y, self.width(), 12)
-        previous = QRect(0, old_y, self.width(), 12)
-        self.update(band.united(previous))
+        old_tracking = QRect(
+            0, self.tracking_y, self.width(), self.tracking_height
+        )
+        old_glitch = QRect(
+            0, self.glitch_y, self.width(), self.glitch_height
+        )
+        if random.random() < 0.16:
+            self.tracking_y = random.randrange(max(1, self.height()))
+        else:
+            self.tracking_y = (
+                self.tracking_y + random.randint(12, 18)
+            ) % max(1, self.height())
+        self.tracking_height = random.choice((6, 8, 10, 12))
+        self.tracking_shift = random.randint(-12, 12)
+        if random.random() < 0.3:
+            self.glitch_y = random.randrange(max(1, self.height()))
+            self.glitch_height = random.randint(2, 4)
+            self.glitch_shift = random.randint(-24, 24)
+        else:
+            self.glitch_y = -100
+            self.glitch_height = 0
+        current_tracking = QRect(
+            0, self.tracking_y, self.width(), self.tracking_height
+        )
+        current_glitch = QRect(
+            0, self.glitch_y, self.width(), self.glitch_height
+        )
+        self.update(
+            old_tracking.united(old_glitch).united(current_tracking).united(current_glitch)
+        )
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -450,7 +505,10 @@ class CRTOverlay(QWidget):
         painter.setOpacity(strength)
         rect = event.rect()
         painter.drawPixmap(rect, self._static_layer, rect)
-        band = QRect(0, self.tracking_y, self.width(), 12)
+        band = QRect(
+            self.tracking_shift, self.tracking_y,
+            self.width(), self.tracking_height,
+        )
         if rect.intersects(band):
             band_color = QColor(self.tint)
             band_color.setAlpha(round(35 * strength))
@@ -461,6 +519,18 @@ class CRTOverlay(QWidget):
             )
             glow = QRect(0, self.tracking_y + 3, self.width(), 8)
             painter.fillRect(glow.intersected(rect), glow_color)
+        glitch = QRect(
+            self.glitch_shift, self.glitch_y, self.width(), self.glitch_height
+        )
+        if self.glitch_height and rect.intersects(glitch):
+            glitch_color = QColor(self.tint)
+            glitch_color.setAlpha(round(55 * strength))
+            painter.fillRect(glitch.intersected(rect), glitch_color)
+            painter.fillRect(
+                QRect(0, self.glitch_y + self.glitch_height, self.width(), 1)
+                .intersected(rect),
+                QColor(0, 0, 0, round(65 * strength)),
+            )
         painter.end()
 
 class LoginWindow(QWidget):
@@ -747,7 +817,6 @@ class MainWindow(QMainWindow):
         ]
         self._crt_enabled = preferences["crt_filter"]
         self._crt_text_chroma_effects = {}
-        self._crt_text_chroma_original_transparency = {}
         self._apply_crt_text_chroma(preferences["crt_text_chroma"])
         for page in (self, container, console):
             page.installEventFilter(self)
@@ -1345,10 +1414,10 @@ class MainWindow(QMainWindow):
                 overlay.setGeometry(self.rect())
                 needs_raise = True
             should_show = self._crt_enabled
-            if overlay.isVisible() != should_show:
+            if overlay.isHidden() == should_show:
                 overlay.setVisible(should_show)
                 needs_raise |= should_show
-            if should_show and needs_raise and overlay.isVisible():
+            if should_show and needs_raise and not overlay.isHidden():
                 overlay.raise_()
 
     def _workspace_tab_changed(self, index):
@@ -1382,6 +1451,12 @@ class MainWindow(QMainWindow):
         self.setMask(QRegion(path.toFillPolygon().toPolygon()))
 
     def eventFilter(self, watched, event):
+        if watched is self and event.type() == QEvent.Type.Show:
+            QTimer.singleShot(
+                0, lambda: self._apply_crt_text_chroma(
+                    self._crt_text_chroma_amount()
+                )
+            )
         if (
             isinstance(watched, QWidget)
             and (
@@ -1722,6 +1797,18 @@ class MainWindow(QMainWindow):
             self.select_map_table_row
         )
         plot_list_layout.addWidget(self.plots_table, 1)
+        if is_admin_role(self.user["role"]):
+            self.delete_plot_button = QPushButton("DELETE SELECTED PLOT")
+            self.delete_plot_button.setEnabled(False)
+            self.delete_plot_button.clicked.connect(
+                lambda _checked=False: self.delete_map_plot()
+            )
+            self.plots_table.itemSelectionChanged.connect(
+                lambda: self.delete_plot_button.setEnabled(
+                    self.plots_table.currentRow() >= 0
+                )
+            )
+            plot_list_layout.addWidget(self.delete_plot_button)
         self.map_side_tabs.addTab(plot_list_page, "PLOTS")
         attendee_page = QWidget()
         attendee_layout = QVBoxLayout(attendee_page)
@@ -2394,10 +2481,15 @@ class MainWindow(QMainWindow):
         catalog_buttons = QHBoxLayout()
         create = QPushButton("NEW ITEM")
         edit = QPushButton("EDIT SELECTED")
+        delete = QPushButton("DELETE SELECTED")
+        delete.setEnabled(False)
         refresh = QPushButton("REFRESH")
-        for button in (create, edit, refresh):
+        for button in (create, edit, delete, refresh):
             catalog_buttons.addWidget(button)
         catalog_layout.addLayout(catalog_buttons)
+        table.itemSelectionChanged.connect(
+            lambda: delete.setEnabled(table.currentRow() >= 0)
+        )
         tabs.addTab(catalog_page, "CATALOG")
 
         access_page = QWidget()
@@ -2492,8 +2584,36 @@ class MainWindow(QMainWindow):
                 "SAVING ARSENAL ITEM",
             )
 
+        def delete_item():
+            row = table.currentRow()
+            if row < 0:
+                QMessageBox.information(
+                    dialog, "Arsenal", "Select an item to delete."
+                )
+                return
+            item_id = int(table.item(row, 0).text())
+            item_name = table.item(row, 1).text()
+            answer = QMessageBox.question(
+                dialog,
+                "Delete arsenal item",
+                f"Delete '{item_name}' from the arsenal catalog? "
+                "Items in operator loadouts or saved presets cannot be deleted.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            self._run(
+                lambda: self.operations.delete_arsenal_item(
+                    item_id, int(self.user["id"])
+                ),
+                lambda _result: load_items(),
+                "DELETING ARSENAL ITEM",
+            )
+
         create.clicked.connect(lambda: edit_item({}))
         edit.clicked.connect(edit_item)
+        delete.clicked.connect(delete_item)
         refresh.clicked.connect(load_items)
         self._run(
             lambda: (
@@ -2527,14 +2647,9 @@ class MainWindow(QMainWindow):
             "RESOURCES and ARSENAL",
             "Review your Resources/Data balances, acquire active items, and manage your loadout.",
         )
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        content = QWidget()
-        layout = QVBoxLayout(content)
+        layout = QVBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)
-        outer_layout.addWidget(scroll, 1)
-        scroll.setWidget(content)
+        outer_layout.addLayout(layout, 1)
         self.economy_status = QLabel()
         self.economy_status.setObjectName("status")
         layout.addWidget(self.economy_status)
@@ -2542,50 +2657,91 @@ class MainWindow(QMainWindow):
         refresh = QPushButton("REFRESH")
         refresh.clicked.connect(self.refresh_resources)
         controls.addWidget(refresh)
-        acquire = QPushButton("ACQUIRE SELECTED ITEM")
-        acquire.clicked.connect(self.acquire_item)
-        controls.addWidget(acquire)
-        release = QPushButton("REMOVE SELECTED LOADOUT ITEM")
-        release.clicked.connect(self.release_item)
-        controls.addWidget(release)
         admin_adjust = QPushButton("ADMIN: ADJUST OPERATOR BALANCE")
         admin_adjust.clicked.connect(self.admin_adjust_economy)
         admin_adjust.setVisible(is_admin_role(self.user["role"]))
         controls.addWidget(admin_adjust)
+        controls.addStretch(1)
         layout.addLayout(controls)
-        loadout_controls = QHBoxLayout()
+        tables = QSplitter(Qt.Orientation.Horizontal)
+        tables.setChildrenCollapsible(False)
+        layout.addWidget(tables, 1)
+
+        arsenal_panel = QFrame()
+        arsenal_panel.setObjectName("settingsPanel")
+        arsenal_layout = QVBoxLayout(arsenal_panel)
+        arsenal_layout.addWidget(QLabel("AVAILABLE ARSENAL"))
+        self.arsenal_list = QListWidget()
+        self.arsenal_list.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
+        self.arsenal_list.setObjectName("arsenalList")
+        self.arsenal_list.currentItemChanged.connect(
+            lambda current, _previous: self._select_economy_item(
+                current, "arsenal"
+            )
+        )
+        self.arsenal_list.itemDoubleClicked.connect(
+            lambda _item: self.acquire_item()
+        )
+        arsenal_layout.addWidget(self.arsenal_list, 1)
+        self.acquire_item_button = QPushButton("SELECT AN ITEM TO ACQUIRE")
+        self.acquire_item_button.setEnabled(False)
+        self.acquire_item_button.clicked.connect(
+            lambda _checked=False: self.acquire_item()
+        )
+        arsenal_layout.addWidget(self.acquire_item_button)
+        tables.addWidget(arsenal_panel)
+
+        loadout_panel = QFrame()
+        loadout_panel.setObjectName("settingsPanel")
+        loadout_layout = QVBoxLayout(loadout_panel)
+        loadout_heading = QHBoxLayout()
+        loadout_heading.addWidget(QLabel("MY LOADOUT"))
+        loadout_heading.addStretch(1)
         self.save_standard_loadout_button = QPushButton(
             "SAVE CURRENT LOADOUT AS STANDARD"
         )
         self.save_standard_loadout_button.clicked.connect(
             self.save_standard_loadout
         )
-        loadout_controls.addWidget(self.save_standard_loadout_button)
+        loadout_heading.addWidget(self.save_standard_loadout_button)
         self.apply_standard_loadout_button = QPushButton(
             "APPLY STANDARD LOADOUT"
         )
         self.apply_standard_loadout_button.clicked.connect(
             self.apply_standard_loadout
         )
-        loadout_controls.addWidget(self.apply_standard_loadout_button)
+        loadout_heading.addWidget(self.apply_standard_loadout_button)
+        loadout_layout.addLayout(loadout_heading)
+        self.loadout_list = QListWidget()
+        self.loadout_list.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
+        self.loadout_list.setObjectName("loadoutList")
+        self.loadout_list.currentItemChanged.connect(
+            lambda current, _previous: self._select_economy_item(
+                current, "loadout"
+            )
+        )
+        self.loadout_list.itemDoubleClicked.connect(
+            lambda _item: self.release_item()
+        )
+        loadout_layout.addWidget(self.loadout_list, 1)
+        self.release_item_button = QPushButton(
+            "SELECT A LOADOUT ITEM TO REMOVE"
+        )
+        self.release_item_button.setEnabled(False)
+        self.release_item_button.clicked.connect(
+            lambda _checked=False: self.release_item()
+        )
+        loadout_layout.addWidget(self.release_item_button)
         self.standard_loadout_status = QLabel("STANDARD LOADOUT PRESET")
         self.standard_loadout_status.setObjectName("muted")
-        loadout_controls.addWidget(self.standard_loadout_status, 1)
-        layout.addLayout(loadout_controls)
-        self.arsenal_table = self._table(
-            ["ID", "ITEM", "TIER", "GRADE", "RESOURCES", "DATA", "ACTIVE"]
-        )
-        self.arsenal_table.itemSelectionChanged.connect(
-            lambda: self._select_row(self.arsenal_table, "arsenal")
-        )
-        layout.addWidget(QLabel("AVAILABLE ARSENAL"))
-        layout.addWidget(self.arsenal_table, 1)
-        self.loadout_table = self._table(["ID", "ITEM", "TIER", "QUANTITY"])
-        self.loadout_table.itemSelectionChanged.connect(
-            lambda: self._select_row(self.loadout_table, "loadout")
-        )
-        layout.addWidget(QLabel("MY LOADOUT"))
-        layout.addWidget(self.loadout_table, 1)
+        loadout_layout.addWidget(self.standard_loadout_status)
+        tables.addWidget(loadout_panel)
+        tables.setStretchFactor(0, 3)
+        tables.setStretchFactor(1, 2)
         return page
 
     def _preferences_page(self):
@@ -2805,33 +2961,23 @@ class MainWindow(QMainWindow):
             self._clear_crt_text_chroma()
             return
         visible_labels = set()
-        for label in self.findChildren(QLabel):
-            if not label.isVisible() or not label.text().strip():
+        for widget in self.findChildren(QWidget):
+            has_text = isinstance(widget, QLabel) and bool(widget.text().strip())
+            if not widget.isVisible() or not has_text:
                 continue
-            visible_labels.add(label)
-            effect = self._crt_text_chroma_effects.get(label)
+            visible_labels.add(widget)
+            effect = self._crt_text_chroma_effects.get(widget)
             if effect is None:
-                if label.graphicsEffect() is not None or self._label_has_background(label):
+                if widget.graphicsEffect() is not None:
                     continue
-                effect = CRTTextChromaEffect(label, amount)
-                self._crt_text_chroma_original_transparency[label] = (
-                    label.styleSheet(),
-                    label.autoFillBackground(),
-                    label.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground),
-                )
-                label.setStyleSheet(
-                    (label.styleSheet().rstrip(";") + "; " if label.styleSheet() else "")
-                    + "background: transparent;"
-                )
-                label.setAutoFillBackground(False)
-                label.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-                label.setGraphicsEffect(effect)
-                self._crt_text_chroma_effects[label] = effect
+                effect = CRTTextChromaEffect(widget, amount)
+                widget.setGraphicsEffect(effect)
+                self._crt_text_chroma_effects[widget] = effect
             else:
                 effect.set_amount(amount)
-        for label in tuple(self._crt_text_chroma_effects):
-            if label not in visible_labels:
-                self._remove_crt_text_chroma(label)
+        for widget in tuple(self._crt_text_chroma_effects):
+            if widget not in visible_labels:
+                self._remove_crt_text_chroma(widget)
 
     def _crt_text_chroma_amount(self):
         slider = getattr(self, "crt_text_chroma_slider", None)
@@ -2839,39 +2985,16 @@ class MainWindow(QMainWindow):
             "crt_text_chroma"
         ]
 
-    def _remove_crt_text_chroma(self, label):
-        effect = self._crt_text_chroma_effects.pop(label, None)
+    def _remove_crt_text_chroma(self, widget):
+        effect = self._crt_text_chroma_effects.pop(widget, None)
         if effect is None:
             return
-        if label.graphicsEffect() is effect:
-            label.setGraphicsEffect(None)
-        stylesheet, auto_fill, translucent = (
-            self._crt_text_chroma_original_transparency.pop(label)
-        )
-        label.setStyleSheet(stylesheet)
-        label.setAutoFillBackground(auto_fill)
-        label.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, translucent)
+        if widget.graphicsEffect() is effect:
+            widget.setGraphicsEffect(None)
 
     def _clear_crt_text_chroma(self):
         for label in tuple(self._crt_text_chroma_effects):
             self._remove_crt_text_chroma(label)
-
-    @staticmethod
-    def _label_has_background(label):
-        if label.autoFillBackground():
-            return True
-        stylesheet = label.styleSheet()
-        backgrounds = re.findall(
-            r"(?:^|;)\s*background(?:-color)?\s*:\s*([^;]+)",
-            stylesheet,
-            flags=re.IGNORECASE,
-        )
-        return any(
-            "transparent" not in value.lower()
-            and "none" not in value.lower()
-            and not re.search(r"rgba\([^)]*,\s*0(?:\.0+)?\s*\)", value, re.I)
-            for value in backgrounds
-        )
 
     def _notifications_page(self):
         page, layout = self._page(
@@ -2934,10 +3057,81 @@ class MainWindow(QMainWindow):
         return table
 
     def _select_row(self, table, key):
-        row = table.currentRow()
-        if row >= 0:
+        selected = table.selectionModel().selectedRows()
+        if not selected:
+            self._rows[key] = None
+        else:
+            row = selected[0].row()
             item = table.item(row, 0)
-            self._rows[key] = table.item(row, 0).data(Qt.ItemDataRole.UserRole) if item else None
+            self._rows[key] = (
+                item.data(Qt.ItemDataRole.UserRole) if item else None
+            )
+        if key == "arsenal" and hasattr(self, "acquire_item_button"):
+            item = table.item(selected[0].row(), 1) if selected else None
+            self.acquire_item_button.setEnabled(
+                self._rows[key] is not None
+            )
+            self.acquire_item_button.setText(
+                f"ACQUIRE: {item.text()}" if item else "SELECT AN ITEM TO ACQUIRE"
+            )
+        elif key == "loadout" and hasattr(self, "release_item_button"):
+            item = table.item(selected[0].row(), 1) if selected else None
+            self.release_item_button.setEnabled(
+                self._rows[key] is not None
+            )
+            self.release_item_button.setText(
+                f"REMOVE: {item.text()}" if item
+                else "SELECT A LOADOUT ITEM TO REMOVE"
+            )
+
+    def _select_economy_item(self, item, key):
+        self._rows[key] = (
+            item.data(Qt.ItemDataRole.UserRole) if item else None
+        )
+        if key == "arsenal":
+            button = getattr(self, "acquire_item_button", None)
+            if button is not None:
+                button.setEnabled(item is not None)
+                button.setText(
+                    f"ACQUIRE: {item.text().splitlines()[0]}" if item
+                    else "SELECT AN ITEM TO ACQUIRE"
+                )
+        elif key == "loadout":
+            button = getattr(self, "release_item_button", None)
+            if button is not None:
+                button.setEnabled(item is not None)
+                button.setText(
+                    f"REMOVE: {item.text().splitlines()[0]}" if item
+                    else "SELECT A LOADOUT ITEM TO REMOVE"
+                )
+
+    @staticmethod
+    def _add_economy_list_item(list_widget, record_id, title, details, action_text, action):
+        entry = QListWidgetItem()
+        entry.setData(Qt.ItemDataRole.UserRole, record_id)
+        entry.setText(title)
+        row = QFrame()
+        row.setObjectName("economyItemRow")
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(10, 8, 10, 8)
+        description = QVBoxLayout()
+        name_label = QLabel(title)
+        name_label.setObjectName("economyItemName")
+        detail_label = QLabel(details)
+        detail_label.setObjectName("muted")
+        detail_label.setWordWrap(True)
+        description.addWidget(name_label)
+        description.addWidget(detail_label)
+        row_layout.addLayout(description, 1)
+        action_button = QPushButton(action_text)
+        action_button.setMinimumWidth(112)
+        action_button.clicked.connect(
+            lambda _checked=False, item_id=record_id: action(item_id)
+        )
+        row_layout.addWidget(action_button)
+        entry.setSizeHint(row.sizeHint())
+        list_widget.addItem(entry)
+        list_widget.setItemWidget(entry, row)
 
     def _set_table(self, table, rows, columns, key=None):
         table.setRowCount(len(rows))
@@ -3946,20 +4140,50 @@ class MainWindow(QMainWindow):
             f"CREDIT GRADE: {balance['credit_grade']}    "
             f"RESOURCES: {balance['resources_balance']}    DATA: {balance['data_balance']}"
         )
-        self._set_table(
-            self.arsenal_table, items,
-            ["id", "name", "tier", "required_grade", "resource_cost", "data_cost", "active"],
-            "arsenal",
-        )
-        self._set_table(
-            self.loadout_table, loadout, ["id", "name", "tier", "quantity"], "loadout"
-        )
+        self._rows["arsenal"] = None
+        self.arsenal_list.clear()
+        for row in items:
+            item = _plain(row)
+            item_id = int(item["id"])
+            self._add_economy_list_item(
+                self.arsenal_list,
+                item_id,
+                str(item.get("name", "Unnamed item")),
+                (
+                    f"TIER {item.get('tier', '?')}  |  "
+                    f"GRADE {item.get('required_grade', 'N/A')}  |  "
+                    f"RESOURCES {item.get('resource_cost', 0)}  |  "
+                    f"DATA {item.get('data_cost', 0)}  |  "
+                    f"{'ACTIVE' if item.get('active') else 'INACTIVE'}"
+                ),
+                "ACQUIRE",
+                self.acquire_item,
+            )
+            self.arsenal_list.item(
+                self.arsenal_list.count() - 1
+            ).setToolTip(str(item.get("description", "")))
+        self._rows["loadout"] = None
+        self.loadout_list.clear()
+        for row in loadout:
+            item = _plain(row)
+            self._add_economy_list_item(
+                self.loadout_list,
+                int(item["id"]),
+                str(item.get("name", "Unnamed item")),
+                (
+                    f"TIER {item.get('tier', '?')}  |  "
+                    f"QUANTITY {item.get('quantity', 0)}"
+                ),
+                "REMOVE",
+                self.release_item,
+            )
         self.standard_loadout_status.setText(
             "STANDARD LOADOUT SAVED" if preset else "NO STANDARD LOADOUT SAVED"
         )
+        self._apply_crt_text_chroma(self._crt_text_chroma_amount())
 
-    def acquire_item(self):
-        item_id = self._rows.get("arsenal")
+    def acquire_item(self, item_id=None):
+        item_id = item_id if item_id is not None else self._rows.get("arsenal")
         if item_id is None:
             QMessageBox.information(self, "Arsenal", "Select an active item first.")
             return
@@ -3969,8 +4193,8 @@ class MainWindow(QMainWindow):
             "ACQUIRING ITEM",
         )
 
-    def release_item(self):
-        item_id = self._rows.get("loadout")
+    def release_item(self, item_id=None):
+        item_id = item_id if item_id is not None else self._rows.get("loadout")
         if item_id is None:
             QMessageBox.information(self, "Loadout", "Select a loadout item first.")
             return
@@ -4111,6 +4335,7 @@ class MainWindow(QMainWindow):
                 f"{self._notification_time(notification.get('created_at'))}"
                 + (f"  |  {body}" if body else "")
             )
+        self._apply_crt_text_chroma(self._crt_text_chroma_amount())
 
     def _show_notification_detail(self, row):
         item = self.notification_list.item(row) if row >= 0 else None
@@ -5007,6 +5232,37 @@ class MainWindow(QMainWindow):
             "UPDATING PLOT",
         )
 
+    def delete_map_plot(self):
+        if not is_admin_role(self.user["role"]):
+            QMessageBox.warning(
+                self, "Access denied",
+                "Only administrators can delete map plots.",
+            )
+            return
+        plot = self._selected_map_plot()
+        if not plot:
+            QMessageBox.information(
+                self, "Select a plot", "Select a plot before deleting it."
+            )
+            return
+        plot_id = int(plot["id"])
+        plot_name = str(plot.get("name", f"#{plot_id}"))
+        answer = QMessageBox.question(
+            self,
+            "Delete map plot",
+            f"Delete plot '{plot_name}'? Plots with mission or operation "
+            "history cannot be deleted.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._run(
+            lambda: self.operations.delete_plot(plot_id, int(self.user["id"])),
+            lambda _result: self.refresh_map(),
+            "DELETING MAP PLOT",
+        )
+
     def edit_map_neighbors(self):
         plot = self._selected_map_plot()
         if not plot:
@@ -5777,6 +6033,15 @@ def install_styles(app: QApplication, theme_name="Classic Green", themes=None):
         QListWidget#nav {{ border: 0; background: transparent; outline: 0; }}
         QListWidget#nav::item {{ padding: 11px 9px; border-radius: 4px; color: {muted}; }}
         QListWidget#nav::item:selected {{ background: {button}; color: {accent}; }}
+        QListWidget#arsenalList::item, QListWidget#loadoutList::item {{
+            padding: 3px; border-bottom: 1px solid {line};
+        }}
+        QListWidget#arsenalList::item:selected,
+        QListWidget#loadoutList::item:selected {{
+            background: {button}; border: 1px solid {accent};
+        }}
+        QFrame#economyItemRow {{ background: {panel}; }}
+        QLabel#economyItemName {{ color: {accent}; font-weight: 600; }}
         QScrollArea#messageTranscript {{ border: 1px solid {line}; background: {bg}; }}
         QFrame#ownMessage {{ background: {button}; border: 1px solid {accent}; border-radius: 10px; }}
         QFrame#receivedMessage {{ background: {panel}; border: 1px solid {line}; border-radius: 10px; }}

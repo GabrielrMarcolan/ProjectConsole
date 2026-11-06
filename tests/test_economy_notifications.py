@@ -54,6 +54,40 @@ class EconomyAndNotificationTests(unittest.TestCase):
             self.service.acquire_arsenal_item(self.recruit, item_id)
         self.assertEqual(self.service.user_loadout(self.recruit)[0]["quantity"], 6)
 
+    def test_admin_can_delete_unused_arsenal_item(self):
+        item_id = self.service.save_arsenal_item(
+            "Disposable Beacon", "Unused item", 1, "RECRUTA",
+            True, 0, 0, 1, self.admin,
+        )
+        self.service.delete_arsenal_item(item_id, self.admin)
+        self.assertNotIn(
+            item_id,
+            [int(item["id"]) for item in self.service.arsenal_items(
+                include_inactive=True
+            )],
+        )
+
+    def test_arsenal_item_with_loadouts_or_presets_cannot_be_deleted(self):
+        item_id = self.service.save_arsenal_item(
+            "Protected Kit", "In use", 1, "RECRUTA",
+            True, 0, 0, 1, self.admin,
+        )
+        self.service.acquire_arsenal_item(self.player, item_id)
+        with self.assertRaisesRegex(ValueError, "Deactivate it instead"):
+            self.service.delete_arsenal_item(item_id, self.admin)
+        self.service.save_standard_loadout(self.player)
+        self.service.release_arsenal_item(self.player, item_id)
+        with self.assertRaisesRegex(ValueError, "Deactivate it instead"):
+            self.service.delete_arsenal_item(item_id, self.admin)
+
+    def test_only_admins_can_delete_arsenal_items(self):
+        item_id = self.service.save_arsenal_item(
+            "Admin Kit", "Admin only deletion", 1, "RECRUTA",
+            True, 0, 0, 1, self.admin,
+        )
+        with self.assertRaises(PermissionError):
+            self.service.delete_arsenal_item(item_id, self.player)
+
     def test_lower_credit_grade_cannot_acquire_restricted_item(self):
         item_id = self.service.save_arsenal_item(
             "Specialized Kit", "Restricted", 3, "ESPECIALISTA", True, 0, 0, 1, self.admin

@@ -8,11 +8,12 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import (
-    QApplication, QLabel, QMessageBox, QPlainTextEdit, QScrollArea, QSplitter,
-    QWidget,
+    QApplication, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+    QSplitter, QWidget,
 )
 from PySide6.QtCore import QPoint, QSize, Qt
 from PySide6.QtGui import QImage
+from PySide6.QtTest import QTest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
@@ -153,6 +154,47 @@ class QtAppTests(unittest.TestCase):
         finally:
             admin.close()
 
+    def test_admin_can_delete_selected_plot_from_map_plot_list(self):
+        admin = MainWindow(_Auth())
+        try:
+            plot = {
+                "id": 41,
+                "name": "Unused Outpost",
+                "owner": "NEUTRAL",
+                "actual_owner": "NEUTRAL",
+                "custom_color": None,
+                "mission_title": "",
+                "polygon": [(10, 10), (40, 10), (40, 40), (10, 40)],
+            }
+            admin._show_map_plots(([plot], [], [], None, set()))
+            self.assertTrue(admin.delete_plot_button.isEnabled())
+            request_count = len(admin.auth.requests)
+            with patch(
+                "qt_app.QMessageBox.question",
+                return_value=QMessageBox.StandardButton.Yes,
+            ), patch.object(admin.operations, "delete_plot") as delete:
+                admin.delete_plot_button.click()
+                operation, success, _failure = admin.auth.requests[-1]
+                operation()
+                delete.assert_called_once_with(41, 1)
+                success(None)
+                self.assertEqual(
+                    len(admin.auth.requests), request_count + 2
+                )
+
+            player_auth = _Auth()
+            player_auth._user = {
+                "id": 2, "role": "PLAYER", "clearance": 2,
+                "display_name": "Test Player",
+            }
+            player = MainWindow(player_auth)
+            try:
+                self.assertFalse(hasattr(player, "delete_plot_button"))
+            finally:
+                player.close()
+        finally:
+            admin.close()
+
         player_auth = _Auth()
         player_auth._user = {
             "id": 2, "role": "PLAYER", "clearance": 2,
@@ -248,7 +290,7 @@ class QtAppTests(unittest.TestCase):
         self.assertTrue(
             overlay.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         )
-        self.assertEqual(overlay.timer.interval(), 150)
+        self.assertEqual(overlay.timer.interval(), 90)
         overlay.close()
 
     def test_crt_frame_and_overlays_follow_initial_and_resized_window(self):
@@ -276,8 +318,6 @@ class QtAppTests(unittest.TestCase):
         window = MainWindow(_Auth())
         try:
             window.resize(900, 600)
-            with patch("qt_app.save_app_preferences"):
-                window.set_crt_filter(True)
             window.show()
             self.application.processEvents()
             overlay = window.crt_overlays[0]
@@ -429,9 +469,15 @@ class QtAppTests(unittest.TestCase):
         window = MainWindow(_Auth())
         try:
             window.resize(900, 600)
-            scroll = window.page_widgets[5].findChild(QScrollArea)
-            self.assertIsNotNone(scroll)
-            self.assertIs(scroll.widget().findChild(type(window.arsenal_table)), window.arsenal_table)
+            self.assertIsNone(window.page_widgets[5].findChild(QScrollArea))
+            self.assertEqual(
+                window.arsenal_list.parentWidget().objectName(),
+                "settingsPanel",
+            )
+            self.assertEqual(
+                window.loadout_list.parentWidget().objectName(),
+                "settingsPanel",
+            )
             window._show_resources((
                 {"credit_grade": "AGENTE", "resources_balance": 10,
                  "data_balance": 5},
@@ -441,15 +487,118 @@ class QtAppTests(unittest.TestCase):
                 [],
                 [],
             ))
-            self.assertEqual(window.arsenal_table.rowCount(), 1)
-            self.assertEqual(window.loadout_table.rowCount(), 0)
+            self.assertEqual(window.arsenal_list.count(), 1)
+            self.assertEqual(window.loadout_list.count(), 0)
             self.assertTrue(window.save_standard_loadout_button.isEnabled())
             self.assertTrue(window.apply_standard_loadout_button.isEnabled())
-            self.assertTrue(window.arsenal_table.isEnabled())
-            self.assertTrue(window.loadout_table.isEnabled())
+            self.assertTrue(window.arsenal_list.isEnabled())
+            self.assertTrue(window.loadout_list.isEnabled())
             self.assertEqual(
                 window.standard_loadout_status.text(),
                 "NO STANDARD LOADOUT SAVED",
+            )
+        finally:
+            window.close()
+
+    def test_resources_rows_can_be_selected_with_crt_enabled(self):
+        window = MainWindow(_Auth())
+        try:
+            window.resize(900, 600)
+            window.nav.setCurrentRow(5)
+            window._show_resources((
+                {"credit_grade": "AGENTE", "resources_balance": 10,
+                 "data_balance": 5},
+                [
+                    {"id": 4, "name": "Field Kit", "tier": 1,
+                     "required_grade": "RECRUTA", "resource_cost": 2,
+                     "data_cost": 1, "active": True},
+                    {"id": 8, "name": "Signal Jammer", "tier": 2,
+                     "required_grade": "AGENTE", "resource_cost": 3,
+                     "data_cost": 2, "active": True},
+                ],
+                [{"id": 12, "name": "Field Kit", "tier": 1, "quantity": 1}],
+                [],
+            ))
+            window.show()
+            self.application.processEvents()
+            item = window.arsenal_list.item(1)
+            QTest.mouseClick(
+                window.arsenal_list.viewport(),
+                Qt.MouseButton.LeftButton,
+                pos=window.arsenal_list.visualItemRect(item).center(),
+            )
+            self.assertEqual(window._rows["arsenal"], 8)
+            self.assertTrue(window.acquire_item_button.isEnabled())
+            self.assertEqual(window.acquire_item_button.text(), "ACQUIRE: Signal Jammer")
+            with patch.object(window.operations, "acquire_arsenal_item") as acquire:
+                window.acquire_item_button.click()
+                window.auth.requests[-1][0]()
+                acquire.assert_called_once_with(1, 8)
+            window.arsenal_list.setCurrentRow(-1)
+            self.assertFalse(window.acquire_item_button.isEnabled())
+            item_widget = window.arsenal_list.itemWidget(window.arsenal_list.item(0))
+            acquire_button = item_widget.findChild(QPushButton)
+            self.assertEqual(acquire_button.text(), "ACQUIRE")
+            with patch.object(window.operations, "acquire_arsenal_item") as acquire:
+                acquire_button.click()
+                window.auth.requests[-1][0]()
+                acquire.assert_called_once_with(1, 4)
+            with patch("qt_app.save_app_preferences"):
+                window.set_crt_filter(True)
+            self.application.processEvents()
+            loadout_item = window.loadout_list.item(0)
+            QTest.mouseClick(
+                window.loadout_list.viewport(),
+                Qt.MouseButton.LeftButton,
+                pos=window.loadout_list.visualItemRect(loadout_item).center(),
+            )
+            self.assertEqual(window._rows["loadout"], 12)
+            self.assertTrue(window.release_item_button.isEnabled())
+            with patch.object(window.operations, "release_arsenal_item") as release:
+                window.release_item_button.click()
+                window.auth.requests[-1][0]()
+                release.assert_called_once_with(1, 12)
+            window.loadout_list.setCurrentRow(-1)
+            self.assertFalse(window.release_item_button.isEnabled())
+            item_widget = window.loadout_list.itemWidget(window.loadout_list.item(0))
+            remove_button = item_widget.findChild(QPushButton)
+            with patch.object(window.operations, "release_arsenal_item") as release:
+                remove_button.click()
+                window.auth.requests[-1][0]()
+                release.assert_called_once_with(1, 12)
+        finally:
+            window.close()
+
+    def test_text_chroma_leaves_clickable_controls_unfiltered(self):
+        window = MainWindow(_Auth())
+        try:
+            window.show()
+            self.application.processEvents()
+            with patch("qt_app.save_app_preferences"):
+                window.set_crt_filter(True)
+            window.nav.setCurrentRow(6)
+            window._show_notifications(([
+                {"id": 3, "title": "New alert", "body": "Details",
+                 "category": "SYSTEM", "created_at": "2026-01-01",
+                 "read_at": None},
+            ], 1))
+            self.application.processEvents()
+            button = next(
+                widget for widget in window.findChildren(QPushButton)
+                if widget.text() == "MARK SELECTED READ"
+            )
+            window.crt_text_chroma_slider.setValue(0)
+            window.crt_text_chroma_slider.setValue(55)
+            self.application.processEvents()
+            self.assertNotIn(button, window._crt_text_chroma_effects)
+            self.assertNotIn(
+                window.notification_list, window._crt_text_chroma_effects
+            )
+            self.assertIsNone(button.graphicsEffect())
+            self.assertIsNone(window.notification_list.graphicsEffect())
+            self.assertIsInstance(
+                window._crt_text_chroma_effects[window.notification_title],
+                CRTTextChromaEffect,
             )
         finally:
             window.close()

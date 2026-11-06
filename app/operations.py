@@ -291,6 +291,29 @@ class OperationService:
             )
             return int(cur.fetchone()[0])
 
+    def delete_arsenal_item(self, item_id, actor_id):
+        item_id = int(item_id)
+        with self.db.connect() as con:
+            self._admin(con, actor_id)
+            item = con.execute(
+                "SELECT id,name FROM arsenal_items WHERE id=?", (item_id,)
+            ).fetchone()
+            if not item:
+                raise ValueError("Arsenal item not found.")
+            loadout_count = con.execute(
+                "SELECT COUNT(*) FROM user_loadout WHERE item_id=?", (item_id,)
+            ).fetchone()[0]
+            preset_count = con.execute(
+                "SELECT COUNT(*) FROM user_loadout_presets WHERE item_id=?",
+                (item_id,),
+            ).fetchone()[0]
+            if loadout_count or preset_count:
+                raise ValueError(
+                    "This item is present in operator loadouts or saved presets. "
+                    "Deactivate it instead to preserve those records."
+                )
+            con.execute("DELETE FROM arsenal_items WHERE id=?", (item_id,))
+
     def set_arsenal_tier_limit(self, tier, max_items, actor_id):
         tier, max_items = int(tier), int(max_items)
         if tier not in range(1, 6) or max_items < 0 or max_items > 50:
