@@ -66,6 +66,10 @@ class DatabaseMigrationTests(unittest.TestCase):
                 (14, "operation_scoped_manual_mission_template"),
                 (15, "per_conversation_message_read_state"),
                 (16, "archive_completed_mission_bank_templates"),
+                (17, "arsenal_categories_and_starter_catalog"),
+                (18, "battle_sessions_and_member_index"),
+                (19, "character_sheets_battle_links_and_messenger_extras"),
+                (20, "battle_fog_movement_and_mission_link"),
             ],
         )
         self.assertIn("custom_color", plot_columns)

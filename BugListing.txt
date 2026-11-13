@@ -1,20 +1,212 @@
-LSH DATA BANK — SHARED CHECKLIST
-Build: 10.1.5
+LSH DATA BANK — BUG LISTING / PROGRESS
+Current build: 10.4.0   (Qt / PySide6 version: app\qt_app.py)
+Old reference build: Tkinter version in app\main.py (has the feature set to match)
 
-Purpose: A small shared checklist for the user and assistant. Keep only active follow-ups here; remove completed items instead of maintaining a historical bug dump.
+HOW TO READ THIS
+  [x] done            [~] started / partly done
+  [ ] found, NOT worked on yet  -> tell me which ones to do
+  [?] upgrade idea -> tell me if you want it
+  Each item: what's wrong -> where -> what I'd do.
 
-CURRENT PASS — UI PERFORMANCE / CRT DISPLAY
-[x] Keep the simple CRT scanline filter and remove the broken curved-glass frame.
-[x] Add selectable full-interface phosphor palettes (green, amber, ice blue, violet, cyberpunk, ruby, monochrome).
-[x] Add a soft animated colored phosphor shine / refresh sweep.
-[x] Persist CRT settings per Windows user account in Application Preferences.
-[x] Keep CRT effects click-through and prevent the overlay from becoming its own tracked target.
-[x] Track nested Tkinter top-levels and dialogs, not just direct children.
-[x] Apply palette colors to the existing UI and to future windows.
-[x] Reduce CRT overlay polling, avoid forced layout refreshes, cache foreground window, and reuse canvas items.
-[x] Reduce chat polling/presence writes and remove a duplicate database query when opening a conversation.
-[ ] Verify responsiveness and overlay behavior on a real Windows desktop with the remote PostgreSQL host.
-[ ] Add the next user-requested feature here when agreed.
+DATABASE NOTE: 10.4.0 adds migration 20 (fog of war, movement per pin, the
+mission a battle map came from). It runs the first time 10.4.0 connects.
+EVERYONE must update to 10.4.0 after that (older builds refuse to start).
+If the bot runs on another machine, update its ProjectConsole folder too.
 
-NOT IN SCOPE THIS PASS
-- Do not work on Brazil–Florida latency until requested again.
+
+====================================================================
+APP <-> DISCORD BOT: IS IT SYNCED?
+====================================================================
+
+YES — since 10.3.0, as long as the bot runs with the LSH bridge connected
+(its console says "LSH bridge: conectado..."). Both use the same fichas in
+the LSH database; there is no copy to keep in sync. Players can use the app
+and the bot at the same time:
+  - change VIDA/FV/attributes/equipment in the app -> !ficha / !stats read it
+    on the next command, and open !stats panels now update by themselves
+    (~4 s, new in 10.4.0);
+  - change it on Discord -> the app's FICHAS page and the battle map refresh
+    within ~5 s.
+
+"Put the bot inside the migrations": not possible — a migration only
+changes the database's tables once, it can't run a program. The database
+server can't run the bot by itself either.
+
+RECOMMENDED: run the bot on the server that hosts the database (cloudhost):
+it stays online 24 h and doesn't depend on any PC. Everything is ready:
+  discord-bot\deploy\SERVIDOR.md      step by step (Portuguese)
+  discord-bot\deploy\lsh-bot.service  systemd service
+  discord-bot\requirements.txt        pip install -r requirements.txt
+  ffmpeg: the bot now uses bin\ffmpeg\ffmpeg.exe on Windows, or the system
+  ffmpeg on Linux (it used to be Windows-only).
+Running it on your PC like now also works (3 setup steps from 10.3.0:
+pip install "psycopg[binary]" psycopg_pool keyring, restart, link IDs).
+
+[ ] FICHAS DIFFER FROM YOUR REPO'S fichas.json (you said the repo has the
+    latest player data). Only 2 sheets differ in the database:
+      Raiva: VIDA 0 / FV 1, arma and apetrechos empty
+             (repo: VIDA 38 / FV 50, Glock + Cinto_espacial)
+      mario: VIDA 20 (repo: VIDA 1)
+    They look like test edits made in the app today. I tried to restore
+    them, but this session wasn't allowed to write to the real database.
+    To restore: FICHAS > IMPORT fichas.json > Yes (overwrite). Only these 2
+    change; the other 9 are identical.
+
+
+====================================================================
+DONE IN 10.4.0
+====================================================================
+
+[x] STARTUP / LOGIN NO LONGER "OPENS STUFF"
+    - Cause: 18 buttons/toolbars were made visible before they were placed
+      in their page, so for a split second each one opened as its own
+      little window (that was the flicker at login). Fixed at every spot;
+      a test now fails if any window but the main one opens.
+    - With a remembered login, the plain login form no longer flashes: a
+      small black "LSH // DATA BANK" boot card shows the connection status
+      until the terminal is ready (the form only appears if login fails).
+    - The CRT starts dark and the power-on sweep opens the picture, instead
+      of the UI showing, blinking off and powering on.
+
+[x] MESSENGER
+    - Smooth (eased) mouse-wheel scrolling in the chat and contact list.
+    - Opening a chat lands on the newest message, and stays there while
+      image previews load. New messages scroll you down if you were at the
+      bottom; if you scrolled up to read, it doesn't yank you (status bar
+      says "NEW MESSAGE BELOW"). Your own message always scrolls down.
+
+[x] ARSENAL: ITEMS YOU CAN'T GET ARE DIMMED, NOT HIDDEN
+    - Locked items stay in the list, quieter, with the reason:
+      "🔒 NEEDS GRADE AGENTE ESPECIAL" or "🔒 NOT ENOUGH RESOURCES / DATA".
+      Their ACQUIRE button is off. The GM sees everything normally.
+    - BUG FIXED: the card showed the item's own grade, but buying checked
+      only its tier's grade (an item could say GRADE RECRUTA and still be
+      refused). Now both use the stricter of the two, like the old Tk app.
+
+[x] "LSH CAPTURED ..." WEBHOOK
+    - BUG FIXED: CONQUER renames the plot after its mission, but the post
+      used the old cached name -> the post and the map disagreed (and old
+      test plots had odd names, like that "EAST" one).
+    - BUG FIXED: every manual "Set owner" by the GM posted a capture, so
+      fixing the map spammed Discord. Now it asks "Post to Discord?"
+      (default No). Real captures (CONQUER) still post automatically.
+    - The post is now in Portuguese like the others, with the plot number:
+      "🏴 LSH CONQUISTOU — TERRITÓRIO 12" / "⚠️ LSH PERDEU — ...", timestamp.
+
+[x] PLAYERS CONTROL THEIR OWN VIDA AND FV IN THE BATTLE
+    - The YOU box has VIDA and FV -5 -1 +1 +5 (same rules as !stats; FV
+      only with a ficha). Quick taps are added up and sent once. Shared
+      with the ficha, so Discord sees it; shows in the battle log.
+
+[x] DAMAGE FROM ROLLS (custom dice only, as you asked)
+    - New TARGET box under the dice. Pick a pin and roll a CUSTOM die
+      (fogo, faca, a power...): the total comes off the target's VIDA.
+      Attribute rolls (VIGOR, TÉCNICA...) are checks and never deal damage.
+    - Logged ("Raiva hit Criminoso 1 with fogo: 5 damage") and posted to
+      Discord ("💥 Raiva acertou Criminoso 1 com fogo... → 5 de dano").
+      Enemy HP still never shown to players.
+
+[x] FOG OF WAR
+    - SESSION > FOG OF WAR: on/off, reveal all, cover all. Brushes REVEAL
+      FOG / COVER WITH FOG paint cells.
+    - Players see black where it's fogged: enemies/allies standing there
+      and the walls/tiles of rooms they haven't seen are not even sent to
+      them. They always see player pins. You see the fog as a hatched shade.
+    - Also applied to the PLAYER SCREEN and to !batalha on Discord.
+
+[x] MOVEMENT RANGE
+    - Each pin has MOVE PER TURN (PIN tab, default 6 cells). On a turn, the
+      reachable cells light up, measured from where the turn started
+      (dashed square). Walls block, water costs 2, enemies block the way,
+      no stopping on another pin, no squeezing between two walls.
+    - Players can now only move on their own turn and within range (the
+      pin snaps back with "TOO FAR" / "WAIT FOR YOUR TURN"). Setup and
+      initiative are free. You (GM) are never limited.
+
+[x] YOUR-TURN ALERT
+    - When it becomes your turn: a two-tone terminal beep, the banner
+      flashes, the taskbar button flashes (works minimized), and the menu
+      shows "▶ YOUR TURN // BATTLE" if you're on another page. Players'
+      apps keep watching a live battle from any page now.
+
+[x] MISSION -> BATTLE
+    - ADMIN MAP: right-click a plot with a mission > "⚔ Battle map for
+      this mission". Creates a map named after the mission with its recon
+      enemies as pins (3 × Criminoso Armado -> Criminoso Armado 1..3; HP by
+      category: armed 20, superhuman 40, vehicle 50) and the open
+      operation's players with their principal ficha. Clicking it again
+      opens the same map instead of a duplicate. Then START BATTLE.
+
+[x] BATTLE MUSIC (bot + soundboard)
+    - When you START BATTLE, the bot joins the voice channel where the
+      battle's people are (you + players with linked Discord) and plays
+      the soundboard collection "Combate" (your existing one), from a
+      random track. END BATTLE crossfades back to what was playing before,
+      or fades out and leaves.
+    - !musicabatalha <coleção> changes it, "!musicabatalha off" disables it.
+    - Needs the bot running with the bridge (any machine).
+
+[x] BOT
+    - Open !stats panels refresh themselves when the ficha changes.
+    - New: !musicabatalha. Help updated.
+    - Bot changes are in discord-bot\main.py (+231 lines), lsh_bridge.py,
+      requirements.txt and deploy\ (none committed).
+
+HOW I CHECKED: 272 tests (17 new). Ran GM + player windows on a test
+database: mission map with 3 enemies + players with ficha, fog, walls,
+battle start, initiative, your-turn banner, VIDA/FV ±, damage roll at a
+revealed enemy, move in range / too far, dimmed arsenal, 30-message chat
+landing at the bottom. Screenshots checked. 0 crashes.
+
+
+====================================================================
+FOUND — TELL ME WHAT TO DO
+====================================================================
+
+[ ] CONQUER RENAMES THE PLOT TO THE MISSION TITLE
+    You just had the plots renamed to 1-66. Conquering plot 12 with
+    mission "Galpão do Porto" renames it "Galpão do Porto" (old rule from
+    the Tk app). The webhook now says both. Want conquered plots to keep
+    their number as the name (mission title shown in the info panel)?
+[ ] "MAX PER USER" ON ARSENAL ITEMS IS NOT ENFORCED
+    The item form has it (default 1), but buying never checks it: a player
+    can buy the same item many times. Enforce it?
+[ ] MOVING ONLY ON YOUR TURN is a new rule (see MOVEMENT RANGE). If you'd
+    rather players move freely and only see the range, say so.
+
+
+====================================================================
+NOT DONE / CAN'T CHECK FROM HERE
+====================================================================
+
+[ ] DISCORD BOT not run live (discord.py isn't installed in this PC's
+    Python). main.py compiles and the bridge is tested against a test
+    database. Try once: !stats (then change VIDA in the app and watch the
+    panel), !batalha, !iniciativa, START BATTLE while in a voice channel.
+[ ] Battle webhook not posted for real: DISCORD WEBHOOKS > Battle > SAVE
+    AND SEND TEST.
+[ ] CRT SOUNDS: generated and wired, but I can't hear them — tell me if
+    the hum is too loud/quiet or the power-on sound is off. 10.4.0 adds the
+    your-turn beep too.
+    -i cannot check rn as i dont have a headphone, il be checking this later
+[ ] BATTLE SESSION with several people at once over your real database:
+    logic is tested, one window at a time here.
+[ ] Bot on the server: I can't reach it from here; follow SERVIDOR.md.
+
+
+====================================================================
+UPGRADE IDEAS (tell me which ones you want)
+====================================================================
+
+[?] PLAYER VISION: fog clears by itself around player pins (radius 3),
+    so you only paint fog for special rooms.
+[?] AREA ATTACKS: emissor powers as a circle/cone template on the map that
+    hits every pin inside with one custom roll.
+[?] DAMAGE APPROVAL: player damage rolls wait for your OK before they come
+    off the enemy (for tables that want the GM to confirm hits).
+[?] BATTLE REPORT: at END BATTLE, Discord gets a summary — rounds, damage
+    dealt by each player, who went down.
+[?] /dano ON DISCORD: roll a custom die at a target straight from the bot
+    (same rules as the app's TARGET box).
+[?] MUSIC BY DANGER: battle music collection picked by mission danger
+    (LOW -> TensoMedo, EXTREME -> RampUpEpico).

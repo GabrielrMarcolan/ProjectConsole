@@ -1,6 +1,7 @@
 """Optional asynchronous Discord mission webhook integration."""
 from __future__ import annotations
 import json
+from datetime import datetime, timezone
 import os
 import threading
 from pathlib import Path
@@ -24,9 +25,15 @@ def _load_config():
         return {}
 
 
+_CHANNEL_KEYS = {
+    "missions": ("missions_url", "LSH_DISCORD_WEBHOOK_URL"),
+    "developer": ("developer_url", "LSH_DISCORD_DEV_WEBHOOK_URL"),
+    "battle": ("battle_url", "LSH_DISCORD_BATTLE_WEBHOOK_URL"),
+}
+
+
 def get_webhook_url(channel="missions"):
-    key = "developer_url" if channel == "developer" else "missions_url"
-    env_key = "LSH_DISCORD_DEV_WEBHOOK_URL" if channel == "developer" else "LSH_DISCORD_WEBHOOK_URL"
+    key, env_key = _CHANNEL_KEYS.get(channel, _CHANNEL_KEYS["missions"])
     config = _load_config()
     fallback = config.get("url", "") if channel == "missions" else ""
     return os.environ.get(env_key, "").strip() or str(config.get(key, fallback)).strip()
@@ -39,7 +46,7 @@ def save_webhook_url(url, channel="missions"):
     path = _config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     data = _load_config()
-    data["developer_url" if channel == "developer" else "missions_url"] = url
+    data[_CHANNEL_KEYS.get(channel, _CHANNEL_KEYS["missions"])[0]] = url
     if channel == "missions": data["url"] = url
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
@@ -225,5 +232,156 @@ def _safe_post_batch(url, payloads, on_error=None):
             return
 
 
+def capture_posts_enabled():
+    return bool(_load_config().get("post_captures", True))
+
+
+def set_capture_posts(enabled):
+    path = _config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = _load_config()
+    data["post_captures"] = bool(enabled)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    os.replace(temp, path)
+
+
+def _territory_label(plot_name, plot_id=None):
+    """'Território 12' for numbered plots; 'Galpão do Porto (território 12)'
+    for plots renamed after a conquest, so the post matches the map."""
+    name = str(plot_name or "").strip()
+    if not name:
+        return f"Território {plot_id}" if plot_id else "um território"
+    if name.isdigit():
+        return f"Território {name}"
+    return f"{name} (território {plot_id})" if plot_id and str(plot_id) != name else name
+
+
+def build_capture_payload(plot_name, captured, plot_id=None):
+    """Only LSH gains/losses are announced: those are public to players.
+    (Announcing ENEMY/GOVERNMENT changes would leak hidden ownership.)"""
+    label = _territory_label(plot_name, plot_id)
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if captured:
+        return {"embeds": [{"title": f"🏴 LSH CONQUISTOU — {label.upper()}"[:256],
+                            "description": f"**{label}** agora está sob controle da LSH.",
+                            "color": 0x45DB88, "timestamp": stamp,
+                            "footer": {"text": "LSH DATA BANK • mapa de operações"}}]}
+    return {"embeds": [{"title": f"⚠️ LSH PERDEU — {label.upper()}"[:256],
+                        "description": f"A LSH não controla mais **{label}**.",
+                        "color": 0xED4245, "timestamp": stamp,
+                        "footer": {"text": "LSH DATA BANK • mapa de operações"}}]}
+
+
+def send_capture(plot_name, captured, on_error=None, plot_id=None):
+    url = get_webhook_url("missions")
+    if not url or not capture_posts_enabled():
+        return False
+    threading.Thread(
+        target=_safe_post, args=(url, build_capture_payload(plot_name, captured, plot_id), on_error),
+        daemon=True, name="LSH-Discord-Capture",
+    ).start()
+    return True
+
+
+_KIND_PT = {"PLAYER": "jogador", "ALLY": "aliado", "ENEMY": "inimigo"}
+_KIND_ICON = {"PLAYER": "🔵", "ALLY": "🟢", "ENEMY": "🔴"}
+
+
+def _mention(payload):
+    mention = str(payload.get("mention") or "")
+    return f"<@{mention}>" if mention.isdigit() else ""
+
+
+def _order_lines(order):
+    lines = []
+    for index, entry in enumerate(order or [], 1):
+        icon = _KIND_ICON.get(entry.get("kind"), "⚪")
+        lines.append(f"`{index:>2}.` {icon} **{entry.get('name', '?')}** — {entry.get('initiative', '?')}")
+    return lines or ["(ninguém rolou ainda)"]
+
+
+def build_battle_payload(event):
+    """Discord message for one queued battle event (Portuguese, like the bot).
+
+    Never contains HP numbers: only names, rolls, turns and states."""
+    kind = str(event.get("kind") or "")
+    data = event.get("payload") or {}
+    mentions = []
+    content = ""
+    if kind == "START":
+        waiting = data.get("waiting") or []
+        lines = [f"Batalha **{data.get('title', '')}** começou!"]
+        if waiting:
+            pings = " ".join(_mention(entry) or f"**{entry.get('name')}**" for entry in waiting)
+            mentions = [str(entry.get("mention")) for entry in waiting if str(entry.get("mention") or "").isdigit()]
+            content = f"🎲 Rolem iniciativa: {pings}"
+            lines += ["", "Use o botão **ROLAR INICIATIVA** no LSH ou `!iniciativa` aqui no Discord."]
+        if data.get("order"):
+            lines += ["", "**Já rolaram:**", *_order_lines(data.get("order"))]
+        embed = {"title": "⚔️ BATALHA INICIADA", "description": "\n".join(lines), "color": 0xED4245}
+    elif kind == "INITIATIVE":
+        suffix = " (rolado pelo mestre)" if data.get("by_gm") else ""
+        embed = {"description": f"🎲 **{data.get('name')}** rolou iniciativa: **{data.get('roll')}**{suffix}",
+                 "color": 0xE6C45A}
+    elif kind == "ORDER":
+        embed = {"title": "📜 ORDEM DE TURNO", "description": "\n".join(_order_lines(data.get("order"))),
+                 "color": 0xA66EF0}
+    elif kind == "TURN":
+        ping = _mention(data)
+        if ping:
+            content = ping
+            mentions = [str(data.get("mention"))]
+        icon = _KIND_ICON.get(data.get("kind"), "⚪")
+        embed = {"title": f"🎯 Rodada {data.get('round', 1)} — vez de {data.get('name')}",
+                 "description": f"{icon} {_KIND_PT.get(data.get('kind'), '')}".strip(), "color": 0x54F5A1}
+    elif kind == "ROLL":
+        details = ", ".join(str(item) for item in data.get("details") or [])
+        embed = {"description": (f"🎲 **{data.get('name')}** — Rolagem de **{data.get('label')}** "
+                                 f"({data.get('expr')}, {data.get('modo')}): {details} → **{data.get('total')}**")[:4000],
+                 "color": 0x3498DB}
+    elif kind == "DAMAGE":
+        details = ", ".join(str(item) for item in data.get("details") or [])
+        state = {"HURT": " · ferido", "DEFEATED": " · 💀 derrotado"}.get(str(data.get("state") or ""), "")
+        embed = {"description": (f"💥 **{data.get('name')}** acertou **{data.get('target')}** com "
+                                 f"**{data.get('label')}** ({data.get('expr')}): {details} → "
+                                 f"**{data.get('total')} de dano**{state}")[:4000],
+                 "color": 0xD03A3A}
+    elif kind == "DEFEATED":
+        embed = {"description": f"💀 **{data.get('name')}** foi derrotado(a)!", "color": 0x6F7D74}
+    elif kind == "CONDITION":
+        rounds = f" por {data.get('rounds')} rodada(s)" if data.get("rounds") else ""
+        embed = {"description": f"🩸 **{data.get('name')}** está **{data.get('condition')}**{rounds}",
+                 "color": 0xFF9D45}
+    elif kind == "END":
+        rounds = int(data.get("rounds") or 0)
+        embed = {"title": "🏁 BATALHA ENCERRADA",
+                 "description": f"**{data.get('title', '')}** terminou" + (f" após {rounds} rodada(s)." if rounds else "."),
+                 "color": 0x95A5A6}
+    else:
+        embed = {"description": str(data)[:4000], "color": 0x95A5A6}
+    payload = {"embeds": [embed], "allowed_mentions": {"parse": [], "users": mentions}}
+    if content:
+        payload["content"] = content
+    return payload
+
+
+def send_battle_events(events, on_error=None, url=None):
+    """Post queued battle events in order, on one background thread."""
+    url = (url or get_webhook_url("battle")).strip()
+    if not url or not events:
+        return False
+    payloads = [build_battle_payload(event) for event in events]
+    threading.Thread(
+        target=_safe_post_batch, args=(url, payloads, on_error),
+        daemon=True, name="LSH-Discord-Battle",
+    ).start()
+    return True
+
+
 def test_webhook(url, channel="missions"):
+    if channel == "battle":
+        return send_battle_events([{"kind": "ROLL", "payload": {
+            "name": "LSH", "label": "TESTE", "expr": "1d20", "modo": "quantitativo",
+            "details": ["1d20: [20]"], "total": 20}}], url=url)
     return send_webhook("webhook_test", {"title": "Webhook test", "description": "LSH Discord webhook connected."}, url=url, channel=channel)

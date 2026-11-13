@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QSplitter, QWidget,
 )
 from PySide6.QtCore import QPoint, QSize, Qt
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QImage, QPainter
 from PySide6.QtTest import QTest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
@@ -53,7 +53,9 @@ class QtAppTests(unittest.TestCase):
         window = MainWindow(auth)
         try:
             self.assertEqual(window.workspace_tabs.count(), 2)
-            self.assertEqual(window.pages.count(), 9)
+            self.assertEqual(window.pages.count(), 11)
+            self.assertEqual(window.page_names[9], "SESSION")
+            self.assertEqual(window.page_names[10], "FICHAS")
             self.assertEqual(window.workspace_tabs.tabText(1), "CONSOLE")
             self.assertTrue(window.windowFlags() & Qt.WindowType.FramelessWindowHint)
             self.assertEqual(window.title_bar.title.text(), window.windowTitle())
@@ -85,15 +87,32 @@ class QtAppTests(unittest.TestCase):
         finally:
             window.close()
 
-    def test_crt_window_mask_rounds_outer_corners(self):
+    def test_crt_turns_the_window_into_a_rounded_monitor(self):
         window = MainWindow(_Auth())
         try:
+            window.resize(1000, 700)
+            window.show()
             window._set_crt_window_style(True)
-            self.assertFalse(window.mask().isEmpty())
-            self.assertFalse(window.mask().contains(QPoint(0, 0)))
-            self.assertTrue(window.mask().contains(window.rect().center()))
-            window._set_crt_window_style(False)
+            self.application.processEvents()
+            self.assertTrue(window.monitor_frame.monitor)
+            self.assertTrue(window.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground))
             self.assertTrue(window.mask().isEmpty())
+            image = window.grab().toImage()
+            # Anti-aliased casing: outside the rounded corner is see-through.
+            self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+            self.assertEqual(image.pixelColor(500, 690).alpha(), 255)
+            # Title bar sits in the bezel, above (outside) the screen.
+            screen = window.crt_screen_rect()
+            self.assertGreater(screen.left(), 10)
+            self.assertGreater(window.height() - screen.bottom(), 30)
+            self.assertLess(window.title_bar.geometry().bottom(), screen.top())
+            self.assertFalse(window.crt_frame_header.isVisible())
+            window._set_crt_window_style(False)
+            self.application.processEvents()
+            self.assertFalse(window.monitor_frame.monitor)
+            self.assertEqual(
+                window.monitor_frame.layout().contentsMargins().left(), 0
+            )
         finally:
             window.close()
 
@@ -167,6 +186,13 @@ class QtAppTests(unittest.TestCase):
                 "polygon": [(10, 10), (40, 10), (40, 40), (10, 40)],
             }
             admin._show_map_plots(([plot], [], [], None, set()))
+            # Loading the map no longer auto-selects the first plot.
+            self.assertFalse(admin.delete_plot_button.isEnabled())
+            admin.select_map_plot(41)
+            self.assertTrue(admin.delete_plot_button.isEnabled())
+            # A refresh keeps the selected plot instead of jumping to row 0.
+            admin._show_map_plots(([plot], [], [], None, set()))
+            self.assertEqual(admin._rows.get("plot"), 41)
             self.assertTrue(admin.delete_plot_button.isEnabled())
             request_count = len(admin.auth.requests)
             with patch(
@@ -223,6 +249,10 @@ class QtAppTests(unittest.TestCase):
             auth.requests.clear()
             window._refresh_all()
             self.assertEqual(len(auth.requests), 1)
+            # The result used to crash _show_operations (3-item tuple).
+            _operation, success, _failure = auth.requests[0]
+            success(([], (None, [], [], [], None)))
+            self.assertEqual(window.operation_status.text(), "NO ACTIVE OPERATION")
         finally:
             window.close()
 
@@ -301,16 +331,16 @@ class QtAppTests(unittest.TestCase):
                 window.set_crt_filter(True)
             window.show()
             self.application.processEvents()
-            self.assertTrue(window.crt_frame_header.isVisible())
             self.assertFalse(window.crt_overlays[0].isHidden())
-            self.assertEqual(window.crt_overlays[0].geometry(), window.rect())
-            for overlay in window.crt_overlays:
-                self.assertEqual(overlay.geometry(), overlay.parentWidget().rect())
+            # The tube effects cover the screen only, not the plastic bezel.
+            self.assertEqual(window.crt_overlays[0].geometry(), window.crt_screen_rect())
+            self.assertTrue(window.rect().contains(window.crt_screen_rect()))
+            self.assertNotEqual(window.crt_overlays[0].geometry(), window.rect())
 
             window.resize(1400, 900)
             self.application.processEvents()
             for overlay in window.crt_overlays:
-                self.assertEqual(overlay.geometry(), overlay.parentWidget().rect())
+                self.assertEqual(overlay.geometry(), window.crt_screen_rect())
         finally:
             window.close()
 
@@ -349,6 +379,7 @@ class QtAppTests(unittest.TestCase):
                 window.crt_scanlines_slider.setValue(80)
                 window.crt_scanline_thickness_slider.setValue(2)
                 window.crt_text_chroma_slider.setValue(55)
+                window.crt_curvature_slider.setValue(50)
                 self.assertEqual(window.crt_overlays[0].grain, 75)
                 self.assertEqual(window.crt_overlays[0].vignette, 65)
                 self.assertEqual(window.crt_overlays[0].chroma, 40)
@@ -363,6 +394,7 @@ class QtAppTests(unittest.TestCase):
                     crt_intensity=135, crt_grain=75,
                     crt_vignette=65, crt_chroma=40, crt_scanlines=80,
                     crt_scanline_thickness=2, crt_text_chroma=55,
+                    crt_curvature=50,
                 )
         finally:
             window.close()
@@ -391,17 +423,31 @@ class QtAppTests(unittest.TestCase):
                 item.tint.name() == "#75dfff" for item in window.crt_overlays
             ))
             window._set_crt_window_style(True)
-            self.assertIn("#75dfff", window.window_shell.styleSheet())
+            self.assertEqual(window.monitor_frame.accent.name(), "#75dfff")
+            self.assertIn("#75dfff", window.title_bar.styleSheet())
+            self.assertEqual(window.map_canvas.accent.name(), "#75dfff")
         finally:
             window.close()
 
     def test_scanline_thickness_changes_band_height_and_spacing(self):
-        overlay = CRTOverlay(scanlines=100, scanline_thickness=1)
+        overlay = CRTOverlay(scanlines=100, scanline_thickness=1, vignette=0)
+        # Measure the scanlines alone: no rounded tube corners in the sample.
+        overlay.set_rounded(False)
         overlay.resize(90, 90)
         overlay._rebuild_static_layer(force=True)
-        thin = overlay._static_layer.toImage()
+
+        def on_white(layer):
+            # Judge the layer the way it is seen: composited over content.
+            image = QImage(layer.size(), QImage.Format.Format_RGB32)
+            image.fill(Qt.GlobalColor.white)
+            painter = QPainter(image)
+            painter.drawPixmap(0, 0, layer)
+            painter.end()
+            return image
+
+        thin = on_white(overlay._static_layer)
         overlay.set_effect_levels(scanline_thickness=3)
-        thick = overlay._static_layer.toImage()
+        thick = on_white(overlay._static_layer)
 
         def darkness(image, y):
             color = image.pixelColor(10, y)
@@ -410,7 +456,7 @@ class QtAppTests(unittest.TestCase):
         def dark_runs(image):
             runs = []
             for y in range(90):
-                if darkness(image, y) < 70:
+                if darkness(image, y) < 600:
                     if not runs or y > runs[-1][-1] + 1:
                         runs.append([])
                     runs[-1].append(y)
@@ -569,7 +615,7 @@ class QtAppTests(unittest.TestCase):
         finally:
             window.close()
 
-    def test_text_chroma_leaves_clickable_controls_unfiltered(self):
+    def test_text_chroma_reaches_buttons_and_lists_but_not_inputs(self):
         window = MainWindow(_Auth())
         try:
             window.show()
@@ -590,12 +636,11 @@ class QtAppTests(unittest.TestCase):
             window.crt_text_chroma_slider.setValue(0)
             window.crt_text_chroma_slider.setValue(55)
             self.application.processEvents()
-            self.assertNotIn(button, window._crt_text_chroma_effects)
-            self.assertNotIn(
-                window.notification_list, window._crt_text_chroma_effects
-            )
-            self.assertIsNone(button.graphicsEffect())
-            self.assertIsNone(window.notification_list.graphicsEffect())
+            # Text you read gets the fringe, including buttons and lists...
+            self.assertIn(button, window._crt_text_chroma_effects)
+            self.assertIn(window.notification_list, window._crt_text_chroma_effects)
+            # ...text you type does not.
+            self.assertNotIn(window.doc_search, window._crt_text_chroma_effects)
             self.assertIsInstance(
                 window._crt_text_chroma_effects[window.notification_title],
                 CRTTextChromaEffect,
@@ -624,7 +669,9 @@ class QtAppTests(unittest.TestCase):
                 self.application.processEvents()
                 without_chroma = background_label.grab().toImage()
                 self.assertIsInstance(effect, CRTTextChromaEffect)
-                self.assertEqual(effect.diagonal_offset, QPoint(2, 2))
+                # Diagonal misconvergence: equal x and y offsets.
+                self.assertEqual(effect.fringe_offset.y(), effect.fringe_offset.x())
+                self.assertGreaterEqual(effect.fringe_offset.x(), 1)
                 self.assertEqual(
                     effect.RED_PHOSPHOR, CRTTextChromaEffect.RED_PHOSPHOR
                 )
@@ -647,6 +694,62 @@ class QtAppTests(unittest.TestCase):
                 panel.deleteLater()
         finally:
             window.close()
+
+    def test_map_dialog_boundary_save_reloads_dialog_plots(self):
+        auth = _Auth()
+        window = MainWindow(auth)
+        try:
+            calls = []
+            canvas = SimpleNamespace(
+                draw_points=[(0, 0), (10, 0), (10, 10)],
+                editing_boundary=False,
+                cancel_drawing=lambda: calls.append("cancel"),
+            )
+            selected = {"id": None, "rows": {}}
+            window._save_dialog_map_boundary(
+                canvas, selected, window, lambda: calls.append("reload")
+            )
+            _operation, success, _failure = auth.requests[-1]
+            success(None)
+            self.assertEqual(calls, ["cancel", "reload"])
+        finally:
+            window.close()
+
+    def test_text_chroma_fringes_glyphs_not_label_box(self):
+        panel = QWidget()
+        panel.setStyleSheet(
+            "QWidget { background: #070b09; color: #d9e7de; font: 20px; }"
+        )
+        panel.resize(260, 60)
+        label = QLabel("MMMM", panel)
+        label.setGeometry(10, 10, 240, 40)
+        panel.show()
+        self.application.processEvents()
+        plain = panel.grab().toImage()
+        label.setGraphicsEffect(CRTTextChromaEffect(label, 80))
+        self.application.processEvents()
+        fringed = panel.grab().toImage()
+        try:
+            # The label box edges and empty area keep the background colour.
+            for point in ((10, 10), (11, 49), (248, 30), (245, 12)):
+                self.assertEqual(
+                    plain.pixelColor(*point), fringed.pixelColor(*point), point
+                )
+            # Somewhere around the glyphs a red and a blue fringe appear.
+            reds = blues = 0
+            for y in range(10, 50):
+                for x in range(10, 250):
+                    color = fringed.pixelColor(x, y)
+                    base = plain.pixelColor(x, y)
+                    if color.red() - base.red() > 40 and color.red() > color.blue():
+                        reds += 1
+                    if color.blue() - base.blue() > 40 and color.blue() > color.red():
+                        blues += 1
+            self.assertGreater(reds, 5)
+            self.assertGreater(blues, 5)
+        finally:
+            panel.close()
+            panel.deleteLater()
 
     def test_console_help_is_grouped_and_migrations_have_aliases(self):
         self.assertIn("NAVIGATION\n", CONSOLE_HELP)
@@ -805,6 +908,13 @@ class QtAppTests(unittest.TestCase):
                 101: {"unread_count": 0, "latest_unread_at": None}
             }
             window.operations.mark_online = lambda *_args: None
+            window.operations.typing_users = lambda *_args: [{"display_name": "Rook"}]
+            window.operations.message_poll = lambda *_args: {
+                "latest_message_id": 2,
+                "messages": window.operations.messages_after(),
+                "unread": window.operations.conversation_unread_summaries(1),
+                "typing": [{"display_name": "Rook"}],
+            }
             window.operations.online_user_ids = lambda **_kwargs: set()
             window.auth = SimpleNamespace(
                 busy=False,

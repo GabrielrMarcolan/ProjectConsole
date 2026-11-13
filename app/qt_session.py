@@ -1,0 +1,502 @@
+"""Battle board: grid map, tiles and pins for battle sessions."""
+from __future__ import annotations
+
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (
+    QApplication, QGraphicsItem, QGraphicsPixmapItem, QGraphicsRectItem, QGraphicsScene,
+    QGraphicsView,
+)
+
+CELL = 48.0
+KIND_COLORS = {"PLAYER": "#2f7fe0", "ALLY": "#2fa866", "ENEMY": "#d03a3a"}
+STATE_COLORS = {"INTACT": None, "HURT": "#ff9d45", "DEFEATED": "#6f7d74"}
+TILE_COLORS = {
+    "WALL": "#3b403b",
+    "COVER": "#6b5a3a",
+    "WATER": "#1f4f7a",
+    "HAZARD": "#7a1f2a",
+}
+FLOOR = QColor("#0f1a14")
+GRID_LINE = QColor("#22392c")
+FOG_BRUSHES = ("FOG_REVEAL", "FOG_COVER")
+
+try:
+    from .battle import DEFAULT_SPEED, fog_of, movement_blockers, parse_cell, reachable_cells
+except ImportError:
+    from battle import DEFAULT_SPEED, fog_of, movement_blockers, parse_cell, reachable_cells
+
+
+def _font(size, weight=QFont.Weight.Bold):
+    font = QFont(QApplication.font())
+    font.setPointSizeF(size)
+    font.setWeight(weight)
+    return font
+
+
+class TokenItem(QGraphicsItem):
+    """One pin: coloured disc, state ring, initials, name plate, HP bar."""
+
+    RADIUS = 18.0
+
+    def __init__(self, pin, accent):
+        super().__init__()
+        self.pin = dict(pin)
+        self.accent = QColor(accent)
+        self.selected = False
+        self.current_turn = False
+        self.setZValue(5)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.name_font = _font(7.5)
+        self.initials_font = _font(10)
+        self.tag_font = _font(6.2)
+
+    def boundingRect(self):
+        return QRectF(-CELL, -CELL / 2 - 16, CELL * 2, CELL + 46)
+
+    def paint(self, painter, _option, _widget=None):
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pin = self.pin
+        state = pin.get("state", "INTACT")
+        kind_color = QColor(KIND_COLORS.get(pin.get("kind"), "#888888"))
+        defeated = state == "DEFEATED"
+        r = self.RADIUS
+        if self.current_turn:
+            glow = QColor(self.accent)
+            glow.setAlpha(110)
+            painter.setPen(QPen(glow, 7))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QPointF(0, 0), r + 6, r + 6)
+        if self.selected:
+            painter.setPen(QPen(QColor("#ffffff"), 1.6, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QPointF(0, 0), r + 3.5, r + 3.5)
+        painter.setOpacity(0.55 if defeated else 1.0)
+        fill = QColor("#3a3f3a") if defeated else kind_color.darker(150)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(fill)
+        painter.drawEllipse(QPointF(0, 0), r, r)
+        ring_color = QColor(STATE_COLORS.get(state) or kind_color.lighter(140).name())
+        ring = QPen(ring_color, 3.2)
+        if state == "HURT":
+            ring.setStyle(Qt.PenStyle.DashLine)
+        painter.setPen(ring)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(QPointF(0, 0), r, r)
+        initials = "".join(part[0] for part in str(pin.get("name", "?")).split()[:2]).upper() or "?"
+        painter.setFont(self.initials_font)
+        painter.setPen(QColor("#f2f6f0"))
+        painter.drawText(QRectF(-r, -r, 2 * r, 2 * r), Qt.AlignmentFlag.AlignCenter, initials[:2])
+        if defeated:
+            painter.setPen(QPen(QColor("#e6e6e6"), 2.4))
+            painter.drawLine(QPointF(-r * 0.6, -r * 0.6), QPointF(r * 0.6, r * 0.6))
+            painter.drawLine(QPointF(-r * 0.6, r * 0.6), QPointF(r * 0.6, -r * 0.6))
+        painter.setOpacity(1.0)
+        if pin.get("own"):
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#ffd54a"))
+            painter.drawEllipse(QPointF(r * 0.72, -r * 0.72), 4, 4)
+        if pin.get("hidden"):
+            painter.setPen(QPen(QColor("#ffffff"), 1, Qt.PenStyle.DotLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(QRectF(-r - 2, -r - 2, 2 * r + 4, 2 * r + 4))
+        if pin.get("awaiting_roll"):
+            # Waiting for this pin's initiative roll: gold "d20" badge.
+            painter.setPen(QPen(QColor("#2a2105"), 1))
+            painter.setBrush(QColor("#ffd54a"))
+            badge = QRectF(-r * 0.72 - 9, -r * 0.72 - 7, 18, 12)
+            painter.drawRoundedRect(badge, 3, 3)
+            painter.setFont(self.tag_font)
+            painter.setPen(QColor("#2a2105"))
+            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, "d20")
+        conditions = pin.get("conditions") or []
+        if conditions:
+            # Up to three condition tags above the token (ATO·2 = 2 rounds left).
+            painter.setFont(self.tag_font)
+            tag_metrics = QFontMetricsF(self.tag_font)
+            tags = []
+            for entry in conditions[:3]:
+                text = str(entry.get("name", "?"))[:3]
+                if entry.get("rounds"):
+                    text += f"·{entry['rounds']}"
+                tags.append(text)
+            if len(conditions) > 3:
+                tags.append(f"+{len(conditions) - 3}")
+            widths = [tag_metrics.horizontalAdvance(tag) + 6 for tag in tags]
+            x = -(sum(widths) + 2 * (len(widths) - 1)) / 2
+            for tag, width in zip(tags, widths):
+                rect = QRectF(x, -r - 15, width, 11)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(255, 157, 69, 225))
+                painter.drawRoundedRect(rect, 3, 3)
+                painter.setPen(QColor("#1d1206"))
+                painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, tag)
+                x += width + 2
+        # HP bar only when this viewer is allowed to know the numbers.
+        y = r + 3
+        if pin.get("hp") is not None and pin.get("max_hp"):
+            fraction = max(0.0, min(1.0, int(pin["hp"]) / max(1, int(pin["max_hp"]))))
+            bar = QRectF(-r, y, 2 * r, 4)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(0, 0, 0, 180))
+            painter.drawRect(bar)
+            color = "#45db88" if fraction > 0.6 else "#e6c45a" if fraction > 0.3 else "#ff4d5a"
+            painter.setBrush(QColor(color))
+            painter.drawRect(QRectF(bar.left(), bar.top(), bar.width() * fraction, bar.height()))
+            y += 6
+        if pin.get("fv") is not None and pin.get("max_fv"):
+            fraction = max(0.0, min(1.0, int(pin["fv"]) / max(1, int(pin["max_fv"]))))
+            bar = QRectF(-r, y - 1, 2 * r, 3)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(0, 0, 0, 180))
+            painter.drawRect(bar)
+            painter.setBrush(QColor("#4aa3ff"))
+            painter.drawRect(QRectF(bar.left(), bar.top(), bar.width() * fraction, bar.height()))
+            y += 4
+        metrics = QFontMetricsF(self.name_font)
+        label = str(pin.get("name", ""))
+        width = min(CELL * 2 - 4, metrics.horizontalAdvance(label) + 10)
+        plate = QRectF(-width / 2, y, width, metrics.height() + 2)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(5, 9, 8, 215))
+        painter.drawRoundedRect(plate, 3, 3)
+        painter.setFont(self.name_font)
+        painter.setPen(QColor("#eef4ef"))
+        painter.drawText(
+            plate, Qt.AlignmentFlag.AlignCenter,
+            metrics.elidedText(label, Qt.TextElideMode.ElideRight, width - 6),
+        )
+
+
+class BattleBoard(QGraphicsView):
+    """Grid map. Left-drag moves pins (when allowed) or paints with a brush."""
+
+    pinSelected = Signal(object)
+    pinMoved = Signal(int, int, int)
+    tilesPainted = Signal(list, str)
+    pinContextRequested = Signal(object, QPoint)
+    moveRejected = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._scene = QGraphicsScene(self)
+        self.setScene(self._scene)
+        self.setRenderHints(self.renderHints() | QPainter.RenderHint.Antialiasing)
+        self.setBackgroundBrush(QColor("#070b09"))
+        self.setMinimumSize(320, 220)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setDragMode(QGraphicsView.DragMode.NoDrag)
+        self.cols, self.rows = 16, 10
+        self.tiles = {}
+        self.tokens = {}
+        self.accent = QColor("#54f5a1")
+        self.admin = False
+        self.viewer_id = None
+        self.brush = None
+        self.selected_pin = None
+        self.current_turn = None
+        self._drag = None
+        self._painted = []
+        self._tile_items = {}
+        self._fitted = False
+        self._user_zoomed = False
+        self.background = None
+        self.background_opacity = 0.7
+        self.fog = {"on": False, "revealed": set()}
+        self._fog_items = {}
+        self._range_items = []
+        self.pins = []
+        self.phase = "SETUP"
+
+    # -------------------------------------------------------------- state
+    def set_background(self, pixmap, opacity=70):
+        """Image under the grid (a floor plan, a photo...). None clears it."""
+        self.background = pixmap if pixmap is not None and not pixmap.isNull() else None
+        self.background_opacity = max(0.1, min(1.0, int(opacity) / 100))
+    def set_state(self, state, viewer_id):
+        session = state["session"]
+        self.admin = bool(state.get("admin"))
+        self.viewer_id = viewer_id
+        resized = (self.cols, self.rows) != (int(session["grid_cols"]), int(session["grid_rows"]))
+        self.cols, self.rows = int(session["grid_cols"]), int(session["grid_rows"])
+        self.tiles = dict(session.get("tiles") or {})
+        self.fog = fog_of(session)
+        self.current_turn = session.get("turn_pin_id") if session.get("status") == "BATTLE" else None
+        self.phase = session.get("phase") or ("BATTLE" if session.get("status") == "BATTLE" else "SETUP")
+        self.pins = list(state.get("pins") or [])
+        self._rebuild(self.pins)
+        if resized or not self._fitted:
+            self.fit()
+
+    def clear_board(self):
+        self._scene.clear()
+        self.tokens, self._tile_items = {}, {}
+        self._fog_items, self._range_items, self.pins = {}, [], []
+
+    def fit(self):
+        self.fitInView(self._scene.sceneRect().adjusted(-8, -8, 8, 8), Qt.AspectRatioMode.KeepAspectRatio)
+        self._fitted = True
+        self._user_zoomed = False
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not self._user_zoomed:
+            self.fit()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._user_zoomed:
+            self.fit()
+
+    def set_accent(self, color):
+        self.accent = QColor(color)
+        for token in self.tokens.values():
+            token.accent = self.accent
+            token.update()
+
+    def can_move(self, pin):
+        return self.admin or (pin.get("own") and pin.get("kind") == "PLAYER")
+
+    def _rebuild(self, pins):
+        self._scene.clear()
+        self.tokens, self._tile_items = {}, {}
+        self._fog_items, self._range_items = {}, []
+        self._scene.setSceneRect(0, 0, self.cols * CELL, self.rows * CELL)
+        floor = QGraphicsRectItem(0, 0, self.cols * CELL, self.rows * CELL)
+        floor.setBrush(FLOOR)
+        floor.setPen(Qt.PenStyle.NoPen)
+        self._scene.addItem(floor)
+        if self.background is not None:
+            scaled = self.background.scaled(
+                int(self.cols * CELL), int(self.rows * CELL),
+                Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation,
+            )
+            picture = QGraphicsPixmapItem(scaled)
+            picture.setOpacity(self.background_opacity)
+            picture.setZValue(0.5)
+            self._scene.addItem(picture)
+        for key, tile in self.tiles.items():
+            x, y = (int(part) for part in key.split(","))
+            self._paint_tile_item(x, y, tile)
+        pen = QPen(GRID_LINE, 1)
+        pen.setCosmetic(True)
+        for col in range(self.cols + 1):
+            self._scene.addLine(col * CELL, 0, col * CELL, self.rows * CELL, pen).setZValue(2)
+        for row in range(self.rows + 1):
+            self._scene.addLine(0, row * CELL, self.cols * CELL, row * CELL, pen).setZValue(2)
+        if self.fog["on"]:
+            for y in range(self.rows):
+                for x in range(self.cols):
+                    self._paint_fog_item(x, y)
+        for pin in pins:
+            token = TokenItem(pin, self.accent)
+            token.setPos(self.cell_center(int(pin["grid_x"]), int(pin["grid_y"])))
+            token.selected = pin["id"] == self.selected_pin
+            token.current_turn = pin["id"] == self.current_turn
+            self._scene.addItem(token)
+            self.tokens[pin["id"]] = token
+        if self.selected_pin not in self.tokens:
+            self.selected_pin = None
+        self._show_range()
+
+    # ---------------------------------------------------------- fog / range
+    def _paint_fog_item(self, x, y):
+        old = self._fog_items.pop((x, y), None)
+        if old is not None:
+            self._scene.removeItem(old)
+        if not (self.fog["on"] and f"{x},{y}" not in self.fog["revealed"]):
+            return
+        item = QGraphicsRectItem(x * CELL, y * CELL, CELL, CELL)
+        if self.admin:
+            # The GM sees through the fog, shaded so it's clear what players don't see.
+            item.setBrush(QBrush(QColor(0, 0, 0, 165), Qt.BrushStyle.SolidPattern))
+            hatch = QGraphicsRectItem(x * CELL, y * CELL, CELL, CELL, item)
+            hatch.setBrush(QBrush(QColor(150, 165, 158, 70), Qt.BrushStyle.BDiagPattern))
+            hatch.setPen(Qt.PenStyle.NoPen)
+        else:
+            item.setBrush(QColor(3, 5, 4, 248))
+        item.setPen(Qt.PenStyle.NoPen)
+        item.setZValue(3)
+        self._scene.addItem(item)
+        self._fog_items[(x, y)] = item
+
+    def range_pin(self):
+        """The pin whose movement range is shown: the selected pin you may
+        move, else your own pin while it's your turn."""
+        if self.phase != "BATTLE":
+            return None
+        by_id = {pin["id"]: pin for pin in self.pins}
+        selected = by_id.get(self.selected_pin)
+        if selected and self.can_move(selected) and selected.get("state") != "DEFEATED":
+            return selected
+        current = by_id.get(self.current_turn)
+        if current and current.get("own"):
+            return current
+        return None
+
+    def reach_for(self, pin):
+        origin = None
+        if pin["id"] == self.current_turn:
+            origin = parse_cell(pin.get("turn_origin"))
+        origin = origin or (int(pin["grid_x"]), int(pin["grid_y"]))
+        blockers, occupied = movement_blockers(self.pins, pin)
+        return origin, reachable_cells(
+            origin, int(pin.get("move_speed") or DEFAULT_SPEED), self.cols, self.rows,
+            self.tiles, blockers, occupied,
+        )
+
+    def _show_range(self):
+        for item in self._range_items:
+            self._scene.removeItem(item)
+        self._range_items = []
+        pin = self.range_pin()
+        if pin is None:
+            return
+        origin, reach = self.reach_for(pin)
+        fill = QColor(self.accent)
+        fill.setAlpha(34)
+        edge = QColor(self.accent)
+        edge.setAlpha(90)
+        pen = QPen(edge, 1)
+        pen.setCosmetic(True)
+        for (x, y) in reach:
+            item = QGraphicsRectItem(x * CELL + 2, y * CELL + 2, CELL - 4, CELL - 4)
+            item.setBrush(fill)
+            item.setPen(pen if (x, y) != origin else QPen(QColor("#ffffff"), 1.5, Qt.PenStyle.DashLine))
+            item.setZValue(2.5)
+            self._scene.addItem(item)
+            self._range_items.append(item)
+
+    def _paint_tile_item(self, x, y, tile):
+        old = self._tile_items.pop((x, y), None)
+        if old is not None:
+            self._scene.removeItem(old)
+        if not tile or tile == "FLOOR":
+            return
+        item = QGraphicsRectItem(x * CELL, y * CELL, CELL, CELL)
+        color = QColor(TILE_COLORS.get(tile, "#555555"))
+        if self.background is not None:
+            color.setAlpha(170)  # let the floor plan show through
+        item.setBrush(QBrush(color, Qt.BrushStyle.Dense3Pattern if tile == "HAZARD" else Qt.BrushStyle.SolidPattern))
+        item.setPen(Qt.PenStyle.NoPen)
+        item.setZValue(1)
+        self._scene.addItem(item)
+        self._tile_items[(x, y)] = item
+
+    @staticmethod
+    def cell_center(x, y):
+        return QPointF(x * CELL + CELL / 2, y * CELL + CELL / 2)
+
+    def cell_at(self, scene_point):
+        x, y = int(scene_point.x() // CELL), int(scene_point.y() // CELL)
+        if 0 <= x < self.cols and 0 <= y < self.rows:
+            return x, y
+        return None
+
+    def token_at(self, scene_point):
+        for pin_id, token in self.tokens.items():
+            if (token.pos() - scene_point).manhattanLength() <= TokenItem.RADIUS * 1.6:
+                return pin_id
+        return None
+
+    def select_pin(self, pin_id):
+        self.selected_pin = pin_id
+        for key, token in self.tokens.items():
+            token.selected = key == pin_id
+            token.update()
+        self._show_range()
+
+    # ------------------------------------------------------------- events
+    def wheelEvent(self, event):
+        factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
+        if 0.2 <= self.transform().m11() * factor <= 4:
+            self.scale(factor, factor)
+            self._user_zoomed = True
+        event.accept()
+
+    def mousePressEvent(self, event):
+        point = self.mapToScene(event.position().toPoint())
+        pin_id = self.token_at(point)
+        if event.button() == Qt.MouseButton.RightButton:
+            if pin_id is not None:
+                self.select_pin(pin_id)
+                self.pinSelected.emit(pin_id)
+            self.pinContextRequested.emit(pin_id, event.globalPosition().toPoint())
+            event.accept()
+            return
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mousePressEvent(event)
+            return
+        if self.admin and self.brush:
+            self._painted = []
+            self._paint_at(point)
+            event.accept()
+            return
+        self.select_pin(pin_id)
+        self.pinSelected.emit(pin_id)
+        if pin_id is not None and self.can_move(self.tokens[pin_id].pin):
+            self._drag = pin_id
+            self.tokens[pin_id].setZValue(9)
+        event.accept()
+
+    def mouseMoveEvent(self, event):
+        point = self.mapToScene(event.position().toPoint())
+        if self._drag is not None:
+            self.tokens[self._drag].setPos(point)
+        elif self.admin and self.brush and event.buttons() & Qt.MouseButton.LeftButton:
+            self._paint_at(point)
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        point = self.mapToScene(event.position().toPoint())
+        if self._drag is not None:
+            pin_id, self._drag = self._drag, None
+            token = self.tokens[pin_id]
+            token.setZValue(5)
+            cell = self.cell_at(point)
+            start = (int(token.pin["grid_x"]), int(token.pin["grid_y"]))
+            rejected = ""
+            if not self.admin and self.phase == "BATTLE" and cell is not None and cell != start:
+                # Same rule the server applies: your turn, within your range.
+                if pin_id != self.current_turn:
+                    rejected = "WAIT FOR YOUR TURN TO MOVE"
+                elif cell not in self.reach_for(token.pin)[1]:
+                    rejected = f"TOO FAR // you move {int(token.pin.get('move_speed') or DEFAULT_SPEED)} cells per turn"
+            if rejected or cell is None or self.tiles.get(f"{cell[0]},{cell[1]}") == "WALL":
+                token.setPos(self.cell_center(*start))
+                if rejected:
+                    self.moveRejected.emit(rejected)
+            else:
+                token.setPos(self.cell_center(*cell))
+                if cell != start:
+                    token.pin["grid_x"], token.pin["grid_y"] = cell
+                    for pin in self.pins:
+                        if pin["id"] == pin_id:
+                            pin["grid_x"], pin["grid_y"] = cell
+                    self._show_range()
+                    self.pinMoved.emit(pin_id, cell[0], cell[1])
+        elif self._painted:
+            cells, self._painted = self._painted, []
+            self.tilesPainted.emit(cells, self.brush)
+        super().mouseReleaseEvent(event)
+
+    def _paint_at(self, point):
+        cell = self.cell_at(point)
+        if cell is None or list(cell) in self._painted:
+            return
+        self._painted.append(list(cell))
+        if self.brush in FOG_BRUSHES:
+            key = f"{cell[0]},{cell[1]}"
+            if self.brush == "FOG_REVEAL":
+                self.fog["revealed"].add(key)
+            else:
+                self.fog["revealed"].discard(key)
+            self._paint_fog_item(cell[0], cell[1])
+            return
+        tile = "" if self.brush == "FLOOR" else self.brush
+        key = f"{cell[0]},{cell[1]}"
+        if tile:
+            self.tiles[key] = tile
+        else:
+            self.tiles.pop(key, None)
+        self._paint_tile_item(cell[0], cell[1], tile)

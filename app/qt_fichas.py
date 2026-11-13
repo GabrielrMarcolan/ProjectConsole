@@ -1,0 +1,600 @@
+"""FICHAS page: the Discord bot's character sheets inside the LSH app.
+
+Everything here edits the same sheets the bot uses (!ficha, !stats, !poder,
+!equipamentos, !dados), so a change on either side shows up on the other.
+"""
+from __future__ import annotations
+
+import html
+import json
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QGridLayout,
+    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+    QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
+    QHeaderView, QVBoxLayout, QWidget,
+)
+
+try:
+    from .database import is_admin_role
+    from .fichas import ATTRIBUTES, ATTRIBUTE_LABELS, EQUIPMENT_SLOTS, MODES, POWERS, SLOT_LABELS
+except ImportError:
+    from database import is_admin_role
+    from fichas import ATTRIBUTES, ATTRIBUTE_LABELS, EQUIPMENT_SLOTS, MODES, POWERS, SLOT_LABELS
+
+
+POWER_LABELS = {"emissor": "Emissor", "intensificador": "Intensificador",
+                "manipulador": "Manipulador", "acumulador": "Acumulador"}
+
+
+def _bar(color):
+    bar = QProgressBar()
+    bar.setTextVisible(True)
+    bar.setFixedHeight(20)
+    bar.setStyleSheet(
+        "QProgressBar { border: 1px solid #20372a; border-radius: 3px; background: #050806; "
+        "color: #eef4ef; text-align: center; font-weight: 600; }"
+        f"QProgressBar::chunk {{ background: {color}; }}"
+    )
+    return bar
+
+
+class FichasView(QWidget):
+    def __init__(self, main):
+        super().__init__()
+        self.main = main
+        self.admin = is_admin_role(main.user["role"])
+        self.user_id = int(main.user["id"])
+        self._sheets = []
+        self._current = None
+        self._version = None
+        self._dirty = False
+        self._loading = False
+        self._item_names = []
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        toolbar = QHBoxLayout()
+        self.buttons = {}
+        for key, text, callback, gm_only in (
+            ("refresh", "REFRESH", self.refresh, False),
+            ("new", "NEW FICHA", self.new_sheet, False),
+            ("principal", "★ PRINCIPAL", self.set_principal, False),
+            ("delete", "DELETE", self.delete_sheet, False),
+            ("import", "IMPORT fichas.json", self.import_file, True),
+            ("export", "EXPORT", self.export_file, True),
+            ("link", "LINK DISCORD OWNERS", self.link_owners, True),
+        ):
+            button = QPushButton(text)
+            button.clicked.connect(callback)
+            if gm_only and not self.admin:
+                button.hide()  # setVisible(True) here would flash it as a window
+            toolbar.addWidget(button)
+            self.buttons[key] = button
+        toolbar.addStretch(1)
+        layout.addLayout(toolbar)
+        self.link_status = QLabel("")
+        self.link_status.setObjectName("muted")
+        self.link_status.setWordWrap(True)
+        layout.addWidget(self.link_status)
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.setChildrenCollapsible(False)
+        self.sheet_list = QListWidget()
+        self.sheet_list.setMinimumWidth(200)
+        self.sheet_list.currentRowChanged.connect(self._row_changed)
+        split.addWidget(self.sheet_list)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.detail = QWidget()
+        detail = QVBoxLayout(self.detail)
+        detail.setSpacing(10)
+        head = QFrame()
+        head.setObjectName("fichaCard")
+        head_layout = QVBoxLayout(head)
+        self.name_label = QLabel("Select a ficha")
+        self.name_label.setObjectName("fichaName")
+        self.owner_label = QLabel("")
+        self.owner_label.setObjectName("muted")
+        self.owner_label.setWordWrap(True)
+        head_layout.addWidget(self.name_label)
+        head_layout.addWidget(self.owner_label)
+        stats = QGridLayout()
+        self.vida_bar = _bar("#45db88")
+        self.fv_bar = _bar("#4aa3ff")
+        for row, (label, bar, key) in enumerate((("❤ VIDA", self.vida_bar, "vida"),
+                                                  ("💡 FORÇA DE VONTADE", self.fv_bar, "vontade"))):
+            stats.addWidget(QLabel(label), row, 0)
+            stats.addWidget(bar, row, 1)
+            for column, delta in enumerate((-5, -1, 1, 5), start=2):
+                button = QPushButton(f"{delta:+d}")
+                button.setStyleSheet("QPushButton { padding: 3px 8px; }")
+                button.clicked.connect(lambda _c=False, k=key, d=delta: self.adjust(k, d))
+                stats.addWidget(button, row, column)
+        stats.setColumnStretch(1, 1)
+        head_layout.addLayout(stats)
+        detail.addWidget(head)
+
+        attrs = QFrame()
+        attrs.setObjectName("fichaCard")
+        attrs_layout = QGridLayout(attrs)
+        title = QLabel("ATRIBUTOS  ·  dados = (atributo + 1)d20")
+        title.setObjectName("fichaSection")
+        attrs_layout.addWidget(title, 0, 0, 1, 4)
+        self.attr_spins, self.attr_modes, self.attr_roll = {}, {}, {}
+        for row, attr in enumerate(ATTRIBUTES, start=1):
+            attrs_layout.addWidget(QLabel(ATTRIBUTE_LABELS[attr]), row, 0)
+            spin = QSpinBox()
+            spin.setRange(0, 20)
+            spin.setMaximumWidth(90)
+            spin.valueChanged.connect(self._mark_dirty)
+            attrs_layout.addWidget(spin, row, 1)
+            mode = QComboBox()
+            mode.addItems(MODES)
+            mode.setToolTip("qualitativo = keeps the best die; quantitativo = adds them all")
+            mode.currentIndexChanged.connect(self._mark_dirty)
+            attrs_layout.addWidget(mode, row, 2)
+            roll = QPushButton("ROLL")
+            roll.clicked.connect(lambda _c=False, a=attr: self.roll(a))
+            attrs_layout.addWidget(roll, row, 3)
+            self.attr_spins[attr], self.attr_modes[attr], self.attr_roll[attr] = spin, mode, roll
+        attrs_layout.setColumnStretch(4, 1)
+        detail.addWidget(attrs)
+
+        powers = QFrame()
+        powers.setObjectName("fichaCard")
+        powers_layout = QGridLayout(powers)
+        self.powers_title = QLabel("PODERES")
+        self.powers_title.setObjectName("fichaSection")
+        powers_layout.addWidget(self.powers_title, 0, 0, 1, 4)
+        self.power_spins = {}
+        for index, power in enumerate(POWERS):
+            powers_layout.addWidget(QLabel(POWER_LABELS[power]), 1 + index // 2, (index % 2) * 2)
+            spin = QSpinBox()
+            spin.setRange(0, 20)
+            spin.setMaximumWidth(90)
+            spin.valueChanged.connect(self._mark_dirty)
+            spin.valueChanged.connect(self._update_power_title)
+            powers_layout.addWidget(spin, 1 + index // 2, (index % 2) * 2 + 1)
+            self.power_spins[power] = spin
+        powers_layout.setColumnStretch(4, 1)
+        detail.addWidget(powers)
+
+        gear = QFrame()
+        gear.setObjectName("fichaCard")
+        gear_layout = QGridLayout(gear)
+        gear_title = QLabel("EQUIPAMENTOS  ·  type anything or pick an arsenal item")
+        gear_title.setObjectName("fichaSection")
+        gear_layout.addWidget(gear_title, 0, 0, 1, 4)
+        self.slot_boxes = {}
+        slots = list(EQUIPMENT_SLOTS) + ["apetrecho1", "apetrecho2"]
+        for index, slot in enumerate(slots):
+            label = SLOT_LABELS.get(slot, "Apetrecho " + slot[-1])
+            gear_layout.addWidget(QLabel(label), 1 + index // 2, (index % 2) * 2)
+            box = QComboBox()
+            box.setEditable(True)
+            box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+            box.lineEdit().setPlaceholderText("vazio")
+            box.editTextChanged.connect(self._mark_dirty)
+            gear_layout.addWidget(box, 1 + index // 2, (index % 2) * 2 + 1)
+            self.slot_boxes[slot] = box
+        gear_layout.setColumnStretch(1, 1)
+        gear_layout.setColumnStretch(3, 1)
+        detail.addWidget(gear)
+
+        dice = QFrame()
+        dice.setObjectName("fichaCard")
+        dice_layout = QVBoxLayout(dice)
+        dice_title = QLabel("DADOS CUSTOM  ·  ex: 2d3, 5d3+5 (!dados add)")
+        dice_title.setObjectName("fichaSection")
+        dice_layout.addWidget(dice_title)
+        self.dice_table = QTableWidget(0, 3)
+        self.dice_table.setHorizontalHeaderLabels(["NAME", "DICE", "MODE"])
+        self.dice_table.verticalHeader().hide()
+        self.dice_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.dice_table.setMinimumHeight(110)
+        self.dice_table.itemChanged.connect(self._mark_dirty)
+        dice_layout.addWidget(self.dice_table)
+        dice_buttons = QHBoxLayout()
+        for text, callback in (("+ ADD DIE", self.add_die), ("REMOVE", self.remove_die),
+                               ("ROLL SELECTED", self.roll_selected_die)):
+            button = QPushButton(text)
+            button.clicked.connect(callback)
+            dice_buttons.addWidget(button)
+        dice_layout.addLayout(dice_buttons)
+        detail.addWidget(dice)
+
+        footer = QHBoxLayout()
+        self.save_button = QPushButton("SAVE CHANGES")
+        self.save_button.clicked.connect(self.save)
+        footer.addWidget(self.save_button)
+        self.dirty_label = QLabel("")
+        self.dirty_label.setObjectName("muted")
+        footer.addWidget(self.dirty_label, 1)
+        detail.addLayout(footer)
+        self.roll_result = QLabel("")
+        self.roll_result.setObjectName("rollResult")
+        self.roll_result.setWordWrap(True)
+        self.roll_result.hide()
+        detail.addWidget(self.roll_result)
+        detail.addStretch(1)
+        scroll.setWidget(self.detail)
+        split.addWidget(scroll)
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 3)
+        layout.addWidget(split, 1)
+        self.detail.setEnabled(False)
+
+        self.timer = QTimer(self)
+        self.timer.setInterval(5000)
+        self.timer.timeout.connect(self._poll)
+
+    # --------------------------------------------------------------- data
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.timer.start()
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        super().hideEvent(event)
+
+    def refresh(self, quiet=False):
+        main = self.main
+
+        def load():
+            items = [str(row["name"]) for row in main.operations.arsenal_items()]
+            me = main.db.connect
+            with me() as con:
+                row = con.execute("SELECT discord_id FROM users WHERE id=?", (self.user_id,)).fetchone()
+            return main.sheets.list_sheets(self.user_id), main.sheets.sheets_version(), items, (row["discord_id"] if row else None)
+
+        main._run(load, self._show, "LOADING FICHAS", quiet=quiet, queue=True if quiet else None)
+
+    def _show(self, result):
+        sheets, version, items, discord_id = result
+        self._sheets, self._version, self._item_names = list(sheets), version, items
+        if discord_id:
+            self.link_status.setText(
+                f"Your Discord ID {discord_id} is linked: the bot's !ficha / !stats edit these same sheets.")
+        else:
+            self.link_status.setText(
+                "Your Discord ID is not linked yet: set it in PREFERENCES (DISCORD ID) to see your "
+                "fichas here." if not self.admin else
+                "GM: you see every ficha. Link your own Discord ID in PREFERENCES, and players' "
+                "Discord owners with LINK DISCORD OWNERS.")
+        selected = self._current["id"] if self._current else None
+        self.sheet_list.blockSignals(True)
+        self.sheet_list.clear()
+        for sheet in self._sheets:
+            data = sheet["data"]
+            star = " ★" if data.get("principal") else ""
+            owner = f"  //  {sheet.get('owner_name')}" if self.admin and sheet.get("owner_name") else ""
+            entry = QListWidgetItem(
+                f"{sheet['name']}{star}{owner}\n   ❤ {data['vida_atual']}/{data['vida']}   "
+                f"💡 {data['forca_vontade_atual']}/{data['forca_vontade']}"
+            )
+            entry.setData(Qt.ItemDataRole.UserRole, sheet["id"])
+            if data["vida_atual"] <= 0:
+                entry.setForeground(QColor("#ff6b6b"))
+            self.sheet_list.addItem(entry)
+        self.sheet_list.blockSignals(False)
+        index = next((i for i, s in enumerate(self._sheets) if s["id"] == selected), 0 if self._sheets else -1)
+        self.sheet_list.setCurrentRow(index)
+        self._row_changed(index, force=True)
+
+    def _poll(self):
+        main = self.main
+        if getattr(main.auth, "busy", False) or not getattr(main.auth, "sessionActive", False):
+            return
+
+        def checked(version):
+            if version != self._version:
+                if self._dirty:
+                    self.dirty_label.setText("This ficha changed elsewhere (Discord?). Save or REFRESH.")
+                else:
+                    self.refresh(quiet=True)
+
+        main._run(main.sheets.sheets_version, checked, "CHECKING FICHAS", quiet=True)
+
+    def _row_changed(self, row, force=False):
+        if row < 0 or row >= len(self._sheets):
+            self._current = None
+            self.detail.setEnabled(False)
+            self.name_label.setText("No fichas yet" if not self._sheets else "Select a ficha")
+            return
+        sheet = self._sheets[row]
+        if not force and self._dirty and self._current and self._current["id"] != sheet["id"]:
+            if QMessageBox.question(self, "Fichas", "Discard unsaved changes?") != QMessageBox.StandardButton.Yes:
+                return
+        self._current = sheet
+        self._fill(sheet)
+
+    def _fill(self, sheet):
+        self._loading = True
+        data = sheet["data"]
+        self.detail.setEnabled(bool(sheet.get("editable", True)))
+        self.name_label.setText(sheet["name"] + (" ★" if data.get("principal") else ""))
+        owner = sheet.get("owner_discord_id") or "no Discord owner"
+        who = f" ({sheet['owner_name']})" if sheet.get("owner_name") else ""
+        changed = str(sheet.get("updated_by") or "").replace("APP:", "LSH app // ")
+        self.owner_label.setText(f"Discord owner: {owner}{who}   ·   last change: {changed or '-'}")
+        self.vida_bar.setRange(0, max(1, data["vida"]))
+        self.vida_bar.setValue(max(0, min(data["vida"], data["vida_atual"])))
+        self.vida_bar.setFormat(f"{data['vida_atual']} / {data['vida']}")
+        self.fv_bar.setRange(0, max(1, data["forca_vontade"]))
+        self.fv_bar.setValue(max(0, min(data["forca_vontade"], data["forca_vontade_atual"])))
+        self.fv_bar.setFormat(f"{data['forca_vontade_atual']} / {data['forca_vontade']}")
+        for attr in ATTRIBUTES:
+            self.attr_spins[attr].setValue(int(data["atributos"][attr]))
+            self.attr_modes[attr].setCurrentText(data["dados"][attr].get("modo", "qualitativo"))
+            self.attr_roll[attr].setText(f"ROLL {int(data['atributos'][attr]) + 1}d20")
+        for power in POWERS:
+            self.power_spins[power].setValue(int(data["poderes"][power]))
+        equipment = data["equipamentos"]
+        values = {slot: equipment.get(slot) or "" for slot in EQUIPMENT_SLOTS}
+        extras = list(equipment.get("apetrechos") or []) + ["", ""]
+        values["apetrecho1"], values["apetrecho2"] = extras[0], extras[1]
+        for slot, box in self.slot_boxes.items():
+            box.clear()
+            box.addItem("")
+            box.addItems(self._item_names)
+            box.setEditText(str(values[slot] or ""))
+        self.dice_table.setRowCount(0)
+        for name, spec in data["dados"]["custom"].items():
+            self._add_die_row(name, spec.get("expr", ""), spec.get("modo", "quantitativo"))
+        self._update_power_title()
+        self._loading = False
+        self._set_dirty(False)
+
+    def _add_die_row(self, name="", expr="", modo="quantitativo"):
+        row = self.dice_table.rowCount()
+        self.dice_table.insertRow(row)
+        self.dice_table.setItem(row, 0, QTableWidgetItem(name))
+        self.dice_table.setItem(row, 1, QTableWidgetItem(expr))
+        mode = QComboBox()
+        mode.addItems(MODES)
+        mode.setCurrentText(modo if modo in MODES else "quantitativo")
+        mode.currentIndexChanged.connect(self._mark_dirty)
+        self.dice_table.setCellWidget(row, 2, mode)
+
+    def _update_power_title(self, *_args):
+        nucleo = self.attr_spins["nucleo"].value()
+        used = sum(spin.value() for spin in self.power_spins.values())
+        color = "#ff6b6b" if used > nucleo else ""
+        self.powers_title.setText(f"PODERES  ·  {nucleo - used} of {nucleo} NÚCLEO points left")
+        self.powers_title.setStyleSheet(f"color: {color};" if color else "")
+
+    def _mark_dirty(self, *_args):
+        if not self._loading:
+            self._set_dirty(True)
+            self._update_power_title()
+
+    def _set_dirty(self, dirty):
+        self._dirty = dirty
+        self.save_button.setEnabled(dirty)
+        self.dirty_label.setText("Unsaved changes" if dirty else "")
+
+    # ------------------------------------------------------------ actions
+    def _collect(self):
+        attributes = {attr: spin.value() for attr, spin in self.attr_spins.items()}
+        modes = {attr: box.currentText() for attr, box in self.attr_modes.items()}
+        powers = {power: spin.value() for power, spin in self.power_spins.items()}
+        equipment = {slot: self.slot_boxes[slot].currentText().strip() for slot in EQUIPMENT_SLOTS}
+        equipment["apetrechos"] = [
+            text for text in (self.slot_boxes["apetrecho1"].currentText().strip(),
+                              self.slot_boxes["apetrecho2"].currentText().strip()) if text
+        ]
+        custom = {}
+        for row in range(self.dice_table.rowCount()):
+            name = (self.dice_table.item(row, 0).text() if self.dice_table.item(row, 0) else "").strip()
+            expr = (self.dice_table.item(row, 1).text() if self.dice_table.item(row, 1) else "").strip()
+            mode = self.dice_table.cellWidget(row, 2)
+            if name and expr:
+                custom[name] = {"expr": expr, "modo": mode.currentText() if mode else "quantitativo"}
+        return attributes, modes, powers, equipment, custom
+
+    def save(self):
+        if not self._current:
+            return
+        sheet_id = self._current["id"]
+        attributes, modes, powers, equipment, custom = self._collect()
+        self.main._run(
+            lambda: self.main.sheets.update_sheet(
+                sheet_id, self.user_id, attributes=attributes, powers=powers, equipment=equipment,
+                custom_dice=custom, modes=modes),
+            lambda _r: (self._set_dirty(False), self.refresh()),
+            "SAVING FICHA",
+        )
+
+    def adjust(self, key, delta):
+        if not self._current:
+            return
+        sheet_id = self._current["id"]
+        vida, vontade = (delta, 0) if key == "vida" else (0, delta)
+        self.main._run(
+            lambda: self.main.sheets.adjust_stats(sheet_id, self.user_id, vida=vida, vontade=vontade),
+            lambda _r: self.refresh(quiet=True), "UPDATING FICHA",
+        )
+
+    def roll(self, key):
+        if not self._current:
+            return
+        if self._dirty:
+            self.dirty_label.setText("Rolling the SAVED values: save first to roll your edits.")
+        sheet_id = self._current["id"]
+        main = self.main
+
+        def do_roll():
+            result = main.sheets.roll(sheet_id, key, self.user_id)
+            main.battle.queue_general_roll(result)
+            return result
+
+        def shown(result):
+            details = ", ".join(str(item) for item in result["details"])
+            self.roll_result.setText(
+                f"🎲 {html.escape(result['name'])} — {result['label']} ({result['expr']}, {result['modo']}): "
+                f"{details} → <b>{result['total']}</b>")
+            self.roll_result.setTextFormat(Qt.TextFormat.RichText)
+            self.roll_result.show()
+            main._post_battle_events()
+
+        main._run(do_roll, shown, "ROLLING")
+
+    def add_die(self):
+        self._add_die_row("novo_dado", "1d6", "quantitativo")
+        self._mark_dirty()
+
+    def remove_die(self):
+        row = self.dice_table.currentRow()
+        if row >= 0:
+            self.dice_table.removeRow(row)
+            self._mark_dirty()
+
+    def roll_selected_die(self):
+        row = self.dice_table.currentRow()
+        item = self.dice_table.item(row, 0) if row >= 0 else None
+        if item and item.text().strip():
+            self.roll(item.text().strip().replace(" ", "_"))
+
+    def new_sheet(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("New ficha (!ficha criar)")
+        form = QFormLayout(dialog)
+        name = QLineEdit()
+        name.setPlaceholderText("one word, like on Discord")
+        spins = {}
+        for attr in ATTRIBUTES:
+            spin = QSpinBox()
+            spin.setRange(0, 20)
+            spins[attr] = spin
+        owner = QLineEdit()
+        owner.setPlaceholderText("Discord user id (blank = yours / NPC)")
+        form.addRow("Name", name)
+        for attr in ATTRIBUTES:
+            form.addRow(ATTRIBUTE_LABELS[attr], spins[attr])
+        if self.admin:
+            form.addRow("Owner", owner)
+        note = QLabel("VIDA = 10 + 10 × VIGOR · FV = 10 + 10 × MENTE")
+        note.setObjectName("muted")
+        form.addRow(note)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        values = [spins[attr].value() for attr in ATTRIBUTES]
+        owner_id = owner.text().strip() or None
+        self.main._run(
+            lambda: self.main.sheets.create_sheet(name.text(), *values, self.user_id, owner_discord_id=owner_id),
+            lambda _r: self.refresh(), "CREATING FICHA",
+        )
+
+    def set_principal(self):
+        if self._current:
+            sheet_id = self._current["id"]
+            self.main._run(lambda: self.main.sheets.set_principal(sheet_id, self.user_id),
+                           lambda _r: self.refresh(), "SETTING PRINCIPAL")
+
+    def delete_sheet(self):
+        if not self._current:
+            return
+        if QMessageBox.question(
+            self, "Delete ficha", f"Delete {self._current['name']}? Discord loses it too.",
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        sheet_id = self._current["id"]
+        self._current = None
+        self.main._run(lambda: self.main.sheets.delete_sheet(sheet_id, self.user_id),
+                       lambda _r: self.refresh(), "DELETING FICHA")
+
+    def import_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Import the bot's fichas.json", "", "JSON (*.json)")
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8") as handle:
+                fichas = json.load(handle)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Import", f"Could not read that file: {exc}")
+            return
+        overwrite = QMessageBox.question(
+            self, "Import", "Overwrite fichas that already exist with the file's version?\n"
+            "(No = only add the new ones)",
+        ) == QMessageBox.StandardButton.Yes
+
+        def done(result):
+            added, updated, skipped = result
+            QMessageBox.information(self, "Import", f"Added {added}, updated {updated}, skipped {skipped}.")
+            self.refresh()
+
+        self.main._run(lambda: self.main.sheets.import_fichas(fichas, self.user_id, overwrite), done,
+                       "IMPORTING FICHAS")
+
+    def export_file(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Export fichas (bot format)", "fichas.json", "JSON (*.json)")
+        if not path:
+            return
+
+        def done(fichas):
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(fichas, handle, indent=4, ensure_ascii=False)
+            self.main.app_status_bar.showMessage(f"Exported {len(fichas)} fichas", 6000)
+
+        self.main._run(lambda: self.main.sheets.export_fichas(self.user_id), done, "EXPORTING FICHAS")
+
+    def link_owners(self):
+        main = self.main
+        main._run(lambda: (main.sheets.discord_owners(self.user_id), main.operations.list_users()),
+                  self._link_dialog, "LOADING DISCORD OWNERS")
+
+    def _link_dialog(self, result):
+        owners, users = result
+        users = [dict(user) for user in users if user["active"]]
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Link Discord owners to LSH accounts")
+        form = QFormLayout(dialog)
+        note = QLabel("Each Discord user who owns fichas can be linked to an LSH account. Then the "
+                      "player sees their fichas here, gets pinged on their turn and can roll on Discord.")
+        note.setWordWrap(True)
+        form.addRow(note)
+        boxes = {}
+        for owner in owners:
+            box = QComboBox()
+            box.addItem("(not linked)", None)
+            for user in users:
+                box.addItem(f"{user['display_name']} ({user['username']})", int(user["id"]))
+            if owner["user"]:
+                box.setCurrentIndex(max(0, box.findData(int(owner["user"]["id"]))))
+            form.addRow(f"{owner['discord_id']}\n{', '.join(owner['sheets'])}", box)
+            boxes[owner["discord_id"]] = (box, owner["user"])
+        if not owners:
+            form.addRow(QLabel("No fichas have a Discord owner yet."))
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        changes = []
+        for discord_id, (box, linked) in boxes.items():
+            chosen = box.currentData()
+            before = int(linked["id"]) if linked else None
+            if chosen == before:
+                continue
+            if before is not None:
+                changes.append((before, ""))
+            if chosen is not None:
+                changes.append((chosen, discord_id))
+
+        def apply():
+            for user_id, discord_id in changes:
+                self.main.sheets.set_discord_id(user_id, discord_id, self.user_id)
+            return len(changes)
+
+        self.main._run(apply, lambda _n: self.refresh(), "LINKING DISCORD")

@@ -954,6 +954,223 @@ def _archive_mission_bank_templates(connection, is_postgres):
     )
 
 
+ARSENAL_CATEGORIES = ("UTILIDADES", "COMBATE", "CONTROLE")
+
+# Starting catalog: (category, branch/tier, name, description).
+ARSENAL_STARTER_CATALOG = (
+    ("UTILIDADES", 1, "Ponto Localizador Global", "Positioning System."),
+    ("UTILIDADES", 1, "Ponto Eletrônico de Comunicação via Rádio", ""),
+    ("UTILIDADES", 2, "Untraceable Notebook Balance Air", "Linux Kali - Professional Backtracking software devices."),
+    ("UTILIDADES", 2, "Máscara de Gás Facial", ""),
+    ("UTILIDADES", 3, "Supressor de Energia Escura", ""),
+    ("UTILIDADES", 3, "Câmera DSLR Rikochet Air", "Professional cinematic photos, Air Lens modularity."),
+    ("COMBATE", 1, "Arma de Fogo de Pequeno Calibre", "Calibres .32, .22."),
+    ("COMBATE", 1, "Arma Branca Leve", ""),
+    ("COMBATE", 2, "Arma de Fogo de Médio Calibre", "Calibres .38, .44, 9mm."),
+    ("COMBATE", 2, "Arma Branca Mediana", ""),
+    ("COMBATE", 3, "Arma de Fogo de Grosso Calibre", "Calibres .40, .45, .50."),
+    ("COMBATE", 3, "Arma Branca Pesada", ""),
+    ("CONTROLE", 1, "Proteção Corporal Leve", ""),
+    ("CONTROLE", 1, "Lanterna Tática", ""),
+    ("CONTROLE", 2, "Proteção Corporal Mediana", ""),
+    ("CONTROLE", 2, "Arma de Choque", ""),
+    ("CONTROLE", 3, "Proteção Corporal Pesada", ""),
+    ("CONTROLE", 3, "Granada de Sinestesia", ""),
+)
+
+
+def _add_arsenal_categories_and_starter_catalog(connection, is_postgres):
+    """Arsenal categories (Utilidades / Combate / Controle) + starter items.
+
+    Items whose name already exists (any letter case) are left untouched,
+    so a GM's own edits are never overwritten.
+    """
+    if is_postgres:
+        columns = {row["column_name"] for row in connection.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema=current_schema() AND table_name=?", ("arsenal_items",)
+        ).fetchall()}
+    else:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(arsenal_items)").fetchall()}
+    if "category" not in columns:
+        connection.execute(
+            "ALTER TABLE arsenal_items ADD COLUMN category TEXT NOT NULL DEFAULT 'UTILIDADES'"
+        )
+    existing = {
+        str(row[0]).casefold()
+        for row in connection.execute("SELECT name FROM arsenal_items").fetchall()
+    }
+    requirements = {
+        int(row[0]): str(row[1])
+        for row in connection.execute(
+            "SELECT tier, required_grade FROM arsenal_tier_grade_requirements"
+        ).fetchall()
+    }
+    for category, tier, name, description in ARSENAL_STARTER_CATALOG:
+        if name.casefold() in existing:
+            continue
+        connection.execute(
+            "INSERT INTO arsenal_items(name,description,tier,required_grade,active,"
+            "resource_cost,data_cost,max_per_user,category) VALUES(?,?,?,?,1,0,0,1,?)",
+            (name, description, tier, requirements.get(tier, "RECRUTA"), category),
+        )
+
+
+def _add_battle_sessions(connection, _is_postgres):
+    """Battle sessions (grid map + pins + initiative) and a member index
+    used by the cheap "anything new?" message check."""
+    connection.execute("""CREATE TABLE IF NOT EXISTS battle_sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'SETUP',
+        grid_cols INTEGER NOT NULL DEFAULT 16,
+        grid_rows INTEGER NOT NULL DEFAULT 10,
+        tiles_json TEXT NOT NULL DEFAULT '{}',
+        battle_round INTEGER NOT NULL DEFAULT 0,
+        turn_pin_id INTEGER,
+        version INTEGER NOT NULL DEFAULT 1,
+        log_json TEXT NOT NULL DEFAULT '[]',
+        created_by INTEGER,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(created_by) REFERENCES users(id)
+    )""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS battle_pins (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        user_id INTEGER,
+        grid_x INTEGER NOT NULL DEFAULT 0,
+        grid_y INTEGER NOT NULL DEFAULT 0,
+        hp INTEGER NOT NULL DEFAULT 10,
+        max_hp INTEGER NOT NULL DEFAULT 10,
+        preset_initiative INTEGER,
+        initiative INTEGER,
+        roll INTEGER,
+        hidden INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(session_id) REFERENCES battle_sessions(id),
+        FOREIGN KEY(user_id) REFERENCES users(id)
+    )""")
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_battle_pins_session ON battle_pins(session_id)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_conversation_members_user "
+        "ON conversation_members(user_id,conversation_id)"
+    )
+
+
+def _table_columns(connection, is_postgres, table):
+    if is_postgres:
+        return {row["column_name"] for row in connection.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema=current_schema() AND table_name=?", (table,)
+        ).fetchall()}
+    return {row[1] for row in connection.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def _add_columns(connection, is_postgres, table, columns):
+    existing = _table_columns(connection, is_postgres, table)
+    for name, definition in columns:
+        if name not in existing:
+            connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+
+
+def _add_battle_fog_and_movement(connection, is_postgres):
+    """Fog of war per battle map, movement per pin (speed in cells and where
+    its current turn started) and the mission plot a battle was opened from."""
+    _add_columns(connection, is_postgres, "battle_sessions", [
+        ("fog_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ("mission_plot_id", "INTEGER"),
+    ])
+    _add_columns(connection, is_postgres, "battle_pins", [
+        ("move_speed", "INTEGER NOT NULL DEFAULT 6"),
+        ("turn_origin", "TEXT"),
+    ])
+
+
+def _add_sheets_battle_links_and_messenger_extras(connection, is_postgres):
+    """Discord character sheets (fichas), operation-linked battles, pin
+    conditions, battle backgrounds, a Discord event queue, arsenal icons
+    and messenger attachments/reactions."""
+    _add_columns(connection, is_postgres, "users", [("discord_id", "TEXT")])
+    connection.execute("""CREATE TABLE IF NOT EXISTS character_sheets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        owner_discord_id TEXT,
+        data_json TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL,
+        updated_by TEXT NOT NULL DEFAULT ''
+    )""")
+    connection.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_character_sheets_name_lower "
+        "ON character_sheets(LOWER(name))"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_character_sheets_owner ON character_sheets(owner_discord_id)"
+    )
+    _add_columns(connection, is_postgres, "battle_sessions", [
+        ("operation_id", "INTEGER"),
+        ("background_version", "INTEGER NOT NULL DEFAULT 0"),
+    ])
+    _add_columns(connection, is_postgres, "battle_pins", [
+        ("sheet_id", "INTEGER"),
+        ("conditions_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ])
+    connection.execute("""CREATE TABLE IF NOT EXISTS battle_backgrounds (
+        session_id INTEGER PRIMARY KEY,
+        image_b64 TEXT NOT NULL,
+        opacity INTEGER NOT NULL DEFAULT 70,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(session_id) REFERENCES battle_sessions(id)
+    )""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS battle_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        posted_at TEXT
+    )""")
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_battle_events_unposted ON battle_events(posted_at, id)"
+    )
+    _add_columns(connection, is_postgres, "arsenal_items", [
+        ("icon", "TEXT NOT NULL DEFAULT ''"),
+        ("created_at", "TEXT"),
+    ])
+    connection.execute("""CREATE TABLE IF NOT EXISTS message_attachments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        message_id INTEGER NOT NULL,
+        file_name TEXT NOT NULL,
+        mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        thumb_b64 TEXT NOT NULL DEFAULT '',
+        data_b64 TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(message_id) REFERENCES user_messages(id)
+    )""")
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_message_attachments_message ON message_attachments(message_id)"
+    )
+    connection.execute("""CREATE TABLE IF NOT EXISTS message_reactions (
+        message_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        emoji TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY(message_id, user_id, emoji),
+        FOREIGN KEY(message_id) REFERENCES user_messages(id),
+        FOREIGN KEY(user_id) REFERENCES users(id)
+    )""")
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_message_reactions_message ON message_reactions(message_id)"
+    )
+
+
 MIGRATIONS = (
     Migration(1, "create_initial_schema", _create_initial_schema),
     Migration(
@@ -975,6 +1192,11 @@ MIGRATIONS = (
     Migration(14, "operation_scoped_manual_mission_template", _add_operation_manual_mission_template),
     Migration(15, "per_conversation_message_read_state", _add_conversation_read_state),
     Migration(16, "archive_completed_mission_bank_templates", _archive_mission_bank_templates),
+    Migration(17, "arsenal_categories_and_starter_catalog", _add_arsenal_categories_and_starter_catalog),
+    Migration(18, "battle_sessions_and_member_index", _add_battle_sessions),
+    Migration(19, "character_sheets_battle_links_and_messenger_extras",
+              _add_sheets_battle_links_and_messenger_extras),
+    Migration(20, "battle_fog_movement_and_mission_link", _add_battle_fog_and_movement),
 )
 
 

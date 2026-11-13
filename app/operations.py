@@ -10,10 +10,15 @@ from datetime import datetime, timezone, timedelta
 
 if __package__:
     from .database import is_admin_role
+    from .battle import BattleService
 else:
     from database import is_admin_role
+    from battle import BattleService
 
 MAP_WIDTH = 1374
+REACTIONS = ("👍", "❤️", "😂", "😮", "😢", "🔥", "🎲", "💀")
+MAX_ATTACHMENTS = 4
+MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
 MAP_HEIGHT = 831
 OWNERS = ("NEUTRAL", "LSH", "ENEMY", "GOVERNMENT")
 RISKS = ("LOW", "MEDIUM", "HIGH", "EXTREME")
@@ -258,16 +263,25 @@ class OperationService:
                 (int(user_id), max(1, min(int(limit), 200))),
             ).fetchall()
 
+    ARSENAL_CATEGORIES = ("UTILIDADES", "COMBATE", "CONTROLE")
+
     def arsenal_items(self, include_inactive=False):
         with self.db.connect() as con:
             where = "" if include_inactive else "WHERE active=1"
             return con.execute(
-                f"SELECT * FROM arsenal_items {where} ORDER BY tier,id"
+                f"""SELECT * FROM arsenal_items {where}
+                    ORDER BY CASE category WHEN 'UTILIDADES' THEN 1 WHEN 'COMBATE' THEN 2
+                             WHEN 'CONTROLE' THEN 3 ELSE 4 END, tier, name"""
             ).fetchall()
 
     def save_arsenal_item(self, name, description, tier, required_grade, active,
-                          resource_cost, data_cost, max_per_user, actor_id, item_id=None):
+                          resource_cost, data_cost, max_per_user, actor_id, item_id=None,
+                          category=None, icon=None):
         name, description = str(name).strip(), str(description).strip()
+        icon = str(icon or "").strip().lower()[:20]
+        category = str(category or "UTILIDADES").strip().upper()
+        if category not in self.ARSENAL_CATEGORIES:
+            raise ValueError("Category must be UTILIDADES, COMBATE or CONTROLE.")
         tier, resource_cost, data_cost, max_per_user = map(int, (tier, resource_cost, data_cost, max_per_user))
         required_grade = str(required_grade).upper().strip()
         if not name or len(name) > 100 or len(description) > 2000:
@@ -280,16 +294,37 @@ class OperationService:
         with self.db.connect() as con:
             self._admin(con, actor_id)
             if item_id:
+                duplicate = con.execute(
+                    "SELECT 1 FROM arsenal_items WHERE LOWER(name)=LOWER(?) AND id<>?",
+                    (name, int(item_id)),
+                ).fetchone()
+                if duplicate:
+                    raise ValueError(f'An arsenal item named "{name}" already exists.')
                 con.execute(
-                    "UPDATE arsenal_items SET name=?,description=?,tier=?,required_grade=?,active=?,resource_cost=?,data_cost=?,max_per_user=? WHERE id=?",
-                    (name, description, tier, required_grade, int(bool(active)), resource_cost, data_cost, max_per_user, int(item_id)),
+                    "UPDATE arsenal_items SET name=?,description=?,tier=?,required_grade=?,active=?,resource_cost=?,data_cost=?,max_per_user=?,category=?,icon=? WHERE id=?",
+                    (name, description, tier, required_grade, int(bool(active)), resource_cost, data_cost, max_per_user, category, icon, int(item_id)),
                 )
                 return int(item_id)
+            if con.execute(
+                "SELECT 1 FROM arsenal_items WHERE LOWER(name)=LOWER(?)", (name,)
+            ).fetchone():
+                raise ValueError(f'An arsenal item named "{name}" already exists.')
             cur = con.execute(
-                "INSERT INTO arsenal_items(name,description,tier,required_grade,active,resource_cost,data_cost,max_per_user,created_by) VALUES(?,?,?,?,?,?,?,?,?) RETURNING id",
-                (name, description, tier, required_grade, int(bool(active)), resource_cost, data_cost, max_per_user, int(actor_id)),
+                "INSERT INTO arsenal_items(name,description,tier,required_grade,active,resource_cost,data_cost,max_per_user,created_by,category,icon,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
+                (name, description, tier, required_grade, int(bool(active)), resource_cost, data_cost, max_per_user, int(actor_id), category, icon, now_iso()),
             )
-            return int(cur.fetchone()[0])
+            new_id = int(cur.fetchone()[0])
+            if active:
+                # "What's new": every player hears about a new arsenal item.
+                for row in con.execute("SELECT id, role FROM users WHERE active=1").fetchall():
+                    if is_admin_role(row["role"]):
+                        continue
+                    con.execute(
+                        "INSERT INTO user_notifications(user_id,title,body,category,created_at) VALUES(?,?,?,?,?)",
+                        (int(row["id"]), f"NEW IN THE ARSENAL: {name}"[:180],
+                         f"{category} // tier {tier}. {description}"[:1000], "ARSENAL", now_iso()),
+                    )
+            return new_id
 
     def delete_arsenal_item(self, item_id, actor_id):
         item_id = int(item_id)
@@ -337,6 +372,17 @@ class OperationService:
                 "WHEN 'AGENTE CHEFE' THEN 4 WHEN 'ESPECIALISTA' THEN 5 WHEN 'SUPERINTENDENTE' THEN 6 ELSE 99 END,tier"
             ).fetchall()
 
+    def _grade_index(self, grade):
+        grade = str(grade or "").upper()
+        return self.CREDIT_GRADES.index(grade) if grade in self.CREDIT_GRADES else 0
+
+    def required_grade_for(self, item, tier_requirements):
+        """The grade an operator needs: the stricter of the item's own grade
+        and its tier's grade (the item card shows this same value)."""
+        tier_grade = tier_requirements.get(int(item["tier"] or 1), "RECRUTA")
+        own_grade = str(item["required_grade"] or "RECRUTA").upper()
+        return max((tier_grade, own_grade), key=self._grade_index)
+
     def arsenal_tier_grade_requirements(self):
         defaults = {1: "RECRUTA", 2: "AGENTE", 3: "AGENTE ESPECIAL", 4: "AGENTE CHEFE", 5: "ESPECIALISTA"}
         with self.db.connect() as con:
@@ -372,8 +418,8 @@ class OperationService:
         with self.db.connect() as con:
             return con.execute(
                 """SELECT i.id,i.name,i.description,i.tier,i.required_grade,i.resource_cost,i.data_cost,
-                          l.quantity FROM user_loadout l JOIN arsenal_items i ON i.id=l.item_id
-                   WHERE l.user_id=? ORDER BY i.tier,i.name""", (int(user_id),)
+                          i.category,l.quantity FROM user_loadout l JOIN arsenal_items i ON i.id=l.item_id
+                   WHERE l.user_id=? ORDER BY i.category,i.tier,i.name""", (int(user_id),)
             ).fetchall()
 
     def acquire_arsenal_item(self, user_id, item_id):
@@ -383,9 +429,9 @@ class OperationService:
             if not user or not user["active"] or not item:
                 raise ValueError("The operator or item is unavailable.")
             grade = str(user["credit_grade"]).upper()
-            required = self.arsenal_tier_grade_requirements().get(int(item["tier"]), "RECRUTA")
-            if self.CREDIT_GRADES.index(grade) < self.CREDIT_GRADES.index(required):
-                raise PermissionError(f"Tier {int(item['tier'])} requires credit grade {required}.")
+            required = self.required_grade_for(item, self.arsenal_tier_grade_requirements())
+            if self._grade_index(grade) < self._grade_index(required):
+                raise PermissionError(f"{item['name']} requires credit grade {required}.")
             con.execute("INSERT INTO user_economy(user_id,updated_at) VALUES(?,?) ON CONFLICT(user_id) DO NOTHING", (int(user_id), now_iso()))
             balances = con.execute("SELECT resources_balance,data_balance FROM user_economy WHERE user_id=?", (int(user_id),)).fetchone()
             rc, dc = int(item["resource_cost"]), int(item["data_cost"])
@@ -441,7 +487,9 @@ class OperationService:
             if not allowed:
                 raise PermissionError("You are not a member of this conversation.")
             if typing:
-                con.execute("INSERT INTO typing_presence(conversation_id,user_id,updated_at) VALUES(?,?,?) ON CONFLICT(conversation_id,user_id) DO UPDATE SET updated_at=excluded.updated_at", (int(conversation_id), int(user_id), now_iso()))
+                # UTC on purpose: typing_users compares these as text, and
+                # local offsets (Brazil vs Florida) made that comparison wrong.
+                con.execute("INSERT INTO typing_presence(conversation_id,user_id,updated_at) VALUES(?,?,?) ON CONFLICT(conversation_id,user_id) DO UPDATE SET updated_at=excluded.updated_at", (int(conversation_id), int(user_id), datetime.now(timezone.utc).isoformat(timespec="seconds")))
             else:
                 con.execute("DELETE FROM typing_presence WHERE conversation_id=? AND user_id=?", (int(conversation_id), int(user_id)))
 
@@ -451,7 +499,7 @@ class OperationService:
                 """SELECT u.display_name FROM typing_presence t JOIN users u ON u.id=t.user_id
                    JOIN conversation_members cm ON cm.user_id=t.user_id AND cm.conversation_id=t.conversation_id
                    WHERE t.conversation_id=? AND t.user_id<>? AND t.updated_at>=? ORDER BY lower(u.display_name)""",
-                (int(conversation_id), int(viewer_id), (datetime.now(timezone.utc) - timedelta(seconds=8)).astimezone().isoformat(timespec="seconds")),
+                (int(conversation_id), int(viewer_id), (datetime.now(timezone.utc) - timedelta(seconds=8)).isoformat(timespec="seconds")),
             ).fetchall()
 
     def list_plots(self, include_unrevealed=False, viewer_id=None):
@@ -616,16 +664,34 @@ class OperationService:
                     )
 
     def add_saved_color(self, name, color, actor_id):
+        """Save (or re-colour) a named palette colour.
+
+        Re-colouring an existing entry also repaints the plots that were
+        painted with its old colour, so the palette stays the source of truth.
+        """
         name, color = str(name).strip(), str(color).strip().upper()
         if not name or not re.fullmatch(r"#[0-9A-F]{6}", color):
             raise ValueError("Enter a palette name and a valid #RRGGBB color.")
         with self.db.connect() as con:
             self._admin(con, actor_id)
+            previous = con.execute(
+                "SELECT hex_color FROM operation_saved_colors WHERE LOWER(name)=LOWER(?)",
+                (name,),
+            ).fetchone()
             con.execute(
                 "INSERT INTO operation_saved_colors(name,hex_color,created_by) VALUES(?,?,?) "
                 "ON CONFLICT(name) DO UPDATE SET hex_color=excluded.hex_color",
                 (name, color, actor_id),
             )
+            recoloured = 0
+            old_color = str(previous["hex_color"]).upper() if previous else ""
+            if old_color and old_color != color:
+                recoloured = len(con.execute(
+                    "UPDATE map_plots SET custom_color=?, updated_at=? "
+                    "WHERE UPPER(custom_color)=? RETURNING id",
+                    (color, now_iso(), old_color),
+                ).fetchall())
+            return {"recoloured_plots": recoloured}
 
     def saved_colors(self):
         with self.db.connect() as con:
@@ -634,14 +700,33 @@ class OperationService:
             ).fetchall()
 
     def delete_saved_color(self, color_id, actor_id):
+        """Remove a palette colour; plots painted with it go back to normal.
+
+        Plots only fall back when no other palette entry still uses the same
+        colour. Returns how many plots were reset to their owner colour.
+        """
         with self.db.connect() as con:
             self._admin(con, actor_id)
             cursor = con.execute(
-                "DELETE FROM operation_saved_colors WHERE id=? RETURNING id",
+                "DELETE FROM operation_saved_colors WHERE id=? RETURNING hex_color",
                 (int(color_id),),
             )
-            if not cursor.fetchone():
+            deleted = cursor.fetchone()
+            if not deleted:
                 raise ValueError("Saved color not found.")
+            color = str(deleted["hex_color"]).upper()
+            still_saved = con.execute(
+                "SELECT 1 FROM operation_saved_colors WHERE UPPER(hex_color)=?",
+                (color,),
+            ).fetchone()
+            if still_saved:
+                return {"reset_plots": 0}
+            reset = con.execute(
+                "UPDATE map_plots SET custom_color=NULL, updated_at=? "
+                "WHERE UPPER(custom_color)=? RETURNING id",
+                (now_iso(), color),
+            ).fetchall()
+            return {"reset_plots": len(reset)}
 
     def enemy_registry(self):
         with self.db.connect() as con:
@@ -829,6 +914,27 @@ class OperationService:
             ).fetchall()
             if not preset:
                 raise ValueError("No standard loadout has been saved yet.")
+            # Re-equipping must not bring back items the GM has since
+            # deactivated or that the operator's grade no longer allows.
+            user = con.execute("SELECT credit_grade FROM users WHERE id=?", (int(user_id),)).fetchone()
+            grade = str(user["credit_grade"] if user else "RECRUTA").upper()
+            requirements = self.arsenal_tier_grade_requirements()
+            allowed = []
+            for row in preset:
+                item = con.execute(
+                    "SELECT tier,active FROM arsenal_items WHERE id=?", (int(row["item_id"]),)
+                ).fetchone()
+                if not item or not item["active"]:
+                    continue
+                required = requirements.get(int(item["tier"]), "RECRUTA")
+                if grade in self.CREDIT_GRADES and required in self.CREDIT_GRADES and (
+                    self.CREDIT_GRADES.index(grade) < self.CREDIT_GRADES.index(required)
+                ):
+                    continue
+                allowed.append(row)
+            if not allowed:
+                raise ValueError("None of the standard loadout items are available anymore.")
+            preset = allowed
             con.execute("DELETE FROM user_loadout WHERE user_id=?", (int(user_id),))
             for row in preset:
                 con.execute(
@@ -1317,11 +1423,15 @@ class OperationService:
                 ).fetchall()]
                 for linked_id in linked_ids:
                     con.execute("DELETE FROM conversation_members WHERE conversation_id=?", (linked_id,))
+                    OperationService._delete_message_children(
+                        con, "conversation_id=?", (linked_id,))
                     con.execute("DELETE FROM user_messages WHERE conversation_id=?", (linked_id,))
                 con.execute("DELETE FROM message_conversations WHERE squad_id=?", (squad_id,))
                 con.execute("DELETE FROM operation_squads WHERE id=?", (squad_id,))
             else:
                 con.execute("DELETE FROM conversation_members WHERE conversation_id=?", (int(conversation_id),))
+                OperationService._delete_message_children(
+                    con, "conversation_id=?", (int(conversation_id),))
                 con.execute("DELETE FROM user_messages WHERE conversation_id=?", (int(conversation_id),))
                 con.execute("DELETE FROM message_conversations WHERE id=?", (int(conversation_id),))
 
@@ -1376,29 +1486,126 @@ class OperationService:
                 (int(user_id), int(user_id), int(user_id)),
             ).fetchall()
 
+    @staticmethod
+    def _latest_visible_message_id(con, user_id):
+        return int(con.execute(
+            """SELECT COALESCE(MAX(m.id),0) FROM user_messages m
+               JOIN conversation_members cm ON cm.conversation_id=m.conversation_id
+               WHERE cm.user_id=?""",
+            (int(user_id),),
+        ).fetchone()[0] or 0)
+
+    def activity_snapshot(self, user_id):
+        """Cheap change detector for badges: 2 small queries, 1 connection.
+
+        Clients compare the ids with what they saw last and only download
+        lists when something actually changed.
+        """
+        with self.db.connect() as con:
+            latest_message = self._latest_visible_message_id(con, user_id)
+            row = con.execute(
+                """SELECT COALESCE(MAX(id),0) AS latest,
+                          COALESCE(SUM(CASE WHEN read_at IS NULL THEN 1 ELSE 0 END),0) AS unread
+                   FROM user_notifications WHERE user_id=?""",
+                (int(user_id),),
+            ).fetchone()
+            snapshot = {
+                "latest_message_id": latest_message,
+                "latest_notification_id": int(row["latest"] or 0),
+                "unread_notifications": int(row["unread"] or 0),
+                "live_battle": None,
+            }
+            try:
+                snapshot["live_battle"] = BattleService(self.db).live_battle_on(con, user_id)
+            except PermissionError:
+                pass
+            return snapshot
+
+    def message_poll(self, user_id, conversation_id=None, after_id=0, known_latest=None,
+                     known_reactions=None):
+        """Everything the open chat needs per tick, on one connection.
+
+        When nothing new exists anywhere (``known_latest`` unchanged) this is
+        just the change check plus the typing lookup.
+        """
+        user_id = int(user_id)
+        with self.db.connect() as con:
+            latest = self._latest_visible_message_id(con, user_id)
+            changed = known_latest is None or int(known_latest) != latest
+            result = {"latest_message_id": latest, "messages": [], "unread": None, "typing": [],
+                      "reactions_token": None, "reactions": None}
+            if conversation_id is not None:
+                conversation_id = int(conversation_id)
+                if not con.execute(
+                    "SELECT 1 FROM conversation_members WHERE conversation_id=? AND user_id=?",
+                    (conversation_id, user_id),
+                ).fetchone():
+                    raise PermissionError("You are not a member of this conversation.")
+                if changed:
+                    rows = con.execute(
+                        """SELECT m.id,m.sender_id,m.message_text,m.created_at,u.display_name
+                           FROM user_messages m JOIN users u ON u.id=m.sender_id
+                           WHERE m.conversation_id=? AND m.id>?
+                           ORDER BY m.id LIMIT 100""",
+                        (conversation_id, int(after_id)),
+                    ).fetchall()
+                    result["messages"] = self._decorate_messages(con, rows, user_id)
+                    if rows:
+                        con.execute(
+                            """INSERT INTO conversation_read_state(
+                                   conversation_id,user_id,last_read_message_id,updated_at)
+                               VALUES(?,?,?,?)
+                               ON CONFLICT(conversation_id,user_id) DO UPDATE SET
+                                   last_read_message_id=excluded.last_read_message_id,
+                                   updated_at=excluded.updated_at""",
+                            (conversation_id, user_id, int(rows[-1]["id"]), now_iso()),
+                        )
+                token = self._reactions_token(con, conversation_id)
+                result["reactions_token"] = token
+                if known_reactions is not None and token != known_reactions:
+                    recent = [int(row["id"]) for row in con.execute(
+                        "SELECT id FROM user_messages WHERE conversation_id=? ORDER BY id DESC LIMIT 300",
+                        (conversation_id,),
+                    ).fetchall()]
+                    result["reactions"] = self._reaction_summary(con, recent, user_id)
+                result["typing"] = con.execute(
+                    """SELECT u.display_name FROM typing_presence t JOIN users u ON u.id=t.user_id
+                       WHERE t.conversation_id=? AND t.user_id<>? AND t.updated_at>=?
+                       ORDER BY lower(u.display_name)""",
+                    (conversation_id, user_id,
+                     (datetime.now(timezone.utc) - timedelta(seconds=8)).isoformat(timespec="seconds")),
+                ).fetchall()
+            if changed:
+                result["unread"] = self._unread_summaries(con, user_id)
+            return result
+
     def conversation_unread_summaries(self, user_id):
         with self.db.connect() as con:
-            rows = con.execute(
-                """SELECT cm.conversation_id,COUNT(m.id) AS unread_count,
-                          MAX(m.created_at) AS latest_unread_at
-                   FROM conversation_members cm
-                   LEFT JOIN conversation_read_state rs
-                     ON rs.conversation_id=cm.conversation_id AND rs.user_id=cm.user_id
-                   LEFT JOIN user_messages m
-                     ON m.conversation_id=cm.conversation_id
-                    AND m.id>COALESCE(rs.last_read_message_id,0)
-                    AND m.sender_id<>cm.user_id
-                   WHERE cm.user_id=?
-                   GROUP BY cm.conversation_id""",
-                (int(user_id),),
-            ).fetchall()
-            return {
-                int(row["conversation_id"]): {
-                    "unread_count": int(row["unread_count"] or 0),
-                    "latest_unread_at": row["latest_unread_at"],
-                }
-                for row in rows
+            return self._unread_summaries(con, user_id)
+
+    @staticmethod
+    def _unread_summaries(con, user_id):
+        rows = con.execute(
+            """SELECT cm.conversation_id,COUNT(m.id) AS unread_count,
+                      MAX(m.created_at) AS latest_unread_at
+               FROM conversation_members cm
+               LEFT JOIN conversation_read_state rs
+                 ON rs.conversation_id=cm.conversation_id AND rs.user_id=cm.user_id
+               LEFT JOIN user_messages m
+                 ON m.conversation_id=cm.conversation_id
+                AND m.id>COALESCE(rs.last_read_message_id,0)
+                AND m.sender_id<>cm.user_id
+               WHERE cm.user_id=?
+               GROUP BY cm.conversation_id""",
+            (int(user_id),),
+        ).fetchall()
+        return {
+            int(row["conversation_id"]): {
+                "unread_count": int(row["unread_count"] or 0),
+                "latest_unread_at": row["latest_unread_at"],
             }
+            for row in rows
+        }
 
     def mark_conversation_read(self, conversation_id, user_id):
         with self.db.connect() as con:
@@ -1441,26 +1648,159 @@ class OperationService:
                 (int(conversation_id),),
             ).fetchall()
 
-    def send_message(self, conversation_id, sender_id, message):
-        message = str(message).strip()
-        if not message or len(message) > 4000:
+    @staticmethod
+    def _delete_message_children(con, where_sql, params):
+        """Attachments and reactions go before the messages they belong to."""
+        for table in ("message_attachments", "message_reactions"):
+            con.execute(
+                f"DELETE FROM {table} WHERE message_id IN (SELECT id FROM user_messages WHERE {where_sql})",
+                tuple(params),
+            )
+
+    def send_message(self, conversation_id, sender_id, message, attachments=()):
+        """Send text and/or up to 4 files (8 MB each). Returns the message id.
+
+        ``attachments`` items: file_name, mime_type, data_b64 and optionally
+        thumb_b64 (a small preview the chat shows without downloading)."""
+        message = str(message or "").strip()
+        attachments = list(attachments or [])
+        if len(attachments) > MAX_ATTACHMENTS:
+            raise ValueError(f"At most {MAX_ATTACHMENTS} files per message.")
+        if (not message and not attachments) or len(message) > 4000:
             raise ValueError("Messages must contain 1 to 4000 characters.")
+        cleaned = []
+        for item in attachments:
+            data_b64 = str(item.get("data_b64") or "")
+            size = len(data_b64) * 3 // 4
+            if not data_b64 or size > MAX_ATTACHMENT_BYTES:
+                raise ValueError("Each file must be under 8 MB.")
+            name = str(item.get("file_name") or "file").replace("\\", "/").split("/")[-1][:120] or "file"
+            cleaned.append((name, str(item.get("mime_type") or "application/octet-stream")[:100],
+                            int(item.get("size_bytes") or size), str(item.get("thumb_b64") or "")[:200_000],
+                            data_b64))
         with self.db.connect() as con:
             if not con.execute(
                 "SELECT 1 FROM conversation_members WHERE conversation_id=? AND user_id=?",
                 (int(conversation_id), int(sender_id)),
             ).fetchone():
                 raise PermissionError("You are not a member of this conversation.")
-            con.execute(
-                "INSERT INTO user_messages(conversation_id,sender_id,message_text,created_at) VALUES(?,?,?,?)",
+            message_id = int(con.execute(
+                "INSERT INTO user_messages(conversation_id,sender_id,message_text,created_at) VALUES(?,?,?,?) RETURNING id",
                 (int(conversation_id), int(sender_id), message, now_iso()),
-            )
+            ).fetchone()[0])
+            for name, mime, size, thumb, data_b64 in cleaned:
+                con.execute(
+                    "INSERT INTO message_attachments(message_id,file_name,mime_type,size_bytes,thumb_b64,data_b64,created_at) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (message_id, name, mime, size, thumb, data_b64, now_iso()),
+                )
+            preview = message[:240] or ("📎 " + ", ".join(entry[0] for entry in cleaned))[:240]
             sender = con.execute("SELECT display_name FROM users WHERE id=?", (int(sender_id),)).fetchone()
             for member in con.execute("SELECT user_id FROM conversation_members WHERE conversation_id=? AND user_id<>?", (int(conversation_id), int(sender_id))).fetchall():
                 con.execute(
                     "INSERT INTO user_notifications(user_id,title,body,category,created_at) VALUES(?,?,?,?,?)",
-                    (int(member["user_id"]), f"Message from {sender['display_name']}", message[:240], "MESSAGE", now_iso()),
+                    (int(member["user_id"]), f"Message from {sender['display_name']}", preview, "MESSAGE", now_iso()),
                 )
+            return message_id
+
+    @staticmethod
+    def _require_member(con, conversation_id, user_id):
+        if not con.execute(
+            "SELECT 1 FROM conversation_members WHERE conversation_id=? AND user_id=?",
+            (int(conversation_id), int(user_id)),
+        ).fetchone():
+            raise PermissionError("You are not a member of this conversation.")
+
+    @staticmethod
+    def _reaction_summary(con, message_ids, viewer_id):
+        """message_id -> [{emoji, count, mine, names}] for the given messages."""
+        ids = [int(value) for value in message_ids]
+        if not ids:
+            return {}
+        placeholders = ",".join("?" for _ in ids)
+        summary = {}
+        for row in con.execute(
+            f"""SELECT r.message_id, r.emoji, r.user_id, u.display_name FROM message_reactions r
+                JOIN users u ON u.id=r.user_id WHERE r.message_id IN ({placeholders})
+                ORDER BY r.created_at, r.user_id""",
+            ids,
+        ).fetchall():
+            entries = summary.setdefault(int(row["message_id"]), [])
+            entry = next((item for item in entries if item["emoji"] == row["emoji"]), None)
+            if entry is None:
+                entry = {"emoji": row["emoji"], "count": 0, "mine": False, "names": []}
+                entries.append(entry)
+            entry["count"] += 1
+            entry["names"].append(row["display_name"])
+            entry["mine"] = entry["mine"] or int(row["user_id"]) == int(viewer_id)
+        return summary
+
+    def _decorate_messages(self, con, rows, viewer_id):
+        """Plain dicts with their attachments (metadata + preview) and reactions."""
+        messages = [dict(row) for row in rows]
+        ids = [int(message["id"]) for message in messages]
+        attachments = {}
+        if ids:
+            placeholders = ",".join("?" for _ in ids)
+            for row in con.execute(
+                f"""SELECT id,message_id,file_name,mime_type,size_bytes,thumb_b64
+                    FROM message_attachments WHERE message_id IN ({placeholders}) ORDER BY id""",
+                ids,
+            ).fetchall():
+                attachments.setdefault(int(row["message_id"]), []).append(dict(row))
+        reactions = self._reaction_summary(con, ids, viewer_id)
+        for message in messages:
+            message["attachments"] = attachments.get(int(message["id"]), [])
+            message["reactions"] = reactions.get(int(message["id"]), [])
+        return messages
+
+    @staticmethod
+    def _reactions_token(con, conversation_id):
+        row = con.execute(
+            """SELECT COUNT(*) AS total, COALESCE(MAX(r.created_at),'') AS latest
+               FROM message_reactions r JOIN user_messages m ON m.id=r.message_id
+               WHERE m.conversation_id=?""",
+            (int(conversation_id),),
+        ).fetchone()
+        return f"{row['total']}:{row['latest']}"
+
+    def toggle_reaction(self, message_id, user_id, emoji):
+        """Add the reaction, or take it back when it is already yours."""
+        if emoji not in REACTIONS:
+            raise ValueError("Unknown reaction.")
+        with self.db.connect() as con:
+            row = con.execute("SELECT conversation_id FROM user_messages WHERE id=?", (int(message_id),)).fetchone()
+            if not row:
+                raise ValueError("That message no longer exists.")
+            self._require_member(con, row["conversation_id"], user_id)
+            exists = con.execute(
+                "SELECT 1 FROM message_reactions WHERE message_id=? AND user_id=? AND emoji=?",
+                (int(message_id), int(user_id), emoji),
+            ).fetchone()
+            if exists:
+                con.execute(
+                    "DELETE FROM message_reactions WHERE message_id=? AND user_id=? AND emoji=?",
+                    (int(message_id), int(user_id), emoji),
+                )
+            else:
+                con.execute(
+                    "INSERT INTO message_reactions(message_id,user_id,emoji,created_at) VALUES(?,?,?,?)",
+                    (int(message_id), int(user_id), emoji, now_iso()),
+                )
+            return self._reaction_summary(con, [message_id], user_id).get(int(message_id), [])
+
+    def attachment_data(self, attachment_id, user_id):
+        """The full file of one attachment (members of the chat only)."""
+        with self.db.connect() as con:
+            row = con.execute(
+                """SELECT a.file_name, a.mime_type, a.data_b64, m.conversation_id
+                   FROM message_attachments a JOIN user_messages m ON m.id=a.message_id WHERE a.id=?""",
+                (int(attachment_id),),
+            ).fetchone()
+            if not row:
+                raise ValueError("That file no longer exists.")
+            self._require_member(con, row["conversation_id"], user_id)
+            return {"file_name": row["file_name"], "mime_type": row["mime_type"], "data_b64": row["data_b64"]}
 
     def messages(self, conversation_id, user_id, limit=100):
         with self.db.connect() as con:
@@ -1469,12 +1809,13 @@ class OperationService:
                 (int(conversation_id), int(user_id)),
             ).fetchone():
                 raise PermissionError("You are not a member of this conversation.")
-            return con.execute(
+            rows = con.execute(
                 """SELECT m.id,m.sender_id,m.message_text,m.created_at,u.display_name
                    FROM user_messages m JOIN users u ON u.id=m.sender_id
                    WHERE m.conversation_id=? ORDER BY m.id DESC LIMIT ?""",
                 (int(conversation_id), max(1, min(int(limit), 300))),
             ).fetchall()[::-1]
+            return self._decorate_messages(con, rows, user_id)
 
     def messages_after(self, conversation_id, user_id, after_id):
         with self.db.connect() as con:
@@ -1483,25 +1824,23 @@ class OperationService:
                 (int(conversation_id), int(user_id)),
             ).fetchone():
                 raise PermissionError("You are not a member of this conversation.")
-            return con.execute(
+            rows = con.execute(
                 """SELECT m.id,m.sender_id,m.message_text,m.created_at,u.display_name
                    FROM user_messages m JOIN users u ON u.id=m.sender_id
                    WHERE m.conversation_id=? AND m.id>?
                    ORDER BY m.id LIMIT 100""",
                 (int(conversation_id), int(after_id)),
             ).fetchall()
+            return self._decorate_messages(con, rows, user_id)
 
     def purge_expired_messages(self):
         with self.db.connect() as con:
             if self.db.is_postgres:
-                con.execute(
-                    """DELETE FROM user_messages
-                       WHERE created_at::timestamptz < NOW() - INTERVAL '30 days'"""
-                )
+                expired = "created_at::timestamptz < NOW() - INTERVAL '30 days'"
             else:
-                con.execute(
-                    "DELETE FROM user_messages WHERE julianday(created_at)<julianday('now','-30 days')"
-                )
+                expired = "julianday(created_at)<julianday('now','-30 days')"
+            self._delete_message_children(con, expired, ())
+            con.execute(f"DELETE FROM user_messages WHERE {expired}")
 
     def active_operation(self, viewer_id=None):
         with self.db.connect() as con:
@@ -2018,8 +2357,11 @@ class OperationService:
                 "WHERE status='ACTIVE' RETURNING id",
                 (now_iso(),),
             )
-            if not cursor.fetchone():
+            closed = cursor.fetchone()
+            if not closed:
                 raise ValueError("There is no active operation.")
+            # Battles of this operation end with it (players lose the map).
+            BattleService.end_battles_for_operation(con, int(closed[0]))
             # Unspent player BP expires when the operation closes; GM-managed NPC reserves persist.
             con.execute("UPDATE operation_points SET balance=0 WHERE balance<>0")
 
@@ -2508,7 +2850,9 @@ class OperationService:
                        )""",
                     (plot["id"], operation_id, plot["id"]),
                 )
-            return {"success": bool(success), "cost": cost, "owner": "LSH" if action == "CONQUER" and success else plot["owner"]}
+            conquered = action == "CONQUER" and success
+            return {"success": bool(success), "cost": cost, "owner": "LSH" if conquered else plot["owner"],
+                    "plot_id": int(plot["id"]), "name": territory_name if conquered else plot["name"]}
 
     def complete_mission(self, plot_id, user_id, success=True, npc_id=None):
         """Administrators mark a reconned mission complete; this action spends no BP."""

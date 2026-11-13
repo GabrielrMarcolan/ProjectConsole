@@ -2,9 +2,14 @@
 setlocal EnableExtensions
 pushd "%~dp0" || exit /b 1
 
+rem Version this script builds. Keep in sync with BUILD in app\qt_main.py
+rem and AppVersion in LSH-Installer.iss (the version check enforces it).
+set "BUILD_VERSION=10.4.0"
+
 echo.
 echo ==========================================
 echo       LSH DATA BANK BUILD SYSTEM
+echo       Version %BUILD_VERSION%
 echo ==========================================
 echo.
 
@@ -28,7 +33,7 @@ if not exist "root.crt" (
 )
 
 echo [1/5] Checking app and installer versions...
-python check_version.py
+python check_version.py "%BUILD_VERSION%"
 if errorlevel 1 goto :failed
 
 echo.
@@ -86,7 +91,7 @@ echo.
 echo [5/5] Verifying output files...
 echo Application: dist\LSH.exe
 echo Installer:   dist\LSH-Setup.exe
-echo Version:     app and installer version check passed
+echo Version:     %BUILD_VERSION% (app and installer version check passed)
 
 echo.
 echo BUILD SUCCESS - both files were generated.

@@ -90,6 +90,62 @@ class OperationServiceTests(unittest.TestCase):
         self.assertIsNotNone(bound[0]["plot_id"])
         self.assertEqual(bound[0]["template_id"], template_id)
 
+    def test_deleting_palette_color_returns_plots_to_normal_color(self):
+        self.service.add_saved_color("Blood", "#aa1122", self.admin_id)
+        self.service.add_saved_color("Twin", "#00FF00", self.admin_id)
+        self.service.update_plot_details(self.plot_ids[0], "Base", "#AA1122", self.admin_id)
+        colors = {row["name"]: row["id"] for row in self.service.saved_colors()}
+        result = self.service.delete_saved_color(colors["Blood"], self.admin_id)
+        self.assertEqual(result["reset_plots"], 1)
+        plot = next(p for p in self.service.list_plots(True, self.admin_id) if p["id"] == self.plot_ids[0])
+        self.assertIsNone(plot["custom_color"])
+
+    def test_palette_color_shared_by_two_names_keeps_plots_painted(self):
+        self.service.add_saved_color("Blood", "#AA1122", self.admin_id)
+        self.service.add_saved_color("Crimson", "#AA1122", self.admin_id)
+        self.service.update_plot_details(self.plot_ids[0], "Base", "#AA1122", self.admin_id)
+        colors = {row["name"]: row["id"] for row in self.service.saved_colors()}
+        self.assertEqual(self.service.delete_saved_color(colors["Blood"], self.admin_id)["reset_plots"], 0)
+        plot = next(p for p in self.service.list_plots(True, self.admin_id) if p["id"] == self.plot_ids[0])
+        self.assertEqual(plot["custom_color"].upper(), "#AA1122")
+
+    def test_recolouring_a_palette_entry_repaints_its_plots(self):
+        self.service.add_saved_color("Blood", "#AA1122", self.admin_id)
+        self.service.update_plot_details(self.plot_ids[0], "Base", "#AA1122", self.admin_id)
+        result = self.service.add_saved_color("Blood", "#123456", self.admin_id)
+        self.assertEqual(result["recoloured_plots"], 1)
+        plot = next(p for p in self.service.list_plots(True, self.admin_id) if p["id"] == self.plot_ids[0])
+        self.assertEqual(plot["custom_color"].upper(), "#123456")
+
+    def test_typing_indicator_works_across_time_zones(self):
+        """Typing stamps are compared as text, so they must all be UTC.
+
+        A Brazil (UTC-3) typist used to look stale to a Florida (UTC-5)
+        viewer's freshness check and vice versa.
+        """
+        from datetime import datetime, timedelta, timezone
+
+        conversation_id = self.service.dm_conversation(self.player_id, self.admin_id)
+        brazil = timezone(timedelta(hours=-3))
+        real_datetime = datetime
+
+        class BrazilClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return real_datetime.now(tz or brazil)
+
+        with patch("app.operations.datetime", BrazilClock):
+            self.service.set_typing(conversation_id, self.player_id, True)
+        names = [row["display_name"] for row in self.service.typing_users(conversation_id, self.admin_id)]
+        self.assertEqual(names, ["Player One"])
+        with self.db.connect() as con:
+            stamp = con.execute(
+                "SELECT updated_at FROM typing_presence WHERE user_id=?", (self.player_id,)
+            ).fetchone()[0]
+        self.assertTrue(stamp.endswith("+00:00"), stamp)
+        self.service.set_typing(conversation_id, self.player_id, False)
+        self.assertEqual(self.service.typing_users(conversation_id, self.admin_id), [])
+
     def test_direct_message_conversation_includes_other_user_id_for_presence(self):
         conversation_id = self.service.dm_conversation(self.player_id, self.admin_id)
         rows = self.service.conversations(self.player_id)

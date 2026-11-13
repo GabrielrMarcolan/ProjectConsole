@@ -343,6 +343,9 @@
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\base64.py',
    'PYMODULE'),
+  ('battle',
+   'C:\\Users\\Atendimento 3\\Desktop\\ProjectConsole\\app\\battle.py',
+   'PYMODULE'),
   ('bisect',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\bisect.py',
@@ -434,6 +437,9 @@
   ('copy',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\copy.py',
+   'PYMODULE'),
+  ('crt_sounds',
+   'C:\\Users\\Atendimento 3\\Desktop\\ProjectConsole\\app\\crt_sounds.py',
    'PYMODULE'),
   ('csv',
    'C:\\Users\\Atendimento '
@@ -585,6 +591,9 @@
   ('email.utils',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\email\\utils.py',
+   'PYMODULE'),
+  ('fichas',
+   'C:\\Users\\Atendimento 3\\Desktop\\ProjectConsole\\app\\fichas.py',
    'PYMODULE'),
   ('fnmatch',
    'C:\\Users\\Atendimento '
@@ -1500,8 +1509,17 @@
   ('qt_auth',
    'C:\\Users\\Atendimento 3\\Desktop\\ProjectConsole\\app\\qt_auth.py',
    'PYMODULE'),
+  ('qt_fichas',
+   'C:\\Users\\Atendimento 3\\Desktop\\ProjectConsole\\app\\qt_fichas.py',
+   'PYMODULE'),
+  ('qt_icons',
+   'C:\\Users\\Atendimento 3\\Desktop\\ProjectConsole\\app\\qt_icons.py',
+   'PYMODULE'),
   ('qt_map',
    'C:\\Users\\Atendimento 3\\Desktop\\ProjectConsole\\app\\qt_map.py',
+   'PYMODULE'),
+  ('qt_session',
+   'C:\\Users\\Atendimento 3\\Desktop\\ProjectConsole\\app\\qt_session.py',
    'PYMODULE'),
   ('queue',
    'C:\\Users\\Atendimento '
@@ -2160,6 +2178,10 @@
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\tempfile.py',
    'PYMODULE'),
+  ('template_samples',
+   'C:\\Users\\Atendimento '
+   '3\\Desktop\\ProjectConsole\\app\\template_samples.py',
+   'PYMODULE'),
   ('textwrap',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\textwrap.py',
@@ -2319,6 +2341,10 @@
   ('uuid',
    'C:\\Users\\Atendimento '
    '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\uuid.py',
+   'PYMODULE'),
+  ('wave',
+   'C:\\Users\\Atendimento '
+   '3\\AppData\\Local\\Python\\pythoncore-3.15-64\\Lib\\wave.py',
    'PYMODULE'),
   ('webbrowser',
    'C:\\Users\\Atendimento '

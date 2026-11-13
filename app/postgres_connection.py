@@ -36,6 +36,9 @@ def load_app_preferences():
             "crt_intensity": 100, "crt_grain": 40,
             "crt_vignette": 50, "crt_chroma": 25, "crt_scanlines": 45,
             "crt_scanline_thickness": 1, "crt_text_chroma": 0,
+            "crt_curvature": 50,
+            "map_key_collapsed": False, "map_key_x": 0.0, "map_key_y": 0.0,
+            "crt_sound_power": False, "crt_sound_hum": False,
             "crt_palette": "Classic Green", "custom_themes": {},
         }
     try:
@@ -76,7 +79,7 @@ def load_app_preferences():
     for setting, default in (
         ("crt_grain", 40), ("crt_vignette", 50),
         ("crt_chroma", 25), ("crt_scanlines", 45),
-        ("crt_text_chroma", 0),
+        ("crt_text_chroma", 0), ("crt_curvature", 50),
     ):
         try:
             effect_levels[setting] = max(
@@ -101,7 +104,21 @@ def load_app_preferences():
         **effect_levels,
         "crt_palette": palette,
         "custom_themes": valid_custom_themes,
+        "map_key_collapsed": bool(values.get("map_key_collapsed", False)),
+        "crt_sound_power": bool(values.get("crt_sound_power", False)),
+        "crt_sound_hum": bool(values.get("crt_sound_hum", False)),
+        "map_key_x": _fraction(values.get("map_key_x", 0.0)),
+        "map_key_y": _fraction(values.get("map_key_y", 0.0)),
     }
+
+
+def _fraction(value):
+    """A 0..1 position fraction; anything invalid falls back to 0."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return min(1.0, max(0.0, number)) if number == number else 0.0
 
 
 def save_app_preferences(**updates):

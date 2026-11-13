@@ -26,7 +26,11 @@ def main() -> int:
     print(f"Application version: {app_version}")
     print(f"Installer version:   {setup_version}")
     if app_version != setup_version:
-        print("VERSION CHECK FAILED: update QT_BUILD in app/qt_main.py and AppVersion in LSH-Installer.iss to match.")
+        print("VERSION CHECK FAILED: update BUILD in app/qt_main.py and AppVersion in LSH-Installer.iss to match.")
+        return 1
+    expected = sys.argv[1] if len(sys.argv) > 1 else None
+    if expected and app_version != expected:
+        print(f"VERSION CHECK FAILED: build.bat builds {expected} but the app declares {app_version}.")
         return 1
     print("Version check passed.")
     return 0
