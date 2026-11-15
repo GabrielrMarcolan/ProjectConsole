@@ -70,6 +70,9 @@ class DatabaseMigrationTests(unittest.TestCase):
                 (18, "battle_sessions_and_member_index"),
                 (19, "character_sheets_battle_links_and_messenger_extras"),
                 (20, "battle_fog_movement_and_mission_link"),
+                (21, "battle_attacks_conditions_and_move_budget"),
+                (22, "conquest_names_arsenal_durability_and_grade_limits"),
+                (23, "research_tree_and_arsenal_prices"),
             ],
         )
         self.assertIn("custom_color", plot_columns)

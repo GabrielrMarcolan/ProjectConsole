@@ -22,9 +22,11 @@ GRID_LINE = QColor("#22392c")
 FOG_BRUSHES = ("FOG_REVEAL", "FOG_COVER")
 
 try:
-    from .battle import DEFAULT_SPEED, fog_of, movement_blockers, parse_cell, reachable_cells
+    from .battle import (DEFAULT_SPEED, area_cells, attack_cells, fog_of, movement_blockers, parse_cell,
+                         reachable_cells)
 except ImportError:
-    from battle import DEFAULT_SPEED, fog_of, movement_blockers, parse_cell, reachable_cells
+    from battle import (DEFAULT_SPEED, area_cells, attack_cells, fog_of, movement_blockers, parse_cell,
+                        reachable_cells)
 
 
 def _font(size, weight=QFont.Weight.Bold):
@@ -176,6 +178,7 @@ class BattleBoard(QGraphicsView):
     tilesPainted = Signal(list, str)
     pinContextRequested = Signal(object, QPoint)
     moveRejected = Signal(str)
+    aimChanged = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -205,6 +208,9 @@ class BattleBoard(QGraphicsView):
         self.fog = {"on": False, "revealed": set()}
         self._fog_items = {}
         self._range_items = []
+        self._attack_items = []
+        self.attack = None          # (pin_id, attack spec) drawn as a red area
+        self.aim = None             # cell an AREA attack is aimed at
         self.pins = []
         self.phase = "SETUP"
 
@@ -232,6 +238,7 @@ class BattleBoard(QGraphicsView):
         self._scene.clear()
         self.tokens, self._tile_items = {}, {}
         self._fog_items, self._range_items, self.pins = {}, [], []
+        self._attack_items = []
 
     def fit(self):
         self.fitInView(self._scene.sceneRect().adjusted(-8, -8, 8, 8), Qt.AspectRatioMode.KeepAspectRatio)
@@ -261,6 +268,7 @@ class BattleBoard(QGraphicsView):
         self._scene.clear()
         self.tokens, self._tile_items = {}, {}
         self._fog_items, self._range_items = {}, []
+        self._attack_items = []
         self._scene.setSceneRect(0, 0, self.cols * CELL, self.rows * CELL)
         floor = QGraphicsRectItem(0, 0, self.cols * CELL, self.rows * CELL)
         floor.setBrush(FLOOR)
@@ -298,6 +306,7 @@ class BattleBoard(QGraphicsView):
         if self.selected_pin not in self.tokens:
             self.selected_pin = None
         self._show_range()
+        self._show_attack()
 
     # ---------------------------------------------------------- fog / range
     def _paint_fog_item(self, x, y):
@@ -334,16 +343,108 @@ class BattleBoard(QGraphicsView):
             return current
         return None
 
+    @staticmethod
+    def move_budget(pin, on_turn):
+        """Blocks the pin may still walk: what's left of its turn, else its speed."""
+        speed = pin.get("move_speed")
+        speed = DEFAULT_SPEED if speed is None else int(speed)
+        if on_turn and pin.get("move_left") is not None:
+            return max(0, int(pin["move_left"]))
+        return speed
+
     def reach_for(self, pin):
-        origin = None
-        if pin["id"] == self.current_turn:
-            origin = parse_cell(pin.get("turn_origin"))
-        origin = origin or (int(pin["grid_x"]), int(pin["grid_y"]))
+        """(turn start cell, {cell: cost}) measured from where the pin is now,
+        with the blocks it has left (same rule as the server)."""
+        on_turn = pin["id"] == self.current_turn
+        start = parse_cell(pin.get("turn_origin")) if on_turn else None
+        here = (int(pin["grid_x"]), int(pin["grid_y"]))
         blockers, occupied = movement_blockers(self.pins, pin)
-        return origin, reachable_cells(
-            origin, int(pin.get("move_speed") or DEFAULT_SPEED), self.cols, self.rows,
+        return start or here, reachable_cells(
+            here, self.move_budget(pin, on_turn), self.cols, self.rows,
             self.tiles, blockers, occupied,
         )
+
+    # ------------------------------------------------------------- attack
+    def set_attack(self, pin_id, spec):
+        """Show (or clear with None) the cells an attack of ``pin_id`` reaches."""
+        attack = (pin_id, spec) if pin_id is not None and spec else None
+        if attack != self.attack:
+            self.aim = None  # another pin or die: aim again
+        self.attack = attack
+        self._show_attack()
+
+    def aiming(self):
+        """True while the chosen die is an area attack (clicks aim it)."""
+        return bool(self.attack and (self.attack[1] or {}).get("area"))
+
+    def area_hit(self):
+        """(cells, error) the aimed area covers right now."""
+        if not self.aiming():
+            return None, ""
+        pin = next((pin for pin in self.pins if pin["id"] == self.attack[0]), None)
+        if pin is None:
+            return None, ""
+        try:
+            return area_cells((int(pin["grid_x"]), int(pin["grid_y"])), self.attack[1], self.aim,
+                              self.cols, self.rows, self.tiles), ""
+        except ValueError as exc:
+            return None, str(exc)
+
+    def area_targets(self):
+        """Pins (not the attacker, not defeated) inside the aimed area."""
+        cells, _error = self.area_hit()
+        if not cells:
+            return []
+        return [pin for pin in self.pins if pin["id"] != self.attack[0] and pin.get("state") != "DEFEATED"
+                and (int(pin["grid_x"]), int(pin["grid_y"])) in cells]
+
+    def _aim_at(self, cell):
+        self.aim = cell
+        self._show_attack()
+        self.aimChanged.emit()
+
+    def attack_area(self, pin_id, spec):
+        pin = next((pin for pin in self.pins if pin["id"] == pin_id), None)
+        if pin is None or not spec:
+            return None
+        return attack_cells((int(pin["grid_x"]), int(pin["grid_y"])), spec, self.cols, self.rows, self.tiles)
+
+    def _show_attack(self):
+        for item in self._attack_items:
+            if item.scene() is self._scene:
+                self._scene.removeItem(item)
+        self._attack_items = []
+        if not self.attack:
+            return
+        cells = self.attack_area(*self.attack)
+        if not cells:
+            return
+        hit, _error = self.area_hit()
+        hit = hit or set()
+        fill = QColor("#ff4d4d")
+        fill.setAlpha(22 if self.aiming() else 46)
+        edge = QColor("#ff4d4d")
+        edge.setAlpha(90 if self.aiming() else 150)
+        pen = QPen(edge, 1, Qt.PenStyle.DotLine)
+        pen.setCosmetic(True)
+        strong = QColor("#ff4d4d")
+        strong.setAlpha(110)
+        strong_pen = QPen(QColor("#ff8a8a"), 1.5)
+        strong_pen.setCosmetic(True)
+        for (x, y) in cells | hit:
+            item = QGraphicsRectItem(x * CELL + 4, y * CELL + 4, CELL - 8, CELL - 8)
+            item.setBrush(strong if (x, y) in hit else fill)
+            item.setPen(strong_pen if (x, y) in hit else pen)
+            item.setZValue(2.6)
+            self._scene.addItem(item)
+            self._attack_items.append(item)
+        if self.aim is not None and self.attack[1].get("area") == "CIRCULO":
+            marker = QGraphicsRectItem(self.aim[0] * CELL + 1, self.aim[1] * CELL + 1, CELL - 2, CELL - 2)
+            marker.setBrush(Qt.BrushStyle.NoBrush)
+            marker.setPen(QPen(QColor("#ffffff"), 2, Qt.PenStyle.DashLine))
+            marker.setZValue(2.7)
+            self._scene.addItem(marker)
+            self._attack_items.append(marker)
 
     def _show_range(self):
         for item in self._range_items:
@@ -432,6 +533,15 @@ class BattleBoard(QGraphicsView):
             self._paint_at(point)
             event.accept()
             return
+        movable = pin_id is not None and self.can_move(self.tokens[pin_id].pin)
+        if self.aiming() and not (movable and pin_id == self.attack[0]):
+            # Area attack chosen: a click aims it (your own pin still drags).
+            # Clicks outside the reach select pins as usual.
+            cell = self.cell_at(point)
+            if cell is not None and cell in (self.attack_area(*self.attack) or set()):
+                self._aim_at(cell)
+                event.accept()
+                return
         self.select_pin(pin_id)
         self.pinSelected.emit(pin_id)
         if pin_id is not None and self.can_move(self.tokens[pin_id].pin):
@@ -461,7 +571,8 @@ class BattleBoard(QGraphicsView):
                 if pin_id != self.current_turn:
                     rejected = "WAIT FOR YOUR TURN TO MOVE"
                 elif cell not in self.reach_for(token.pin)[1]:
-                    rejected = f"TOO FAR // you move {int(token.pin.get('move_speed') or DEFAULT_SPEED)} cells per turn"
+                    left = self.move_budget(token.pin, True)
+                    rejected = f"TOO FAR // {left} of {int(token.pin.get('move_speed') or 0)} blocks left this turn"
             if rejected or cell is None or self.tiles.get(f"{cell[0]},{cell[1]}") == "WALL":
                 token.setPos(self.cell_center(*start))
                 if rejected:
@@ -469,11 +580,17 @@ class BattleBoard(QGraphicsView):
             else:
                 token.setPos(self.cell_center(*cell))
                 if cell != start:
+                    cost = self.reach_for(token.pin)[1].get(cell)
                     token.pin["grid_x"], token.pin["grid_y"] = cell
                     for pin in self.pins:
                         if pin["id"] == pin_id:
                             pin["grid_x"], pin["grid_y"] = cell
+                            if cost is not None and pin_id == self.current_turn:
+                                # Spend the blocks right away; the server confirms.
+                                pin["move_left"] = max(0, self.move_budget(pin, True) - int(cost))
+                                token.pin["move_left"] = pin["move_left"]
                     self._show_range()
+                    self._show_attack()
                     self.pinMoved.emit(pin_id, cell[0], cell[1])
         elif self._painted:
             cells, self._painted = self._painted, []

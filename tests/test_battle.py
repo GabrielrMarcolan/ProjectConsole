@@ -10,6 +10,9 @@ from app.database import LSHDatabase
 from app.fichas import SheetService
 from app.operations import OperationService
 
+# These fixtures start operations on bare maps with no Mission Bank.
+OperationService.require_mission = False
+
 
 class _Dice:
     """Deterministic dice: returns the queued values in order."""
@@ -166,7 +169,7 @@ class BattleServiceTests(unittest.TestCase):
         battle.next_turn(self.session, self.gm)
         battle.next_turn(self.session, self.gm)  # round 2: ATORDOADO expires
         pin = next(p for p in battle.session_state(self.session, self.gm)["pins"] if p["id"] == a)
-        self.assertEqual(pin["conditions"], [{"name": "PROTEGIDO", "rounds": None}])
+        self.assertEqual([(c["name"], c["rounds"]) for c in pin["conditions"]], [("PROTEGIDO", None)])
         self.assertIn("ATORDOADO ended", " ".join(battle.session_state(self.session, self.gm)["session"]["log"]))
         self.assertEqual(clean_conditions(["x", {"name": " ", "rounds": 2}]), [{"name": "X", "rounds": None}])
 
@@ -334,10 +337,12 @@ class BattleUpgradeTests(FichaBattleIntegrationTests):
 
     def test_players_move_on_their_turn_within_range(self):
         pin, enemy = self.live()
-        self.battle.move_pin(pin, 6, 0, self.raiva)           # 6 cells: allowed
-        self.battle.move_pin(pin, 5, 5, self.raiva)           # still measured from the turn start
+        self.battle.move_pin(pin, 3, 2, self.raiva)           # 3 of 5 blocks (around the Thug)
+        mine = next(p for p in self.battle.session_state(self.session, self.raiva)["pins"] if p["id"] == pin)
+        self.assertEqual((mine["move_speed"], mine["move_left"]), (5, 2))
+        self.battle.move_pin(pin, 5, 2, self.raiva)           # the last 2 blocks
         with self.assertRaisesRegex(ValueError, "Too far"):
-            self.battle.move_pin(pin, 7, 7, self.raiva)
+            self.battle.move_pin(pin, 6, 2, self.raiva)       # budget used up
         self.battle.move_pin(pin, 9, 7, self.gm)              # the GM is never limited
         self.battle.next_turn(self.session, self.gm)          # Thug's turn now
         with self.assertRaisesRegex(PermissionError, "turn"):
@@ -365,7 +370,17 @@ class BattleUpgradeTests(FichaBattleIntegrationTests):
         with self.assertRaisesRegex(ValueError, "custom dice"):
             self.battle.damage_roll(pin, "vigor", enemy, self.raiva)
         roll = self.battle.damage_roll(pin, "fogo", enemy, self.raiva)  # 2d3 -> 3 + 2
-        self.assertEqual((roll["total"], roll["state"]), (5, "HURT"))
+        self.assertTrue(roll["pending"])                      # waits for the GM
+        self.assertEqual(roll["total"], 5)
+        gm_state = self.battle.session_state(self.session, self.gm)
+        self.assertEqual(next(p for p in gm_state["pins"] if p["id"] == enemy)["hp"], 20)
+        self.assertEqual([r["target_name"] for r in gm_state["requests"]], ["Thug"])
+        self.assertEqual(len(self.battle.session_state(self.session, self.raiva)["requests"]), 1)
+        with self.assertRaises(PermissionError):
+            self.battle.resolve_damage_request(roll["request_id"], True, self.raiva)
+        self.assertEqual(self.battle.resolve_damage_request(roll["request_id"], True, self.gm), "HURT")
+        with self.assertRaisesRegex(ValueError, "already"):
+            self.battle.resolve_damage_request(roll["request_id"], False, self.gm)
         gm_view = next(p for p in self.battle.session_state(self.session, self.gm)["pins"] if p["id"] == enemy)
         self.assertEqual(gm_view["hp"], 15)
         events = self.battle.claim_events(self.gm)
@@ -375,11 +390,12 @@ class BattleUpgradeTests(FichaBattleIntegrationTests):
 
     def test_fog_hides_enemies_and_rooms_from_players(self):
         pin, enemy = self.live()
-        self.battle.set_tiles(self.session, [[4, 4]], "WALL", self.gm)
+        self.battle.move_pin(enemy, 9, 7, self.gm)           # out of the player's sight
+        self.battle.set_tiles(self.session, [[7, 6]], "WALL", self.gm)
         self.battle.set_fog(self.session, self.gm, on=True)
         names = [p["name"] for p in self.battle.session_state(self.session, self.raiva)["pins"]]
         self.assertEqual(names, ["Raiva"])                    # the player always sees themself
-        self.assertEqual(self.battle.session_state(self.session, self.raiva)["session"]["tiles"], {})
+        self.assertNotIn("7,6", self.battle.session_state(self.session, self.raiva)["session"]["tiles"])
         self.assertIn("Thug", [p["name"] for p in self.battle.session_state(self.session, self.gm)["pins"]])
         gm_state = self.battle.session_state(self.session, self.gm)
         self.assertNotIn("Thug", [p["name"] for p in players_view(gm_state)["pins"]])
@@ -387,7 +403,7 @@ class BattleUpgradeTests(FichaBattleIntegrationTests):
         self.battle.set_fog(self.session, self.gm, cells=[[thug["grid_x"], thug["grid_y"]]])
         self.assertIn("Thug", [p["name"] for p in self.battle.session_state(self.session, self.raiva)["pins"]])
         self.battle.set_fog(self.session, self.gm, everything=True)
-        self.assertEqual(self.battle.session_state(self.session, self.raiva)["session"]["tiles"], {"4,4": "WALL"})
+        self.assertEqual(self.battle.session_state(self.session, self.raiva)["session"]["tiles"], {"7,6": "WALL"})
         with self.assertRaises(PermissionError):
             self.battle.set_fog(self.session, self.raiva, on=False)
 

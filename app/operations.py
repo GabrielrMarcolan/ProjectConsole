@@ -11,11 +11,16 @@ from datetime import datetime, timezone, timedelta
 if __package__:
     from .database import is_admin_role
     from .battle import BattleService
+    from .migrations import suggested_arsenal_price
+    from .research import advance_research
 else:
     from database import is_admin_role
     from battle import BattleService
+    from migrations import suggested_arsenal_price
+    from research import advance_research
 
 MAP_WIDTH = 1374
+_ROMAN = {1: "I", 2: "II", 3: "III", 4: "IV", 5: "V"}
 REACTIONS = ("👍", "❤️", "😂", "😮", "😢", "🔥", "🎲", "💀")
 MAX_ATTACHMENTS = 4
 MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
@@ -164,6 +169,10 @@ def plots_are_adjacent(first, second, tolerance=7):
 
 
 class OperationService:
+    # START OPERATION refuses when no mission could be placed. Old test
+    # fixtures start operations on bare maps and switch this off.
+    require_mission = True
+
     def __init__(self, database):
         self.db = database
 
@@ -276,7 +285,9 @@ class OperationService:
 
     def save_arsenal_item(self, name, description, tier, required_grade, active,
                           resource_cost, data_cost, max_per_user, actor_id, item_id=None,
-                          category=None, icon=None):
+                          category=None, icon=None, durability_ops=None):
+        """``durability_ops``: operations the item lasts once acquired
+        (0 = forever; None keeps the item's current value)."""
         name, description = str(name).strip(), str(description).strip()
         icon = str(icon or "").strip().lower()[:20]
         category = str(category or "UTILIDADES").strip().upper()
@@ -291,6 +302,10 @@ class OperationService:
         required_grade = self.arsenal_tier_grade_requirements()[tier]
         if min(resource_cost, data_cost) < 0 or max_per_user < 1:
             raise ValueError("Costs cannot be negative and per-user limit must be at least 1.")
+        if durability_ops is not None:
+            durability_ops = int(durability_ops)
+            if not 0 <= durability_ops <= 99:
+                raise ValueError("Durability must be 0 (forever) to 99 operations.")
         with self.db.connect() as con:
             self._admin(con, actor_id)
             if item_id:
@@ -304,6 +319,17 @@ class OperationService:
                     "UPDATE arsenal_items SET name=?,description=?,tier=?,required_grade=?,active=?,resource_cost=?,data_cost=?,max_per_user=?,category=?,icon=? WHERE id=?",
                     (name, description, tier, required_grade, int(bool(active)), resource_cost, data_cost, max_per_user, category, icon, int(item_id)),
                 )
+                if durability_ops is not None:
+                    con.execute("UPDATE arsenal_items SET durability_ops=? WHERE id=?", (durability_ops, int(item_id)))
+                    # Forever now = held copies stop wearing out; a new limit
+                    # starts counting for copies that had none.
+                    if durability_ops == 0:
+                        con.execute("UPDATE user_loadout SET ops_left=NULL WHERE item_id=?", (int(item_id),))
+                    else:
+                        con.execute(
+                            "UPDATE user_loadout SET ops_left=? WHERE item_id=? AND (ops_left IS NULL OR ops_left>?)",
+                            (durability_ops, int(item_id), durability_ops),
+                        )
                 return int(item_id)
             if con.execute(
                 "SELECT 1 FROM arsenal_items WHERE LOWER(name)=LOWER(?)", (name,)
@@ -314,6 +340,8 @@ class OperationService:
                 (name, description, tier, required_grade, int(bool(active)), resource_cost, data_cost, max_per_user, int(actor_id), category, icon, now_iso()),
             )
             new_id = int(cur.fetchone()[0])
+            if durability_ops:
+                con.execute("UPDATE arsenal_items SET durability_ops=? WHERE id=?", (durability_ops, new_id))
             if active:
                 # "What's new": every player hears about a new arsenal item.
                 for row in con.execute("SELECT id, role FROM users WHERE active=1").fetchall():
@@ -403,22 +431,77 @@ class OperationService:
             con.execute("UPDATE arsenal_items SET required_grade=? WHERE tier=?", (required_grade, tier))
 
     def set_arsenal_grade_tier_limit(self, credit_grade, tier, max_items, actor_id):
-        credit_grade, tier, max_items = str(credit_grade).upper().strip(), int(tier), int(max_items)
-        if credit_grade not in self.CREDIT_GRADES or tier not in range(1, 6) or not 0 <= max_items <= 50:
+        """How many items of ``tier`` a grade may hold at once; ``None`` =
+        no limit."""
+        credit_grade, tier = str(credit_grade).upper().strip(), int(tier)
+        max_items = None if max_items is None or int(max_items) < 0 else int(max_items)
+        if credit_grade not in self.CREDIT_GRADES or tier not in range(1, 6) or (
+                max_items is not None and max_items > 50):
             raise ValueError("Choose a valid credit grade, Tier I–V, and limit from 0–50.")
         with self.db.connect() as con:
             self._admin(con, actor_id)
+            if max_items is None:
+                con.execute("DELETE FROM arsenal_grade_tier_limits WHERE credit_grade=? AND tier=?",
+                            (credit_grade, tier))
+                return
             con.execute(
                 "INSERT INTO arsenal_grade_tier_limits(credit_grade,tier,max_items,updated_by,updated_at) VALUES(?,?,?,?,?) "
                 "ON CONFLICT(credit_grade,tier) DO UPDATE SET max_items=excluded.max_items,updated_by=excluded.updated_by,updated_at=excluded.updated_at",
                 (credit_grade, tier, max_items, int(actor_id), now_iso()),
             )
 
+    def grade_limits(self, grade):
+        """{tier: max items held at once} for a credit grade; a tier that is
+        not listed has no limit."""
+        with self.db.connect() as con:
+            return self._grade_caps(con, grade)
+
+    @staticmethod
+    def _grade_caps(con, grade):
+        return {
+            int(row["tier"]): int(row["max_items"]) for row in con.execute(
+                "SELECT tier,max_items FROM arsenal_grade_tier_limits WHERE credit_grade=?",
+                (str(grade or "").upper(),),
+            ).fetchall()
+        }
+
+    @staticmethod
+    def _tier_usage(con, user_id):
+        usage = {}
+        for row in con.execute(
+            "SELECT i.tier,l.quantity FROM user_loadout l JOIN arsenal_items i ON i.id=l.item_id WHERE l.user_id=?",
+            (int(user_id),),
+        ).fetchall():
+            usage[int(row["tier"])] = usage.get(int(row["tier"]), 0) + int(row["quantity"])
+        return usage
+
+    def arsenal_limits_for(self, user_id):
+        """{'grade', 'caps': {tier: max}, 'used': {tier: held}} for the
+        ARSENAL page (why an item is locked)."""
+        with self.db.connect() as con:
+            user = con.execute("SELECT credit_grade FROM users WHERE id=?", (int(user_id),)).fetchone()
+            grade = str(user["credit_grade"] if user else "RECRUTA").upper()
+            return {"grade": grade, "caps": self._grade_caps(con, grade), "used": self._tier_usage(con, user_id)}
+
+    @staticmethod
+    def tier_limit_reason(tier, grade, caps, used):
+        """'' when one more item of ``tier`` fits, else the reason."""
+        tier = int(tier or 1)
+        if tier not in caps:
+            return ""
+        cap, held = int(caps[tier]), int(used.get(tier, 0))
+        if held < cap:
+            return ""
+        if cap == 0:
+            return f"{grade} CAN'T HOLD RAMIFICAÇÃO {_ROMAN.get(tier, tier)} ITEMS"
+        return f"RAMIFICAÇÃO {_ROMAN.get(tier, tier)} FULL ({held}/{cap} FOR {grade})"
+
     def user_loadout(self, user_id):
         with self.db.connect() as con:
             return con.execute(
                 """SELECT i.id,i.name,i.description,i.tier,i.required_grade,i.resource_cost,i.data_cost,
-                          i.category,l.quantity FROM user_loadout l JOIN arsenal_items i ON i.id=l.item_id
+                          i.category,i.icon,i.durability_ops,l.quantity,l.ops_left
+                   FROM user_loadout l JOIN arsenal_items i ON i.id=l.item_id
                    WHERE l.user_id=? ORDER BY i.category,i.tier,i.name""", (int(user_id),)
             ).fetchall()
 
@@ -432,15 +515,23 @@ class OperationService:
             required = self.required_grade_for(item, self.arsenal_tier_grade_requirements())
             if self._grade_index(grade) < self._grade_index(required):
                 raise PermissionError(f"{item['name']} requires credit grade {required}.")
+            reason = self.tier_limit_reason(
+                item["tier"], grade, self._grade_caps(con, grade), self._tier_usage(con, user_id)
+            )
+            if reason:
+                raise PermissionError(f"{item['name']}: {reason}. Remove an item of that tier first.")
             con.execute("INSERT INTO user_economy(user_id,updated_at) VALUES(?,?) ON CONFLICT(user_id) DO NOTHING", (int(user_id), now_iso()))
             balances = con.execute("SELECT resources_balance,data_balance FROM user_economy WHERE user_id=?", (int(user_id),)).fetchone()
             rc, dc = int(item["resource_cost"]), int(item["data_cost"])
             if int(balances["resources_balance"]) < rc or int(balances["data_balance"]) < dc:
                 raise ValueError("Insufficient Resources or Data for this item.")
             con.execute("UPDATE user_economy SET resources_balance=resources_balance-?,data_balance=data_balance-?,updated_at=? WHERE user_id=?", (rc, dc, now_iso(), int(user_id)))
+            ops = int(item["durability_ops"] or 0) or None
             con.execute(
-                "INSERT INTO user_loadout(user_id,item_id,quantity,updated_at) VALUES(?,?,1,?) ON CONFLICT(user_id,item_id) DO UPDATE SET quantity=user_loadout.quantity+1,updated_at=excluded.updated_at",
-                (int(user_id), int(item_id), now_iso()),
+                "INSERT INTO user_loadout(user_id,item_id,quantity,updated_at,ops_left) VALUES(?,?,1,?,?) "
+                "ON CONFLICT(user_id,item_id) DO UPDATE SET quantity=user_loadout.quantity+1,"
+                "updated_at=excluded.updated_at,ops_left=COALESCE(user_loadout.ops_left,excluded.ops_left)",
+                (int(user_id), int(item_id), now_iso(), ops),
             )
             for currency, amount in (("RESOURCES", -rc), ("DATA", -dc)):
                 if amount:
@@ -934,14 +1025,23 @@ class OperationService:
                 allowed.append(row)
             if not allowed:
                 raise ValueError("None of the standard loadout items are available anymore.")
-            preset = allowed
-            con.execute("DELETE FROM user_loadout WHERE user_id=?", (int(user_id),))
-            for row in preset:
-                con.execute(
-                    "INSERT INTO user_loadout(user_id,item_id,quantity,updated_at) VALUES(?,?,?,?)",
-                    (int(user_id), int(row["item_id"]), int(row["quantity"]), now_iso()),
-                )
-            return len(preset)
+        # Items wear out now (durability), so re-equipping can't hand them
+        # out for free: what you still hold stays, what's missing is bought
+        # like ACQUIRE (cost, grade, tier limits).
+        held = {int(row["id"]): int(row["quantity"]) for row in self.user_loadout(user_id)}
+        bought, skipped = 0, []
+        for row in allowed:
+            missing = int(row["quantity"]) - held.get(int(row["item_id"]), 0)
+            for _copy in range(max(0, missing)):
+                try:
+                    self.acquire_arsenal_item(user_id, int(row["item_id"]))
+                    bought += 1
+                except (ValueError, PermissionError) as exc:
+                    skipped.append(str(exc))
+                    break
+        if not bought and skipped:
+            raise ValueError(skipped[0])
+        return bought
 
     def create_plot(self, name, points, actor_id):
         name = str(name).strip()
@@ -2292,6 +2392,12 @@ class OperationService:
                        ORDER BY b.id"""
                 ).fetchall()
                 manual_template = random.choice(manual_candidates) if manual_candidates else None
+            if self.require_mission and auto_mission_id is None and not con.execute(
+                "SELECT 1 FROM map_missions WHERE active=1 AND completed_at IS NULL LIMIT 1"
+            ).fetchone():
+                # An operation is played around its mission: without one there is
+                # nothing to recon, conquer or battle. Everything above rolls back.
+                raise ValueError(self._no_mission_reason(con))
             stored_manual_template_id = int(manual_template["id"]) if manual_template else None
             con.execute("UPDATE operations SET manual_mission_template_id=? WHERE id=?",
                         (stored_manual_template_id, operation_id))
@@ -2306,6 +2412,29 @@ class OperationService:
                     (operation_id, auto_mission_id, actor_id),
                 )
             return operation_id
+
+    @staticmethod
+    def _no_mission_reason(con):
+        if not con.execute("SELECT 1 FROM operation_mission_bank WHERE archived_at IS NULL LIMIT 1").fetchone():
+            return ("No missions: the Mission Bank is empty. Create one (OPERATIONS > MISSION BANK > NEW) "
+                    "before starting an operation.")
+        return ("No mission can be placed: every Mission Bank entry is already on the map or archived, "
+                "or no neutral plot borders LSH territory. Add a mission or free a plot first.")
+
+    def operation_start_blocker(self):
+        """Why START OPERATION can't run right now (None = it can)."""
+        with self.db.connect() as con:
+            if con.execute("SELECT 1 FROM operations WHERE status='ACTIVE'").fetchone():
+                return "Close the active operation before starting another."
+            if con.execute(
+                "SELECT 1 FROM map_missions WHERE active=1 AND completed_at IS NULL LIMIT 1"
+            ).fetchone() or con.execute(
+                """SELECT 1 FROM operation_mission_bank b WHERE b.archived_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM map_missions m WHERE m.template_id=b.id AND m.active=1)
+                   LIMIT 1"""
+            ).fetchone():
+                return None
+            return self._no_mission_reason(con)
 
     def operation_economy_summary(self, operation_id):
         with self.db.connect() as con:
@@ -2362,8 +2491,45 @@ class OperationService:
                 raise ValueError("There is no active operation.")
             # Battles of this operation end with it (players lose the map).
             BattleService.end_battles_for_operation(con, int(closed[0]))
+            self._wear_loadouts(con, int(closed[0]))
+            # The lab works between sessions: running research moves one step.
+            advance_research(con)
             # Unspent player BP expires when the operation closes; GM-managed NPC reserves persist.
             con.execute("UPDATE operation_points SET balance=0 WHERE balance<>0")
+
+    @staticmethod
+    def _wear_loadouts(con, operation_id):
+        """Everyone who took part in the operation used their kit once: items
+        with a durability lose one operation; at 0 one copy breaks."""
+        attendees = [int(row["user_id"]) for row in con.execute(
+            "SELECT user_id FROM operation_attendees WHERE operation_id=?", (int(operation_id),)
+        ).fetchall()]
+        for user_id in attendees:
+            broken = []
+            for row in con.execute(
+                """SELECT l.item_id,l.quantity,l.ops_left,i.name,i.durability_ops
+                   FROM user_loadout l JOIN arsenal_items i ON i.id=l.item_id
+                   WHERE l.user_id=? AND l.ops_left IS NOT NULL""", (user_id,),
+            ).fetchall():
+                left = int(row["ops_left"]) - 1
+                if left > 0:
+                    con.execute("UPDATE user_loadout SET ops_left=?,updated_at=? WHERE user_id=? AND item_id=?",
+                                (left, now_iso(), user_id, int(row["item_id"])))
+                    continue
+                broken.append(row["name"])
+                if int(row["quantity"]) > 1:
+                    con.execute(
+                        "UPDATE user_loadout SET quantity=quantity-1,ops_left=?,updated_at=? WHERE user_id=? AND item_id=?",
+                        (int(row["durability_ops"] or 0) or None, now_iso(), user_id, int(row["item_id"])),
+                    )
+                else:
+                    con.execute("DELETE FROM user_loadout WHERE user_id=? AND item_id=?", (user_id, int(row["item_id"])))
+            if broken:
+                con.execute(
+                    "INSERT INTO user_notifications(user_id,title,body,category,created_at) VALUES(?,?,?,?,?)",
+                    (user_id, "Arsenal items worn out",
+                     ("Used up in the last operation: " + ", ".join(broken))[:1000], "ARSENAL", now_iso()),
+                )
 
     def point_balances(self, viewer_id=None):
         """List player BP while keeping MOON hidden except to the MOON operator."""
@@ -2775,7 +2941,7 @@ class OperationService:
             mission = None
             if action == "CONQUER":
                 mission = con.execute(
-                    """SELECT id,title,completed_at FROM map_missions
+                    """SELECT id,title,completed_at,territory_name FROM map_missions
                        WHERE plot_id=? AND active=1 ORDER BY id DESC LIMIT 1""",
                     (plot["id"],),
                 ).fetchone()
@@ -2828,7 +2994,12 @@ class OperationService:
                     con, operation_id, user_id, plot["id"], action, cost, details,
                 )
             if action == "CONQUER" and success:
-                territory_name = mission["title"] if mission else plot["name"]
+                chosen = mission["territory_name"] if mission else None
+                if chosen is None:
+                    territory_name = mission["title"] if mission else plot["name"]
+                else:
+                    # The GM chose it when completing the mission ('' = keep).
+                    territory_name = chosen or plot["name"]
                 duplicate = con.execute(
                     "SELECT 1 FROM map_plots WHERE LOWER(name)=LOWER(?) AND id<>?",
                     (territory_name, plot["id"]),
@@ -2854,8 +3025,14 @@ class OperationService:
             return {"success": bool(success), "cost": cost, "owner": "LSH" if conquered else plot["owner"],
                     "plot_id": int(plot["id"]), "name": territory_name if conquered else plot["name"]}
 
-    def complete_mission(self, plot_id, user_id, success=True, npc_id=None):
-        """Administrators mark a reconned mission complete; this action spends no BP."""
+    def complete_mission(self, plot_id, user_id, success=True, npc_id=None, territory_name=None):
+        """Administrators mark a reconned mission complete; this action spends no BP.
+        ``territory_name``: what the plot is called once LSH conquers it
+        ('' = keep the plot's name, None = the mission title)."""
+        if territory_name is not None:
+            territory_name = " ".join(str(territory_name).split())
+            if len(territory_name) > 100:
+                raise ValueError("The plot name can have at most 100 characters.")
         with self.db.connect() as con:
             self._admin(con, user_id)
             operation = con.execute("SELECT id FROM operations WHERE status='ACTIVE'").fetchone()
@@ -2889,9 +3066,9 @@ class OperationService:
             if success:
                 completed_at = now_iso()
                 cursor = con.execute(
-                    """UPDATE map_missions SET completed_at=?,completed_by=?
+                    """UPDATE map_missions SET completed_at=?,completed_by=?,territory_name=?
                        WHERE id=? AND completed_at IS NULL RETURNING id""",
-                    (completed_at, int(user_id), mission["id"]),
+                    (completed_at, int(user_id), territory_name, mission["id"]),
                 )
                 if not cursor.fetchone():
                     raise ValueError("This mission was completed by another participant.")

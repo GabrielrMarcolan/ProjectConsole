@@ -11,6 +11,9 @@ from app.database import LSHDatabase
 from app.fichas import SheetService
 from app.operations import OperationService
 
+# These fixtures start operations on bare maps with no Mission Bank.
+OperationService.require_mission = False
+
 BRIDGE = Path(__file__).resolve().parents[2] / "discord-bot" / "lsh_bridge.py"
 
 
@@ -33,11 +36,40 @@ class DiscordBridgeTests(unittest.TestCase):
         self.gm = self.db.create_user("gm", "GM", "secure-password-123", rank="AGENTE", role="ADMIN", clearance=5)
         self.player = self.db.create_user("p", "Player", "secure-password-456", rank="AGENTE")
         self.battle = BattleService(self.db, rng=_Dice(9, 14))
-        # Point the bridge at the temp database instead of the real one.
+        # Point the bridge at the temp database and temp files instead of the
+        # real ones (its fichas.json mirror must never touch the bot's file).
+        self.bridge.FICHAS_FILE = Path(self.temp.name) / "fichas.json"
+        self.bridge.PENDING_FILE = Path(self.temp.name) / "fichas.pending"
         self.bridge._state.update(tried=True, db=self.db, sheets=SheetService(self.db), battle=self.battle)
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_fichas_json_mirrors_the_database_and_offline_edits_are_pushed(self):
+        import json
+        ficha = {"dono": 42, "atributos": {"vigor": 1, "tecnica": 0, "mente": 0, "nucleo": 1},
+                 "vida": 20, "vida_atual": 20, "forca_vontade": 10, "forca_vontade_atual": 10}
+        self.bridge.save_fichas({"Kai": ficha})
+        mirrored = json.loads(self.bridge.FICHAS_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(mirrored["Kai"]["vida_atual"], 20)                 # the JSON follows the DB
+        # The bot edited fichas.json while the database was down -> marked pending.
+        self.bridge.FICHAS_FILE.write_text(json.dumps({"Kai": dict(ficha, vida_atual=3)}), encoding="utf-8")
+        self.bridge.mark_pending()
+        db = self.bridge._state["db"]
+        self.bridge._state.update(db=None, tried=True, retry_at=0.0)
+        self.bridge._connect = lambda: True  # reconnect is simulated: run the push directly
+        self.bridge._state["db"] = db
+        self.assertEqual(self.bridge._push_pending(), 1)
+        self.assertFalse(self.bridge.PENDING_FILE.exists())
+        self.assertEqual(SheetService(self.db).list_sheets(self.gm)[0]["data"]["vida_atual"], 3)  # file won
+        self.assertEqual(self.bridge._push_pending(), 0)                    # nothing pending anymore
+
+    def test_failed_database_write_falls_back_without_losing_the_edit(self):
+        class Broken:
+            def connect(self):
+                raise OSError("database down")
+        self.bridge._state["db"] = Broken()
+        self.assertFalse(self.bridge.save_fichas({"Kai": {"dono": 1}}))     # bot then writes the file
 
     def test_fichas_round_trip_and_only_changed_sheets_are_written(self):
         self.assertEqual(self.bridge.load_fichas(), {})

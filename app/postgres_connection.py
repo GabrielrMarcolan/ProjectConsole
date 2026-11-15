@@ -212,6 +212,55 @@ def install_root_certificate():
     return str(source or destination)
 
 
+def libpq_file_path(path):
+    """Return a version of ``path`` that libpq can open.
+
+    On Windows libpq opens files through the ANSI code page, so a certificate
+    under a folder with accents (``C:\\Users\\Usuário\\...``) is reported as
+    "root certificate file ... does not exist" even though it is there. ASCII
+    paths are returned unchanged; otherwise the 8.3 short name is used (e.g.
+    ``C:\\Users\\USURIO~2\\...``) and, if the volume has no short names, the
+    file is copied to an ASCII-only folder (ProgramData).
+    """
+    text = str(path or "").strip()
+    if not text or os.name != "nt" or text.isascii():
+        return text
+    source = Path(text)
+    if not source.is_file():
+        return text
+    try:
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(1024)
+        length = ctypes.windll.kernel32.GetShortPathNameW(str(source), buffer, len(buffer))
+        if 0 < length < len(buffer) and buffer.value.isascii():
+            return buffer.value
+    except (AttributeError, OSError, ValueError):
+        pass
+    import hashlib
+
+    try:
+        content = source.read_bytes()
+    except OSError:
+        return text
+    digest = hashlib.sha256(content).hexdigest()[:10]
+    name = f"{source.stem}-{digest}{source.suffix}"
+    if not name.isascii():
+        name = f"cert-{digest}{source.suffix if source.suffix.isascii() else '.crt'}"
+    for base in (os.environ.get("PROGRAMDATA", ""), os.environ.get("PUBLIC", ""), r"C:\ProgramData"):
+        if not base or not base.isascii():
+            continue
+        destination = Path(base) / "LSHDataBank" / name
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if not destination.is_file() or destination.read_bytes() != content:
+                destination.write_bytes(content)
+            return str(destination)
+        except OSError:
+            continue
+    return text
+
+
 def saved_password(username):
     try:
         import keyring
@@ -531,7 +580,7 @@ def check_postgresql_connection(environ=None, timeout=5):
             "application_name": "LSH Data Bank",
         }
         if sslrootcert:
-            options["sslrootcert"] = sslrootcert
+            options["sslrootcert"] = libpq_file_path(sslrootcert)
         with psycopg.connect(dsn, **options) as connection:
             row = connection.execute(
                 """SELECT current_database(), current_user,

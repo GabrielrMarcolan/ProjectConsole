@@ -353,10 +353,32 @@ def build_battle_payload(event):
         rounds = f" por {data.get('rounds')} rodada(s)" if data.get("rounds") else ""
         embed = {"description": f"🩸 **{data.get('name')}** está **{data.get('condition')}**{rounds}",
                  "color": 0xFF9D45}
+    elif kind == "CONDITION_TICK":
+        state = {"HURT": " · ferido", "DEFEATED": " · 💀 derrotado"}.get(str(data.get("state") or ""), "")
+        if data.get("efeito") == "CURA":
+            text = f"✨ **{data.get('name')}** recuperou **{data.get('total')}** com **{data.get('condition')}**"
+        else:
+            text = f"🩸 **{data.get('name')}** sofreu **{data.get('total')} de dano** de **{data.get('condition')}**"
+        embed = {"description": (text + state)[:4000], "color": 0xFF9D45}
+    elif kind == "SAVE":
+        details = ", ".join(str(item) for item in data.get("details") or [])
+        verdict = "✅ passou — a condição acabou" if data.get("passed") else "❌ falhou"
+        embed = {"description": (f"🛡️ **{data.get('name')}** — save contra **{data.get('condition')}** "
+                                 f"({data.get('label')}): {details} → **{data.get('total')}** / {data.get('cd')} "
+                                 f"· {verdict}")[:4000],
+                 "color": 0x45DB88 if data.get("passed") else 0x95A5A6}
     elif kind == "END":
         rounds = int(data.get("rounds") or 0)
-        embed = {"title": "🏁 BATALHA ENCERRADA",
-                 "description": f"**{data.get('title', '')}** terminou" + (f" após {rounds} rodada(s)." if rounds else "."),
+        lines = [f"**{data.get('title', '')}** terminou" + (f" após {rounds} rodada(s)." if rounds else ".")]
+        report = data.get("report") or {}
+        damage = report.get("damage") or []
+        if damage:
+            lines += ["", "**Dano causado:**"]
+            lines += [f"🔵 **{entry.get('name')}** — {int(entry.get('total') or 0)}" for entry in damage]
+        down = report.get("down") or []
+        lines += ["", "**Caíram:** " + ", ".join(f"💀 {name}" for name in down)] if down else (
+            ["", "Ninguém caiu."] if report else [])
+        embed = {"title": "🏁 BATALHA ENCERRADA", "description": "\n".join(lines)[:4000],
                  "color": 0x95A5A6}
     else:
         embed = {"description": str(data)[:4000], "color": 0x95A5A6}

@@ -40,6 +40,11 @@ SLOT_LABELS = {
 }
 MAX_APETRECHOS = 2
 MODES = ("qualitativo", "quantitativo")
+DEFAULT_MOVEMENT = 5      # blocos por turno na batalha
+MAX_MOVEMENT = 30
+MAX_ATTACK_RANGE = 40
+AREA_SHAPES = ("CIRCULO", "CONE")
+MAX_AREA_RADIUS = 10
 NAME_PATTERN = re.compile(r"^[^\s]{1,40}$")
 
 
@@ -72,8 +77,71 @@ def criar_ficha_json(vigor, tecnica, mente, nucleo, dono_id):
                for attr, value in zip(ATTRIBUTES, (vigor, tecnica, mente, nucleo))},
             "custom": {},
         },
+        "movimento": DEFAULT_MOVEMENT,
         "extras": {},
     }
+
+
+def clean_attack(spec):
+    """Optional attack shape of a custom die (a weapon, a power):
+    ``{"alcance": blocks forward, "curva": can bend around walls,
+    "lateral": blocks it may drift sideways when it curves}``.
+    Area attacks (emissor powers) add ``"area": "CIRCULO"|"CONE"`` and
+    ``"raio"``: a circle lands on a cell in range (alcance 0 = around the
+    attacker), a cone of ``raio`` blocks opens from the attacker. Every pin
+    inside is hit by one roll.
+    None / empty -> not range-limited."""
+    if not isinstance(spec, dict) or not spec:
+        return None
+    try:
+        reach = int(spec.get("alcance") or 0)
+        side = int(spec.get("lateral") or 0)
+        radius = int(spec.get("raio") or 0)
+    except (TypeError, ValueError):
+        raise ValueError("Attack range, sideways blocks and area radius must be whole numbers.")
+    area = str(spec.get("area") or "").strip().upper()
+    area = {"CIRCLE": "CIRCULO", "CÍRCULO": "CIRCULO", "CIRC": "CIRCULO"}.get(area, area)
+    if area not in AREA_SHAPES:
+        area = None
+    if area == "CONE":
+        return {"alcance": 0, "curva": False, "lateral": 0, "area": "CONE",
+                "raio": max(1, min(MAX_AREA_RADIUS, radius or 3))}
+    if reach < 1 and not area:
+        return None
+    curve = bool(spec.get("curva")) and reach > 0 and not area
+    cleaned = {
+        "alcance": max(0, min(MAX_ATTACK_RANGE, reach)),
+        "curva": curve,
+        "lateral": max(0, min(MAX_ATTACK_RANGE, side)) if curve else 0,
+    }
+    if area:
+        cleaned.update(area="CIRCULO", raio=max(1, min(MAX_AREA_RADIUS, radius or 1)))
+    return cleaned
+
+
+def attack_text(spec):
+    """'alcance 6, reto' / 'alcance 4, curva 2 p/ lado' / 'círculo raio 2,
+    alcance 6' / 'cone 4' (or '' for none)."""
+    spec = clean_attack(spec)
+    if not spec:
+        return ""
+    if spec.get("area") == "CONE":
+        return f"área: cone de {spec['raio']} bloco(s)"
+    if spec.get("area") == "CIRCULO":
+        if not spec["alcance"]:
+            return f"área: círculo raio {spec['raio']} em volta de si"
+        return f"área: círculo raio {spec['raio']}, alcance {spec['alcance']}"
+    if spec["curva"]:
+        return f"alcance {spec['alcance']}, curva {spec['lateral']} p/ lado"
+    return f"alcance {spec['alcance']}, reto"
+
+
+def movement_of(ficha):
+    try:
+        value = int((ficha or {}).get("movimento", DEFAULT_MOVEMENT))
+    except (TypeError, ValueError):
+        value = DEFAULT_MOVEMENT
+    return max(0, min(MAX_MOVEMENT, value))
 
 
 def normalize_ficha(ficha):
@@ -104,6 +172,7 @@ def normalize_ficha(ficha):
         entry.setdefault("modo", "qualitativo")
     if not isinstance(dice.get("custom"), dict):
         dice["custom"] = {}
+    data["movimento"] = movement_of(data)
     data.setdefault("extras", {})
     return data
 
@@ -284,7 +353,7 @@ class SheetService:
             return int(cursor.fetchone()[0])
 
     def update_sheet(self, sheet_id, actor_id, attributes=None, powers=None, equipment=None,
-                     custom_dice=None, modes=None, owner_discord_id=None):
+                     custom_dice=None, modes=None, owner_discord_id=None, movement=None):
         """Edit a sheet the way the bot's !ficha editar / !poder /
         !equipamentos / !dados commands do."""
         with self.db.connect() as con:
@@ -334,7 +403,15 @@ class SheetService:
                     rolar_expr(expr, "quantitativo", random.Random(0))  # validates
                     modo = spec.get("modo", "quantitativo") if isinstance(spec, dict) else "quantitativo"
                     cleaned[dice_name] = {"expr": expr, "modo": modo if modo in MODES else "quantitativo"}
+                    attack = clean_attack(spec.get("ataque")) if isinstance(spec, dict) else None
+                    if attack:
+                        cleaned[dice_name]["ataque"] = attack
                 data["dados"]["custom"] = cleaned
+            if movement is not None:
+                value = int(movement)
+                if not 0 <= value <= MAX_MOVEMENT:
+                    raise ValueError(f"Movement must be between 0 and {MAX_MOVEMENT} blocks.")
+                data["movimento"] = value
             if modes:
                 for attr, modo in modes.items():
                     if attr in ATTRIBUTES and modo in MODES:

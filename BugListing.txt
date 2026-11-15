@@ -1,5 +1,5 @@
 LSH DATA BANK — BUG LISTING / PROGRESS
-Current build: 10.4.0   (Qt / PySide6 version: app\qt_app.py)
+Current build: 10.8.0 — STABLE   (Qt / PySide6 version: app\qt_app.py)
 Old reference build: Tkinter version in app\main.py (has the feature set to match)
 
 HOW TO READ THIS
@@ -8,41 +8,357 @@ HOW TO READ THIS
   [?] upgrade idea -> tell me if you want it
   Each item: what's wrong -> where -> what I'd do.
 
-DATABASE NOTE: 10.4.0 adds migration 20 (fog of war, movement per pin, the
-mission a battle map came from). It runs the first time 10.4.0 connects.
-EVERYONE must update to 10.4.0 after that (older builds refuse to start).
-If the bot runs on another machine, update its ProjectConsole folder too.
+DATABASE NOTE (10.8.0): adds migration 23 (research tables + arsenal
+prices). It runs the first time 10.8.0 connects; after that EVERY PC needs
+10.8.0 (older builds refuse to start). Open 10.8.0 once on the host, then
+restart the bot. Dry-run on the real database (rolled back): OK.
 
 
 ====================================================================
-APP <-> DISCORD BOT: IS IT SYNCED?
+DONE IN 10.8.0  (order.txt: research + arsenal prices)
 ====================================================================
 
-YES — since 10.3.0, as long as the bot runs with the LSH bridge connected
-(its console says "LSH bridge: conectado..."). Both use the same fichas in
-the LSH database; there is no copy to keep in sync. Players can use the app
-and the bot at the same time:
-  - change VIDA/FV/attributes/equipment in the app -> !ficha / !stats read it
-    on the next command, and open !stats panels now update by themselves
-    (~4 s, new in 10.4.0);
-  - change it on Discord -> the app's FICHAS page and the battle map refresh
-    within ~5 s.
+[x] RESEARCH TAB (new page under FICHAS)
+    - Your 5 canvas trees: Bioengenharia Experimental, Evolução e
+      Manifestação de Poderes, Biologia Sobre-Humana, Neurobiologia e
+      Consciência, Engenharia Celular - 75 researches.
+    - MADE EQUAL: every tree has the same shape (1 root, 2 branches,
+      4 specialisations, 8 capstones) and the same prices, so no tree is
+      the "best" one. Perks of the same tier are of similar strength.
+    - Paid with each agent's own DATA:
+        tier I   1 DATA  instant        (unlocks the tree)
+        tier II  2 DATA  1 operation
+        tier III 3 DATA  1 operation
+        tier IV  4 DATA  2 operations
+      A whole tree = 49 DATA, so agents specialise; nobody gets everything.
+    - A research needs the one above it. ONE project at a time (the lab).
+      It finishes when operations close - whether or not the agent went
+      on that operation, so missing a session doesn't put anyone behind.
+      Notification "Research complete" when done.
+    - CANCEL gives half the DATA back.
+    - Perks are game rules written in Portuguese (+2 VIDA máxima, +1 em
+      testes de MENTE, imune a venenos...). The GM applies them to the ficha:
+      VIDA/FV are recomputed from attributes by the app and by the bot, so
+      writing bonuses into fichas automatically would be overwritten.
+    - GM: pick an agent at the top to see their tree; GRANT (free, parents
+      too), REVOKE (that node and everything under it), EDIT (name, perk,
+      cost, time of any node), PERKS LIST (every agent's finished/running
+      research with the perk text - your checklist to apply).
+    - Your canvas had colours/bold on some nodes; I kept the names and the
+      parent/child links exactly, nothing renamed.
 
-"Put the bot inside the migrations": not possible — a migration only
-changes the database's tables once, it can't run a program. The database
-server can't run the bot by itself either.
+[x] ARSENAL PRICES FOLLOW DURABILITY (all items were free)
+    - Rule (also shown as "Suggested price" + USE in the item form):
+        base = branch (I=1, II=2, III=3 RESOURCES)
+        lasts 1 operation    -> base - 1 (min 1)
+        lasts 2-3            -> base
+        lasts 4-5            -> base + 1
+        lasts 6+             -> base + 2
+        PERMANENT (forever)  -> base + 1 RESOURCES  AND  branch x DATA
+    - Durability chosen by what each item is:
+        I   Pequeno Calibre 4 ops 2R | Arma Branca Leve forever 2R+1D
+            Proteção Leve 3 ops 1R   | Lanterna Tática forever 2R+1D
+            Localizador 5 ops 2R     | Rádio 5 ops 2R
+        II  Médio Calibre 3 ops 2R   | Arma Branca Mediana 5 ops 3R
+            Proteção Mediana 3 ops 2R| Arma de Choque 4 ops 3R
+            Máscara de Gás 3 ops 2R  | Notebook forever 3R+2D
+        III Grosso Calibre 2 ops 3R  | Arma Branca Pesada 4 ops 4R
+            Proteção Pesada 2 ops 3R | Granada 1 op (one use) 2R
+            Supressor 2 ops 3R       | Câmera DSLR forever 4R+3D
+      With ~1-2 RESOURCES per operation a kit of 2-4 items costs about
+      what an agent earns; DATA for permanent gear competes with research.
+    - Only items that were free got a price; anything you priced yourself
+      is left alone. Change any item in ARSENAL > CATALOG.
+    - NOTE: everyone has 0 RESOURCES/DATA after the test cleanup - give a
+      starting budget (RESOURCES > ADMIN: ADJUST OPERATOR BALANCE) to let them buy
+      gear before the first mission pays out.
 
-RECOMMENDED: run the bot on the server that hosts the database (cloudhost):
-it stays online 24 h and doesn't depend on any PC. Everything is ready:
-  discord-bot\deploy\SERVIDOR.md      step by step (Portuguese)
-  discord-bot\deploy\lsh-bot.service  systemd service
-  discord-bot\requirements.txt        pip install -r requirements.txt
-  ffmpeg: the bot now uses bin\ffmpeg\ffmpeg.exe on Windows, or the system
-  ffmpeg on Linux (it used to be Windows-only).
-Running it on your PC like now also works (3 setup steps from 10.3.0:
-pip install "psycopg[binary]" psycopg_pool keyring, restart, link IDs).
+HOW I CHECKED (10.8.0): 307 tests (13 new: tree shape/equality, research
+flow, one-at-a-time, completion on operation close, cancel refund, GM
+grant/revoke/edit, price rule, starter prices), research page and item
+form rendered as player and GM, migration 23 dry-run on the real database
+(rolled back) incl. running it twice.
 
-[ ] FICHAS DIFFER FROM YOUR REPO'S fichas.json (you said the repo has the
+
+DATABASE NOTE (10.7.0): no new migration - the database stays on 22, so
+10.6.0 and 10.7.0 can both connect. Still install 10.7.0 everywhere.
+
+
+====================================================================
+DONE IN 10.7.0  (first stable)
+====================================================================
+
+[x] VERSION VISIBLE IN THE APP
+    - Login screen ("... // SECURE ACCESS // v10.7.0"), window title bar,
+      "BUILD 10.7.0" under the LSH logo in the sidebar, and "v10.7.0" at the
+      right of the status bar. Console: VERSION (STATUS shows it too).
+
+[x] CONSOLE EASTER EGGS: BADAPPLE and RICKROLL (from the legacy console)
+    - Type BADAPPLE (or BAD-APPLE) / RICKROLL (or RICK-ROLL) in CONSOLE.
+      ESC, STOP or any command ends it and gives the console back as it was.
+      Not listed in HELP on purpose.
+    - Faster than legacy: Bad Apple was ~6,500 separate downloads (minutes);
+      now one download, ~3 s, then cached (~1.4 MB) - later plays start at
+      once and work offline. Rickroll ~0.4 s first time.
+    - Plays at the real speed (Bad Apple 30 fps = 3:39, all 6,572 frames),
+      timed by the clock: a slow PC skips frames instead of dragging.
+    - The text shrinks to fit the console so frames never wrap.
+    - Old legacy cache (bad_apple_full_frames.json.gz / rickroll_frames.py in
+      %USERPROFILE%\.lsh_data_bank\easter_eggs) is reused.
+
+[x] TEST DATA REMOVED FROM THE REAL DATABASE
+    Backup taken first: C:\LSH_Backups\lsh_2026-11-14_21-54-19 (restore it with
+    LSH_Backup_Manager if anything is missed).
+    Deleted (all test/keyboard-mash): the 5 operations (teste, dfgnfrn,
+    asdafasae, asdrgaseaedc, ff) + their attendees, actions, interventions and
+    recon reports; the 2 map missions and the 8 Mission Bank entries ("Extração
+    - Café", "missao mt fucked", the 6 "[TESTE] ..."); the 3 battle maps
+    (testtt, 2x "[TESTE] Informante Silencioso") with pins/events; the 4
+    documents (teste, test, teste5, teste6) and the "Test" template; squads
+    testsquad1 and aa; all conversations/messages (testgroup, DMs "kakaka"...);
+    all notifications; the test economy (GM +10/+2 adjustments, balances,
+    loadout); BP and NPC points reset to 0; the inactive "Field Kit" item.
+    Numbering restarts at 1 (first real operation = #1).
+    KEPT: the 4 accounts, all 13 fichas (bot data), the map (65 plots,
+    LSH-QG + LSH plots, adjacency), the arsenal catalog + grade limits,
+    campaign settings, enemy "Criminoso Armado", NPC rogero, audit log
+    (security record; one DATA_RESET entry added).
+    Your call: account "test" (clearance 1) and fichas "mario"/"luigi" look
+    like test ones but are linked to Discord - delete them if not needed.
+
+[x] OPERATIONS NEED A MISSION (because the Mission Bank is now empty)
+    - START OPERATION says why it can't start before opening its dialog:
+      "No missions: the Mission Bank is empty. Create one (OPERATIONS >
+      MISSION BANK > NEW)...", or that no neutral plot next to LSH can take
+      one. The service refuses too, and nothing of the refused start is kept.
+
+[x] BUILD: "Acesso negado" when LSH.exe is open from dist\
+    - build.bat now checks first (before the 1-minute tests) and says to close
+      LSH DATA BANK. Run the app from the installer, not dist\LSH.exe.
+
+HOW I CHECKED (10.7.0): 300 tests (7 new), real downloads of both
+animations + playback in the window (in time, ESC/STOP restore the console),
+every page opened against the cleaned real database as GM and as a player
+(no errors), START OPERATION refusal seen on the real data, build.bat stop
+seen with LSH.exe running.
+
+
+DATABASE NOTE: 10.6.0 adds migration 22 (conquered plot name chosen at
+mission completion, arsenal durability, grade limits per tier). It runs the
+first time 10.6.0 connects. EVERYONE must update to 10.6.0 after that
+(older builds refuse to start). Open 10.6.0 once, then restart the bot
+(its console warns while the database is still on 21; the bot doesn't use
+anything migration 22 changes, so it keeps working meanwhile).
+Tested on a copy of the real data: migration 22 ran on the real database
+inside a transaction that was rolled back (nothing kept).
+
+
+====================================================================
+DONE IN 10.6.0  (order.txt)
+====================================================================
+
+[x] CONQUER: THE GM NAMES THE PLOT WHEN COMPLETING THE MISSION
+    - COMPLETE MISSION (admins only, as before) now asks "Name for this plot
+      when LSH conquers it", already filled with the mission title -> just
+      OK. Type another name, or clear it to keep the plot's current name
+      (e.g. "12"). CONQUER then uses that name.
+
+[x] ARSENAL: LIMITS BY CREDIT GRADE + DURABILITY
+    - Items held at once, per tier (RAMIFICAÇÃO), as you listed:
+        RECRUTA          1 x I
+        AGENTE           2 x I
+        AGENTE ESPECIAL  2 x I, 1 x II
+        AGENTE CHEFE     2 x I, 2 x II
+        ESPECIALISTA     2 x I, 2 x II, 1 x III
+        SUPERINTENDENTE  no limits
+      (You wrote "especialista 1 cat III 2 cat II and 2 cat II" - I read the
+      last one as 2 x I.) A tier not listed = 0 for that grade.
+    - GM: ARSENAL > GRADE LIMITS tab edits the table (∞ = no limit).
+    - Players see the reason on locked items ("RAMIFICAÇÃO I FULL (2/2 FOR
+      AGENTE)", "AGENTE CAN'T HOLD RAMIFICAÇÃO II ITEMS") and "SLOTS FOR
+      AGENTE: RAMIFICAÇÃO I: 2/2" under the loadout. Removing an item or
+      one wearing out frees the slot.
+    - DURABILITY: each item lasts N operations (item form > Lasts; 0 =
+      forever). When the GM closes an operation, everyone who attended uses
+      their kit once; at 0 one copy breaks and they get a notification.
+      Existing items, made up for now: tier I 4 ops, II 3, III 2, IV 2,
+      V 1 (change any in the item form). Loadout shows "N OPERATION(S) LEFT".
+    - BUG FIXED along the way: APPLY STANDARD LOADOUT gave every item back
+      for free (and would have undone durability). It is now RE-BUY
+      STANDARD LOADOUT: keeps what you have, buys what's missing at the
+      normal cost and limits.
+    - The old per-item "max per user" stays unused (the grade table
+      replaces it).
+
+[x] PLAYER VISION (was an idea, you approved it)
+    - With fog on, fog clears by itself around player pins: radius 3,
+      walls block the view (line of sight). What was seen stays seen.
+      Happens when a player pin is added, moves, or fog is switched on.
+      You only paint fog for special rooms.
+
+[x] AREA ATTACKS (was an idea, you approved it)
+    - FICHAS > DADOS CUSTOM: new AREA (CÍRCULO / CONE) and RADIUS columns.
+        CÍRCULO: lands on a cell within RANGE (round range, walls stop it;
+                 RANGE — = around the player) and hits everyone within
+                 RADIUS of it.
+        CONE:    RADIUS blocks long from the player towards where you click.
+    - In battle: pick the die -> the reach shows dim red; click the map to
+      aim -> the area shows bright red and the side panel lists "HITS: ...".
+      ROLL = one roll, every pin inside takes it (not the attacker; players
+      only hit what they can see).
+    - Players' area rolls make one request per pin hit; the GM panel has
+      ACCEPT ALL / DENY ALL (or answer each, with its own amount). The GM's
+      own area rolls apply at once.
+    - Bot: !dados / !ficha show the area; !dados ataque keeps it.
+
+[x] DAMAGE APPROVAL - already done in 10.5.0.
+
+[x] BATTLE REPORT (was an idea, you approved it)
+    - END BATTLE (or closing the operation) posts to the battle webhook:
+      rounds, damage dealt by each player, and who went down.
+
+[x] BOT BUGS FIXED (found running every command)
+    - !ficha criar with an existing name OVERWROTE that ficha (anyone could
+      replace another player's ficha). Now refused.
+    - !stats panel: anyone in the channel could press another player's
+      VIDA/FV buttons. Now only the ficha's owner or an admin.
+    - !stats FV +1/+5 went over the maximum.
+    - Attributes accepted any number (now 0-20, like the app); lowering
+      NÚCLEO below the spent power points is refused; negative !poder.
+    - Dice: 1d0 crashed the roll, 100000d6 made a message too long to
+      send, "d20" read as a flat 20. Now: 1-100 dice, 2-1000 faces, d20 ok.
+    - Long dice lists could break !ficha / !dados (Discord 1024-char limit).
+    - !equipamentos only took the first word ("Faca de cozinha" -> "Faca").
+    - A wrong argument (e.g. !poder X a b c d) answered nothing; now it
+      explains the usage.
+
+HOW I CHECKED (10.6.0): 293 tests (9 new), migration 22 dry-run on the
+real database (rolled back), UI rendered on a test database (area aim +
+HITS, ACCEPT ALL, arsenal locks, GRADE LIMITS tab, conquest prompt), the
+bot logged in to Discord for real (Sun#6810, bridge connected, 6 slash
+commands synced; ~45 s, nothing posted), every bot command run offline on
+a copy of the bot folder.
+
+
+====================================================================
+DONE IN 10.5.0  (order.txt + host sync)
+====================================================================
+
+[x] ROOT.CRT "DOES NOT EXIST" WHEN THE BOT STARTS
+    - Cause: the file is there, but this PC's Windows user is "Usuário".
+      libpq (the PostgreSQL driver) opens files in the old Windows code
+      page and can't open a path with "á" -> "does not exist". Other PCs
+      worked because their paths have no accents (and LSH.exe on this PC
+      unpacks to a short C:\Users\USURIO~2\... path).
+    - Fix (postgres_connection.libpq_file_path): any certificate path with
+      accents is handed to libpq as its 8.3 short path (or copied to
+      C:\ProgramData\LSHDataBank if short names are off). Used by the app
+      and the bot. The bot now connects: "LSH bridge: conectado...".
+
+[x] FICHAS: discord-bot\fichas.json IS THE SOURCE OF TRUTH, NOW SYNCED
+    - Pushed fichas.json into the database (backup taken first): 6 sheets
+      updated (Arthur, Endromeda, Raiva, Ren, dante, mario) + Kai added.
+      "luigi" only existed in the database (created in the app) - kept.
+    - fichas.json is now a live mirror: every time the bot reads or saves
+      fichas through the database, fichas.json is rewritten to match. So
+      the JSON is always the newest copy and is backed up.
+    - Bot offline from the database? It saves to fichas.json and creates
+      fichas.pending; on the next connection the file is pushed to the
+      database (file wins). The bridge also retries every 60 s instead of
+      giving up until restart, and a failed database write no longer loses
+      the change.
+    - To push a hand-edited fichas.json: create an empty fichas.pending next
+      to it and restart the bot.
+
+[x] BACKUP MANAGER (LSH_Backup_Manager) REWRITTEN FOR THIS SETUP
+    - Why it didn't work: the scheduled task never existed (last backup was
+      23/10), pgpass.conf was never created, and "7. Exit" didn't exit.
+    - Now uses the password the LSH app already saved in Windows Credential
+      Manager (no pgpass.conf needed; it still asks once if missing).
+    - Each backup is a folder: lsh_data_bank.dump (whole database, verified)
+      + fichas_banco.json (readable fichas as in the database) +
+      discord-bot\*.json (fichas.json, soundboard.json, settings).
+    - New: restore database (takes a safety backup first, one transaction),
+      restore bot files, status line (schedule, next/last run), log file
+      C:\LSH_Backups\backup.log, keeps the newest 60 backups, a missed
+      03:00 run happens when the PC is back on. Finds PostgreSQL 18+ itself.
+    - YOU: run LSH_Backup_Manager.bat and pick 2/3/4 once to schedule it
+      (I did not create the scheduled task for you).
+
+[x] MOVEMENT (order.txt #2)
+    - Movement only on your own turn, a fixed number of blocks from the
+      ficha (new MOVIMENTO field, default 5) that goes down block by block:
+      move 3, then 2 more, then you're out. Banner: "3 of 5 blocks left".
+    - Pins without a ficha use MOVE PER TURN on the PIN tab (default 5;
+      old pins on 6 became 5). Setting it on a ficha pin writes the ficha.
+    - Discord: !movimento [ficha] [blocos].
+
+[x] ATTACK FIELD ON CUSTOM DICE (order.txt #1, first half)
+    - FICHAS > DADOS CUSTOM has RANGE / CURVES / SIDEWAYS per die. RANGE 0 =
+      not an attack (hits anything, like before).
+        straight: the 8 lines (orthogonal + diagonal) up to RANGE blocks; a
+                  wall stops it.
+        curves:   aimed in a direction, up to RANGE forward and SIDEWAYS
+                  blocks to the side, bending round walls.
+      Pins don't block attacks.
+    - Picking an attack die in the battle shows its reach on the map in red
+      and only lists targets inside it (GM sees all, "out of reach" marked).
+      The server checks it too.
+    - Discord: !dados ataque <ficha> <dado> <alcance|off> [curva] [lateral],
+      shown in !dados / !ficha.
+
+[x] DAMAGE NEEDS THE GM'S OK (order.txt #1, second half)
+    - A player's damage roll is rolled at once (they see the number), then
+      waits: "⏳ ... waiting for the GM". The GM gets DAMAGE REQUESTS in the
+      battle panel (taskbar flash + status message) with ACCEPT / DENY and
+      an amount box to apply a different number. Only accepted damage hits
+      VIDA and goes to Discord. END BATTLE drops unanswered ones.
+    - The GM's own damage rolls apply at once.
+
+[x] CUSTOM CONDITIONS EDITOR (order.txt #3)
+    - SESSION > CONDITIONS: name, each turn (nothing / damage / healing),
+      fixed amount + dice (dice+fixed works), lasts N turns or ∞, optional
+      save (an attribute from the ficha, or dice like 1d20+2) with a target,
+      rolled by itself at the end of each turn or by the player's SAVE
+      button. Examples you asked for:
+        1d4+2 damage for 3 turns, save VIGOR ≥ 12 ends it early
+        no duration + save = stays until the save succeeds
+    - Effect happens at the START of the pin's turn; automatic saves and the
+      turn count happen at the END of its turn. One SAVE try per round (the
+      GM can always roll it from the condition chip).
+    - Your conditions appear in PIN > ADD and in the right-click menu. A pin
+      keeps its copy of the rules, so editing a type later doesn't change
+      conditions already on the board.
+    - Discord gets "🩸 X sofreu 4 de dano de SANGRANDO" and the save results.
+
+[x] OTHER BUGS FIXED
+    - Bot: !dados modo let anyone change anyone's dice (no owner check) and
+      accepted any word as a mode.
+    - Bot: !ficha printed custom dice as raw {'expr': ...} text.
+    - Bot: !dados add on an existing die reset its mode (now keeps mode and
+      attack); bad expressions are refused.
+    - App: the custom die picked in the battle roll box jumped back to the
+      first one on every refresh (every few seconds).
+    - Tests: the bot-bridge test could overwrite the real discord-bot\
+      fichas.json once the mirror existed; it now uses temp files.
+
+HOW I CHECKED: 284 tests (12 new). Ran the bridge against the real
+database (read + the fichas.json push only). Rendered GM + player windows
+on a test database: request ACCEPT applied the damage, SAVE button, red
+attack area, "4 of 5 blocks left", conditions editor, fichas columns. Ran
+the new bot commands offline on a copy of the bot folder.
+
+NOT DONE / FOR YOU
+[ ] Close LSH.exe, run build.bat (10.8.0), install LSH-Setup.exe on every PC;
+    open it on the host first (migration 23), then restart the bot.
+[ ] Create real missions in the Mission Bank before the first operation.
+[x] Build 10.5.0 and open it on the host (database is on 21).
+[x] Schedule the backup (task "LSH DATA BANK PostgreSQL Backup", 03:00).
+[x] Bot live on Discord: logs in, bridge connected (10.6.0 check).
+
+
+
+[x] (done in 10.5.0) FICHAS DIFFER FROM YOUR REPO'S fichas.json (you said the repo has the
     latest player data). Only 2 sheets differ in the database:
       Raiva: VIDA 0 / FV 1, arma and apetrechos empty
              (repo: VIDA 38 / FV 50, Glock + Cinto_espacial)
@@ -163,16 +479,14 @@ landing at the bottom. Screenshots checked. 0 crashes.
 FOUND — TELL ME WHAT TO DO
 ====================================================================
 
-[ ] CONQUER RENAMES THE PLOT TO THE MISSION TITLE
+[x] (done in 10.6.0) CONQUER RENAMES THE PLOT TO THE MISSION TITLE
     You just had the plots renamed to 1-66. Conquering plot 12 with
     mission "Galpão do Porto" renames it "Galpão do Porto" (old rule from
     the Tk app). The webhook now says both. Want conquered plots to keep
     their number as the name (mission title shown in the info panel)?
-[ ] "MAX PER USER" ON ARSENAL ITEMS IS NOT ENFORCED
+[x] (done in 10.6.0, grade limits) "MAX PER USER" ON ARSENAL ITEMS IS NOT ENFORCED
     The item form has it (default 1), but buying never checks it: a player
     can buy the same item many times. Enforce it?
-[ ] MOVING ONLY ON YOUR TURN is a new rule (see MOVEMENT RANGE). If you'd
-    rather players move freely and only see the range, say so.
 
 
 ====================================================================
@@ -198,13 +512,13 @@ NOT DONE / CAN'T CHECK FROM HERE
 UPGRADE IDEAS (tell me which ones you want)
 ====================================================================
 
-[?] PLAYER VISION: fog clears by itself around player pins (radius 3),
+[x] (done in 10.6.0) PLAYER VISION: fog clears by itself around player pins (radius 3),
     so you only paint fog for special rooms.
-[?] AREA ATTACKS: emissor powers as a circle/cone template on the map that
+[x] (done in 10.6.0) AREA ATTACKS: emissor powers as a circle/cone template on the map that
     hits every pin inside with one custom roll.
-[?] DAMAGE APPROVAL: player damage rolls wait for your OK before they come
+[x] (done in 10.5.0) DAMAGE APPROVAL: player damage rolls wait for your OK before they come
     off the enemy (for tables that want the GM to confirm hits).
-[?] BATTLE REPORT: at END BATTLE, Discord gets a summary — rounds, damage
+[x] (done in 10.6.0) BATTLE REPORT: at END BATTLE, Discord gets a summary — rounds, damage
     dealt by each player, who went down.
 [?] /dano ON DISCORD: roll a custom die at a target straight from the bot
     (same rules as the app's TARGET box).

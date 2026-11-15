@@ -4,7 +4,7 @@ pushd "%~dp0" || exit /b 1
 
 rem Version this script builds. Keep in sync with BUILD in app\qt_main.py
 rem and AppVersion in LSH-Installer.iss (the version check enforces it).
-set "BUILD_VERSION=10.4.0"
+set "BUILD_VERSION=10.8.0"
 
 echo.
 echo ==========================================
@@ -29,6 +29,17 @@ if not exist "LSH-Installer.iss" (
 )
 if not exist "root.crt" (
     echo ERROR: root.crt was not found. Restore the PostgreSQL CA bundle before building.
+    goto :failed
+)
+
+rem A running copy of dist\LSH.exe can't be replaced ("Acesso negado" at
+rem the end of the build), so check before spending time on the tests.
+set "EXE_LOCKED="
+if exist "dist\LSH.exe" 2>nul (>>"dist\LSH.exe" call ) || set "EXE_LOCKED=1"
+if defined EXE_LOCKED (
+    echo ERROR: dist\LSH.exe is open ^(LSH DATA BANK is running from the dist folder^).
+    echo Close every LSH DATA BANK window started from dist\LSH.exe and run build.bat again.
+    echo Tip: install with dist\LSH-Setup.exe instead of running dist\LSH.exe directly.
     goto :failed
 )
 
@@ -60,6 +71,10 @@ echo Found Inno Setup compiler: "%ISCC%"
 
 if not exist "dist" mkdir "dist"
 if exist "dist\LSH.exe" del /f /q "dist\LSH.exe"
+if exist "dist\LSH.exe" (
+    echo ERROR: dist\LSH.exe could not be removed - close LSH DATA BANK and run build.bat again.
+    goto :failed
+)
 if exist "dist\LSH-Setup.exe" del /f /q "dist\LSH-Setup.exe"
 
 echo.

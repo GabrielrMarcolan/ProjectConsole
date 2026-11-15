@@ -6,6 +6,9 @@ from unittest.mock import patch
 from app.database import LSHDatabase
 from app.operations import OperationService, plots_are_adjacent
 
+# These fixtures start operations on bare maps with no Mission Bank.
+OperationService.require_mission = False
+
 
 class OperationServiceTests(unittest.TestCase):
     def setUp(self):
@@ -316,6 +319,33 @@ class OperationServiceTests(unittest.TestCase):
         self.service.start_operation("First operation", [self.player_id], self.admin_id)
         with self.assertRaisesRegex(ValueError, "Close the active operation"):
             self.service.start_operation("Duplicate operation", [self.player_id], self.admin_id)
+
+    def test_operation_needs_a_mission_to_start(self):
+        OperationService.require_mission = True
+        try:
+            self.assertIn("Mission Bank is empty", self.service.operation_start_blocker())
+            with self.assertRaisesRegex(ValueError, "Mission Bank is empty"):
+                self.service.start_operation("No mission", [self.player_id], self.admin_id)
+            # Nothing of the refused start is kept.
+            self.assertIsNone(self.service.active_operation(self.admin_id))
+            self.service.create_bank_mission("Galpão", "Investigate", "LOW", actor_id=self.admin_id)
+            self.assertIsNone(self.service.operation_start_blocker())
+            self.service.start_operation("With mission", [self.player_id], self.admin_id)
+            self.assertIsNotNone(self.service.active_operation(self.player_id)["system_mission"])
+            self.assertIn("Close the active operation", self.service.operation_start_blocker())
+        finally:
+            OperationService.require_mission = False
+
+    def test_operation_refused_when_no_plot_can_take_the_mission(self):
+        OperationService.require_mission = True
+        try:
+            self.service.set_owner(self.plot_ids[1], "ENEMY", self.admin_id)
+            self.service.create_bank_mission("Galpão", "Investigate", "LOW", actor_id=self.admin_id)
+            with self.assertRaisesRegex(ValueError, "No mission can be placed"):
+                self.service.start_operation("Blocked", [self.player_id], self.admin_id)
+            self.assertIsNone(self.service.active_operation(self.admin_id))
+        finally:
+            OperationService.require_mission = False
 
     def test_new_plot_names_are_sequential_numbers(self):
         self.assertEqual(self.service.next_plot_name(), "1")
@@ -1081,6 +1111,28 @@ class OperationServiceTests(unittest.TestCase):
         self.assertEqual(extraction["cost"], 1)
         with self.assertRaisesRegex(ValueError, "already been extracted"):
             self.service.extract_plot(self.plot_ids[1], self.player_id)
+
+    def test_gm_picks_the_conquered_plot_name_when_completing_the_mission(self):
+        self.service.start_operation("Naming", [self.player_id], self.admin_id)
+        self._mission()
+        self.service.recon(self.plot_ids[1], self.player_id)
+        self.service.complete_mission(self.plot_ids[1], self.admin_id, territory_name="  Porto   Norte ")
+        with self.service.db.connect() as connection:
+            connection.execute("UPDATE operation_points SET balance=4 WHERE user_id=?", (self.player_id,))
+        result = self.service.perform_territory_action(self.plot_ids[1], self.player_id, "CONQUER")
+        self.assertEqual(result["name"], "Porto Norte")
+        with self.assertRaisesRegex(ValueError, "100 characters"):
+            self.service.complete_mission(self.plot_ids[1], self.admin_id, territory_name="x" * 101)
+
+    def test_empty_conquest_name_keeps_the_plot_name(self):
+        self.service.start_operation("Keep name", [self.player_id], self.admin_id)
+        self._mission()
+        self.service.recon(self.plot_ids[1], self.player_id)
+        self.service.complete_mission(self.plot_ids[1], self.admin_id, territory_name="")
+        with self.service.db.connect() as connection:
+            connection.execute("UPDATE operation_points SET balance=4 WHERE user_id=?", (self.player_id,))
+        result = self.service.perform_territory_action(self.plot_ids[1], self.player_id, "CONQUER")
+        self.assertEqual(result["name"], "North")
 
     def test_saved_colors_can_be_deleted_by_administrator(self):
         self.service.add_saved_color("Sunset", "#FF8800", self.admin_id)

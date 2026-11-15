@@ -5,6 +5,9 @@ from pathlib import Path
 from app.database import LSHDatabase
 from app.operations import OperationService, parse_economy_rewards
 
+# These fixtures start operations on bare maps with no Mission Bank.
+OperationService.require_mission = False
+
 
 class EconomyAndNotificationTests(unittest.TestCase):
     def setUp(self):
@@ -31,28 +34,69 @@ class EconomyAndNotificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "negative"):
             self.service.adjust_economy(self.player, "DATA", -1, "Invalid debit", self.admin)
 
-    def test_arsenal_grade_cost_is_enforced_without_tier_or_quantity_caps(self):
+    def test_grade_tier_limits_cap_how_many_items_are_held(self):
+        # order.txt: AGENTE holds 2 tier I items; costs are still charged.
         self.service.adjust_economy(self.player, "RESOURCES", 100, "Grant", self.admin)
         item_id = self.service.save_arsenal_item(
             "Field Kit", "Utility kit", 1, "AGENTE", True, 10, 0, 2, self.admin
         )
-        self.service.set_arsenal_tier_limit(1, 1, self.admin)
-        self.service.acquire_arsenal_item(self.player, item_id)
-        self.assertEqual(self.service.user_loadout(self.player)[0]["quantity"], 1)
         self.service.acquire_arsenal_item(self.player, item_id)
         self.service.acquire_arsenal_item(self.player, item_id)
-        self.assertEqual(self.service.user_loadout(self.player)[0]["quantity"], 3)
-        balance = self.service.economy_balances(self.player)
-        self.assertEqual(balance["resources_balance"], 70)
+        with self.assertRaisesRegex(PermissionError, "FULL \\(2/2 FOR AGENTE\\)"):
+            self.service.acquire_arsenal_item(self.player, item_id)
+        self.assertEqual(self.service.user_loadout(self.player)[0]["quantity"], 2)
+        self.assertEqual(self.service.economy_balances(self.player)["resources_balance"], 80)
+        # Removing one frees the slot.
+        self.service.release_arsenal_item(self.player, item_id)
+        self.service.acquire_arsenal_item(self.player, item_id)
+        limits = self.service.arsenal_limits_for(self.player)
+        self.assertEqual((limits["caps"][1], limits["used"][1]), (2, 2))
 
-    def test_credit_grade_does_not_impose_loadout_quantity_or_tier_caps(self):
-        self.service.adjust_economy(self.recruit, "RESOURCES", 100, "Starting funds", self.admin)
+    def test_recruta_holds_one_tier_one_item_and_superintendente_is_unlimited(self):
         item_id = self.service.save_arsenal_item(
             "Basic Kit", "Starter kit", 1, "RECRUTA", True, 0, 0, 5, self.admin
         )
-        for _ in range(6):
+        self.service.acquire_arsenal_item(self.recruit, item_id)
+        with self.assertRaises(PermissionError):
             self.service.acquire_arsenal_item(self.recruit, item_id)
-        self.assertEqual(self.service.user_loadout(self.recruit)[0]["quantity"], 6)
+        boss = self.db.create_user("boss", "Boss", "secure-password-222", rank="AGENTE",
+                                   credit_grade="SUPERINTENDENTE")
+        for _ in range(6):
+            self.service.acquire_arsenal_item(boss, item_id)
+        self.assertEqual(self.service.user_loadout(boss)[0]["quantity"], 6)
+        # The GM can lift a limit (None = no limit) or set one.
+        self.service.set_arsenal_grade_tier_limit("RECRUTA", 1, None, self.admin)
+        self.service.acquire_arsenal_item(self.recruit, item_id)
+        self.service.set_arsenal_grade_tier_limit("SUPERINTENDENTE", 1, 6, self.admin)
+        with self.assertRaises(PermissionError):
+            self.service.acquire_arsenal_item(boss, item_id)
+
+    def test_items_wear_out_after_their_operations(self):
+        item_id = self.service.save_arsenal_item(
+            "Flare", "Lasts two operations", 1, "RECRUTA", True, 0, 0, 1, self.admin,
+            durability_ops=2,
+        )
+        forever = self.service.save_arsenal_item(
+            "Badge", "Forever", 1, "RECRUTA", True, 0, 0, 1, self.admin,
+        )
+        self.service.acquire_arsenal_item(self.player, item_id)
+        self.service.acquire_arsenal_item(self.player, forever)
+        self.service.acquire_arsenal_item(self.recruit, item_id)  # not in the operation
+        held = {row["name"]: row["ops_left"] for row in self.service.user_loadout(self.player)}
+        self.assertEqual(held, {"Flare": 2, "Badge": None})
+        for title in ("One", "Two"):
+            self.service.start_operation(title, [self.player], self.admin)
+            self.service.close_operation(self.admin)
+        self.assertEqual([row["name"] for row in self.service.user_loadout(self.player)], ["Badge"])
+        self.assertEqual(self.service.user_loadout(self.recruit)[0]["ops_left"], 2)
+        titles = [row["title"] for row in self.service.notifications(self.player)]
+        self.assertIn("Arsenal items worn out", titles)
+        # Re-buying the standard loadout buys what wore out (and only that).
+        self.service.acquire_arsenal_item(self.player, item_id)
+        self.service.save_standard_loadout(self.player)
+        self.service.release_arsenal_item(self.player, item_id)
+        self.assertEqual(self.service.apply_standard_loadout(self.player), 1)
+        self.assertEqual(self.service.apply_standard_loadout(self.player), 0)
 
     def test_admin_can_delete_unused_arsenal_item(self):
         item_id = self.service.save_arsenal_item(
@@ -95,7 +139,7 @@ class EconomyAndNotificationTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.service.acquire_arsenal_item(self.player, item_id)
 
-    def test_configured_tier_credit_grade_is_enforced_without_quantity_caps(self):
+    def test_configured_tier_credit_grade_is_enforced(self):
         item_id = self.service.save_arsenal_item(
             "Tier Three Item", "Tier access", 3, "RECRUTA", True, 0, 0, 1, self.admin
         )
@@ -104,6 +148,10 @@ class EconomyAndNotificationTests(unittest.TestCase):
             self.service.acquire_arsenal_item(self.player, item_id)
         promoted = self.db.create_user("special", "Special Agent", "secure-password-111",
                                        rank="AGENTE ESPECIAL", credit_grade="AGENTE ESPECIAL")
+        # The grade is enough now, but AGENTE ESPECIAL holds no tier III items.
+        with self.assertRaisesRegex(PermissionError, "CAN'T HOLD"):
+            self.service.acquire_arsenal_item(promoted, item_id)
+        self.service.set_arsenal_grade_tier_limit("AGENTE ESPECIAL", 3, 4, self.admin)
         for _ in range(4): self.service.acquire_arsenal_item(promoted, item_id)
         self.assertEqual(self.service.user_loadout(promoted)[0]["quantity"], 4)
 

@@ -183,6 +183,12 @@ class LSHDatabase:
         self.is_postgres = bool(dsn)
         self.dsn = dsn
         self.sslmode = sslmode
+        if sslrootcert:
+            try:
+                from .postgres_connection import libpq_file_path
+            except ImportError:
+                from postgres_connection import libpq_file_path
+            sslrootcert = libpq_file_path(sslrootcert)
         self.sslrootcert = sslrootcert
         self.connection_state_callback = connection_state_callback
         self._pg_pool = None

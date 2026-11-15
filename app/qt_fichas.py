@@ -11,7 +11,7 @@ import json
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QGridLayout,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QGridLayout,
     QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
     QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
     QHeaderView, QVBoxLayout, QWidget,
@@ -19,10 +19,16 @@ from PySide6.QtWidgets import (
 
 try:
     from .database import is_admin_role
-    from .fichas import ATTRIBUTES, ATTRIBUTE_LABELS, EQUIPMENT_SLOTS, MODES, POWERS, SLOT_LABELS
+    from .fichas import (
+        ATTRIBUTES, ATTRIBUTE_LABELS, DEFAULT_MOVEMENT, EQUIPMENT_SLOTS, MAX_AREA_RADIUS, MAX_ATTACK_RANGE,
+        MAX_MOVEMENT, MODES, POWERS, SLOT_LABELS, clean_attack,
+    )
 except ImportError:
     from database import is_admin_role
-    from fichas import ATTRIBUTES, ATTRIBUTE_LABELS, EQUIPMENT_SLOTS, MODES, POWERS, SLOT_LABELS
+    from fichas import (
+        ATTRIBUTES, ATTRIBUTE_LABELS, DEFAULT_MOVEMENT, EQUIPMENT_SLOTS, MAX_AREA_RADIUS, MAX_ATTACK_RANGE,
+        MAX_MOVEMENT, MODES, POWERS, SLOT_LABELS, clean_attack,
+    )
 
 
 POWER_LABELS = {"emissor": "Emissor", "intensificador": "Intensificador",
@@ -143,6 +149,14 @@ class FichasView(QWidget):
             roll.clicked.connect(lambda _c=False, a=attr: self.roll(a))
             attrs_layout.addWidget(roll, row, 3)
             self.attr_spins[attr], self.attr_modes[attr], self.attr_roll[attr] = spin, mode, roll
+        attrs_layout.addWidget(QLabel("MOVIMENTO"), len(ATTRIBUTES) + 1, 0)
+        self.movement_spin = QSpinBox()
+        self.movement_spin.setRange(0, MAX_MOVEMENT)
+        self.movement_spin.setSuffix(" blocos")
+        self.movement_spin.setMaximumWidth(120)
+        self.movement_spin.setToolTip("Blocks this character walks per turn in a battle (default 5)")
+        self.movement_spin.valueChanged.connect(self._mark_dirty)
+        attrs_layout.addWidget(self.movement_spin, len(ATTRIBUTES) + 1, 1)
         attrs_layout.setColumnStretch(4, 1)
         detail.addWidget(attrs)
 
@@ -193,8 +207,19 @@ class FichasView(QWidget):
         dice_title = QLabel("DADOS CUSTOM  ·  ex: 2d3, 5d3+5 (!dados add)")
         dice_title.setObjectName("fichaSection")
         dice_layout.addWidget(dice_title)
-        self.dice_table = QTableWidget(0, 3)
-        self.dice_table.setHorizontalHeaderLabels(["NAME", "DICE", "MODE"])
+        dice_hint = QLabel(
+            "Attack (optional): RANGE = blocks it reaches from the player (0 = not an attack, any range). "
+            "CURVES = it can bend round walls, up to SIDEWAYS blocks to the side; otherwise it flies "
+            "in a straight line (8 directions) and a wall stops it. AREA: CÍRCULO = lands on a cell in "
+            "RANGE (RANGE — = around the player) and hits everyone within RADIUS; CONE = RADIUS blocks "
+            "from the player towards where you click. One roll hits every pin inside."
+        )
+        dice_hint.setObjectName("muted")
+        dice_hint.setWordWrap(True)
+        dice_layout.addWidget(dice_hint)
+        self.dice_table = QTableWidget(0, 8)
+        self.dice_table.setHorizontalHeaderLabels(
+            ["NAME", "DICE", "MODE", "RANGE", "CURVES", "SIDEWAYS", "AREA", "RADIUS"])
         self.dice_table.verticalHeader().hide()
         self.dice_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.dice_table.setMinimumHeight(110)
@@ -344,14 +369,16 @@ class FichasView(QWidget):
             box.addItem("")
             box.addItems(self._item_names)
             box.setEditText(str(values[slot] or ""))
+        self.movement_spin.setValue(int(data.get("movimento", DEFAULT_MOVEMENT)))
         self.dice_table.setRowCount(0)
         for name, spec in data["dados"]["custom"].items():
-            self._add_die_row(name, spec.get("expr", ""), spec.get("modo", "quantitativo"))
+            self._add_die_row(name, spec.get("expr", ""), spec.get("modo", "quantitativo"), spec.get("ataque"))
         self._update_power_title()
         self._loading = False
         self._set_dirty(False)
 
-    def _add_die_row(self, name="", expr="", modo="quantitativo"):
+    def _add_die_row(self, name="", expr="", modo="quantitativo", attack=None):
+        attack = clean_attack(attack) or {"alcance": 0, "curva": False, "lateral": 0}
         row = self.dice_table.rowCount()
         self.dice_table.insertRow(row)
         self.dice_table.setItem(row, 0, QTableWidgetItem(name))
@@ -361,6 +388,46 @@ class FichasView(QWidget):
         mode.setCurrentText(modo if modo in MODES else "quantitativo")
         mode.currentIndexChanged.connect(self._mark_dirty)
         self.dice_table.setCellWidget(row, 2, mode)
+        reach = QSpinBox()
+        reach.setRange(0, MAX_ATTACK_RANGE)
+        reach.setSpecialValueText("—")
+        reach.setValue(int(attack["alcance"]))
+        reach.setToolTip("Blocks the attack reaches (— = not an attack)")
+        curve = QCheckBox()
+        curve.setChecked(bool(attack["curva"]))
+        curve.setToolTip("Can bend round walls")
+        side = QSpinBox()
+        side.setRange(0, MAX_ATTACK_RANGE)
+        side.setValue(int(attack["lateral"]))
+        side.setToolTip("Blocks it may drift sideways while curving")
+        area = QComboBox()
+        for label, key in (("—", ""), ("CÍRCULO", "CIRCULO"), ("CONE", "CONE")):
+            area.addItem(label, key)
+        area.setCurrentIndex(max(0, area.findData(attack.get("area") or "")))
+        area.setToolTip("Area attack: one roll hits every pin inside")
+        radius = QSpinBox()
+        radius.setRange(1, MAX_AREA_RADIUS)
+        radius.setValue(int(attack.get("raio") or 2))
+        radius.setToolTip("CÍRCULO: radius around where it lands · CONE: its length")
+
+        def sync(*_args):
+            cone = area.currentData() == "CONE"
+            shaped = bool(area.currentData())
+            reach.setEnabled(not cone)
+            curve.setEnabled(reach.value() > 0 and not shaped)
+            side.setEnabled(reach.value() > 0 and curve.isChecked() and not shaped)
+            radius.setEnabled(bool(area.currentData()))
+
+        for widget, signal in ((reach, reach.valueChanged), (side, side.valueChanged), (curve, curve.toggled),
+                               (area, area.currentIndexChanged), (radius, radius.valueChanged)):
+            signal.connect(sync)
+            signal.connect(self._mark_dirty)
+        sync()
+        self.dice_table.setCellWidget(row, 3, reach)
+        self.dice_table.setCellWidget(row, 4, curve)
+        self.dice_table.setCellWidget(row, 5, side)
+        self.dice_table.setCellWidget(row, 6, area)
+        self.dice_table.setCellWidget(row, 7, radius)
 
     def _update_power_title(self, *_args):
         nucleo = self.attr_spins["nucleo"].value()
@@ -396,6 +463,14 @@ class FichasView(QWidget):
             mode = self.dice_table.cellWidget(row, 2)
             if name and expr:
                 custom[name] = {"expr": expr, "modo": mode.currentText() if mode else "quantitativo"}
+                reach, curve, side, area, radius = (
+                    self.dice_table.cellWidget(row, column) for column in (3, 4, 5, 6, 7))
+                shape = area.currentData() if area is not None else ""
+                if reach is not None and (reach.value() > 0 or shape):
+                    custom[name]["ataque"] = {"alcance": reach.value(), "curva": curve.isChecked(),
+                                              "lateral": side.value()}
+                    if shape:
+                        custom[name]["ataque"].update(area=shape, raio=radius.value())
         return attributes, modes, powers, equipment, custom
 
     def save(self):
@@ -403,10 +478,11 @@ class FichasView(QWidget):
             return
         sheet_id = self._current["id"]
         attributes, modes, powers, equipment, custom = self._collect()
+        movement = self.movement_spin.value()
         self.main._run(
             lambda: self.main.sheets.update_sheet(
                 sheet_id, self.user_id, attributes=attributes, powers=powers, equipment=equipment,
-                custom_dice=custom, modes=modes),
+                custom_dice=custom, modes=modes, movement=movement),
             lambda _r: (self._set_dirty(False), self.refresh()),
             "SAVING FICHA",
         )

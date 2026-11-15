@@ -1092,6 +1092,173 @@ def _add_battle_fog_and_movement(connection, is_postgres):
     ])
 
 
+def _add_battle_attacks_conditions_and_move_budget(connection, is_postgres):
+    """10.5.0: movement budget per turn (blocks left), damage requests the GM
+    accepts or denies, and GM-made condition types (damage/heal per turn,
+    duration, saves). Movement now defaults to 5 blocks."""
+    _add_columns(connection, is_postgres, "battle_pins", [("move_left", "INTEGER")])
+    connection.execute("UPDATE battle_pins SET move_speed=5 WHERE move_speed=6")
+    connection.execute("""CREATE TABLE IF NOT EXISTS battle_damage_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id INTEGER NOT NULL,
+        pin_id INTEGER NOT NULL,
+        target_pin_id INTEGER NOT NULL,
+        actor_id INTEGER NOT NULL,
+        label TEXT NOT NULL,
+        expr TEXT NOT NULL,
+        modo TEXT NOT NULL DEFAULT 'quantitativo',
+        details_json TEXT NOT NULL DEFAULT '[]',
+        total INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        applied INTEGER,
+        created_at TEXT NOT NULL,
+        resolved_at TEXT,
+        resolved_by INTEGER
+    )""")
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_battle_damage_requests_session "
+        "ON battle_damage_requests(session_id, status)"
+    )
+    connection.execute("""CREATE TABLE IF NOT EXISTS battle_condition_types (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE,
+        config_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL,
+        updated_by INTEGER
+    )""")
+
+
+ARSENAL_DURABILITY_BY_TIER = {1: 4, 2: 3, 3: 2, 4: 2, 5: 1}
+# order.txt: how many items of each tier a credit grade may hold at once.
+# A tier missing from a grade = none allowed; SUPERINTENDENTE has no rows =
+# no limits at all.
+ARSENAL_GRADE_LIMITS = {
+    "RECRUTA": {1: 1},
+    "AGENTE": {1: 2},
+    "AGENTE ESPECIAL": {1: 2, 2: 1},
+    "AGENTE CHEFE": {1: 2, 2: 2},
+    "ESPECIALISTA": {1: 2, 2: 2, 3: 1},
+}
+
+
+def _add_conquest_names_and_arsenal_durability(connection, is_postgres):
+    """10.6.0: the GM picks the conquered plot's name when completing the
+    mission; arsenal items last N operations (0 = forever) and each credit
+    grade holds a fixed number of items per tier."""
+    _add_columns(connection, is_postgres, "map_missions", [("territory_name", "TEXT")])
+    _add_columns(connection, is_postgres, "arsenal_items", [
+        ("durability_ops", "INTEGER NOT NULL DEFAULT 0"),
+    ])
+    _add_columns(connection, is_postgres, "user_loadout", [("ops_left", "INTEGER")])
+    for tier, ops in ARSENAL_DURABILITY_BY_TIER.items():
+        connection.execute(
+            "UPDATE arsenal_items SET durability_ops=? WHERE tier=? AND durability_ops=0", (ops, tier)
+        )
+    connection.execute(
+        """UPDATE user_loadout SET ops_left=(
+               SELECT CASE WHEN i.durability_ops > 0 THEN i.durability_ops ELSE NULL END
+               FROM arsenal_items i WHERE i.id=user_loadout.item_id)"""
+    )
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    connection.execute("DELETE FROM arsenal_grade_tier_limits")
+    for grade, limits in ARSENAL_GRADE_LIMITS.items():
+        for tier in range(1, 6):
+            connection.execute(
+                "INSERT INTO arsenal_grade_tier_limits(credit_grade,tier,max_items,updated_at) VALUES(?,?,?,?)",
+                (grade, tier, limits.get(tier, 0), stamp),
+            )
+
+
+def suggested_arsenal_price(tier, durability_ops):
+    """(resources, data) for an item: the tier sets the base, lasting longer
+    costs more, and a permanent item (0 = forever) also costs DATA."""
+    base = max(1, int(tier or 1))
+    ops = max(0, int(durability_ops or 0))
+    if ops == 0:
+        return base + 1, base
+    if ops == 1:
+        return max(1, base - 1), 0
+    if ops <= 3:
+        return base, 0
+    if ops <= 5:
+        return base + 1, 0
+    return base + 2, 0
+
+
+# How long each starter item lasts (operations; 0 = permanent), by what it is:
+# one-shot grenade, body armour that gets shot up, guns that eat ammo, simple
+# blades/torches that never wear out, real tech (notebook, camera) kept for good.
+ARSENAL_STARTER_DURABILITY = {
+    "ponto localizador global": 5,
+    "ponto eletrônico de comunicação via rádio": 5,
+    "untraceable notebook balance air": 0,
+    "máscara de gás facial": 3,
+    "supressor de energia escura": 2,
+    "câmera dslr rikochet air": 0,
+    "arma de fogo de pequeno calibre": 4,
+    "arma branca leve": 0,
+    "arma de fogo de médio calibre": 3,
+    "arma branca mediana": 5,
+    "arma de fogo de grosso calibre": 2,
+    "arma branca pesada": 4,
+    "proteção corporal leve": 3,
+    "lanterna tática": 0,
+    "proteção corporal mediana": 3,
+    "arma de choque": 4,
+    "proteção corporal pesada": 2,
+    "granada de sinestesia": 1,
+}
+
+
+def _add_research_and_arsenal_prices(connection, is_postgres):
+    """10.8.0: RESEARCH tab (personal tech tree paid with DATA) and arsenal
+    prices that follow durability. Only free items (0 R and 0 D) get a
+    price, so a GM's own prices are never overwritten."""
+    try:
+        from .research import seed_research_nodes
+    except ImportError:
+        from research import seed_research_nodes
+    connection.execute("""CREATE TABLE IF NOT EXISTS research_nodes (
+        node_key TEXT PRIMARY KEY,
+        tree TEXT NOT NULL,
+        parent_key TEXT,
+        tier INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        effect TEXT NOT NULL DEFAULT '',
+        data_cost INTEGER NOT NULL DEFAULT 0,
+        research_ops INTEGER NOT NULL DEFAULT 0,
+        position INTEGER NOT NULL DEFAULT 0
+    )""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS user_research (
+        user_id INTEGER NOT NULL,
+        node_key TEXT NOT NULL,
+        status TEXT NOT NULL,
+        ops_left INTEGER NOT NULL DEFAULT 0,
+        data_spent INTEGER NOT NULL DEFAULT 0,
+        started_at TEXT NOT NULL,
+        completed_at TEXT,
+        PRIMARY KEY(user_id,node_key),
+        FOREIGN KEY(user_id) REFERENCES users(id),
+        FOREIGN KEY(node_key) REFERENCES research_nodes(node_key)
+    )""")
+    seed_research_nodes(connection)
+    for row in connection.execute(
+        "SELECT id,name,tier,durability_ops,resource_cost,data_cost FROM arsenal_items"
+    ).fetchall():
+        item_id, name, tier, durability, resource_cost, data_cost = (row[index] for index in range(6))
+        if int(resource_cost or 0) or int(data_cost or 0):
+            continue
+        ops = ARSENAL_STARTER_DURABILITY.get(str(name).casefold(), int(durability or 0))
+        resources, data = suggested_arsenal_price(tier, ops)
+        connection.execute(
+            "UPDATE arsenal_items SET durability_ops=?,resource_cost=?,data_cost=? WHERE id=?",
+            (ops, resources, data, int(item_id)),
+        )
+        connection.execute(
+            "UPDATE user_loadout SET ops_left=? WHERE item_id=?", (ops or None, int(item_id))
+        )
+
+
 def _add_sheets_battle_links_and_messenger_extras(connection, is_postgres):
     """Discord character sheets (fichas), operation-linked battles, pin
     conditions, battle backgrounds, a Discord event queue, arsenal icons
@@ -1197,6 +1364,10 @@ MIGRATIONS = (
     Migration(19, "character_sheets_battle_links_and_messenger_extras",
               _add_sheets_battle_links_and_messenger_extras),
     Migration(20, "battle_fog_movement_and_mission_link", _add_battle_fog_and_movement),
+    Migration(21, "battle_attacks_conditions_and_move_budget", _add_battle_attacks_conditions_and_move_budget),
+    Migration(22, "conquest_names_arsenal_durability_and_grade_limits",
+              _add_conquest_names_and_arsenal_durability),
+    Migration(23, "research_tree_and_arsenal_prices", _add_research_and_arsenal_prices),
 )
 
 
