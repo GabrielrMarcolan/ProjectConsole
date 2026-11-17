@@ -38,6 +38,7 @@ SETTING_LABELS = {
     "relocation_high_chance": "Relocation chance at HIGH risk (%)",
     "relocation_extreme_chance": "Relocation chance at EXTREME risk (%)",
     "government_interventions_per_operation": "Government interventions each operation",
+    "fv_regen_per_turn": "Battle: FV regained each own turn, 1d2 + NÚCLEO/2 (1 = on, 0 = off)",
 }
 RISK_CHANCE_KEYS = {
     "LOW": "relocation_low_chance",
@@ -49,6 +50,9 @@ RISK_CHANCE_KEYS = {
 
 def now_iso():
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+MAX_REWARD = 1_000_000
 
 
 def parse_economy_rewards(value):
@@ -66,6 +70,10 @@ def parse_economy_rewards(value):
         if not match:
             raise ValueError("Structured rewards must use RESOURCES=amount;DATA=amount (whole non-negative numbers).")
         key, amount = match.group(1).upper(), int(match.group(2))
+        if amount > MAX_REWARD:
+            # A typo like DATA=5000000000 used to save fine and then make the
+            # mission impossible to complete (the balance can't hold it).
+            raise ValueError(f"A reward can be at most {MAX_REWARD:,} {key}.")
         if key in rewards:
             raise ValueError(f"Duplicate {key} reward.")
         rewards[key] = amount
@@ -148,10 +156,25 @@ def _point_segment_distance(point, start, end):
     return math.dist(point, projection)
 
 
+def stored_polygon(text):
+    """A plot's stored polygon_json, or [] when it can't be read (not JSON,
+    wrong shape): one broken plot must not take the map down for everyone."""
+    try:
+        points = json.loads(text) if isinstance(text, str) else text
+        normalize_polygon(points)
+    except (TypeError, ValueError):
+        return []
+    return [list(point) for point in points]
+
+
 def plots_are_adjacent(first, second, tolerance=7):
-    """Treat plots sharing or nearly sharing a drawn boundary as neighbors."""
-    a = normalize_polygon(first)
-    b = normalize_polygon(second)
+    """Treat plots sharing or nearly sharing a drawn boundary as neighbors.
+    A plot whose boundary can't be read is nobody's neighbor."""
+    try:
+        a = normalize_polygon(first)
+        b = normalize_polygon(second)
+    except (TypeError, ValueError):
+        return False
     for index, start_a in enumerate(a):
         end_a = a[(index + 1) % len(a)]
         for other_index, start_b in enumerate(b):
@@ -507,6 +530,7 @@ class OperationService:
 
     def acquire_arsenal_item(self, user_id, item_id):
         with self.db.connect() as con:
+            self.db.lock_user_economy(con, user_id)
             user = con.execute("SELECT credit_grade,active FROM users WHERE id=?", (int(user_id),)).fetchone()
             item = con.execute("SELECT * FROM arsenal_items WHERE id=? AND active=1", (int(item_id),)).fetchone()
             if not user or not user["active"] or not item:
@@ -686,7 +710,9 @@ class OperationService:
             result = []
             for row in rows:
                 plot = dict(row)
-                plot["polygon"] = json.loads(plot.pop("polygon_json"))
+                plot["polygon"] = stored_polygon(plot.pop("polygon_json"))
+                if not plot["polygon"]:
+                    continue   # its boundary can't be read: leave it off the map
                 plot["actual_owner"] = (
                     "GOVERNMENT" if plot.get("intervention_plot_id") is not None
                     else str(plot.get("owner", "NEUTRAL")).upper()
@@ -1294,19 +1320,26 @@ class OperationService:
     def respond_squad_join(self, request_id, actor_id, approve):
         with self.db.connect() as con:
             request = con.execute(
-                """SELECT r.*,s.created_by FROM squad_join_requests r
+                """SELECT r.*,s.created_by AS reviewer FROM squad_join_requests r
                    JOIN operation_squads s ON s.id=r.squad_id WHERE r.id=?""",
                 (int(request_id),),
             ).fetchone()
             if not request or request["status"] != "PENDING":
                 raise ValueError("Pending squad request not found.")
-            if int(request["created_by"]) != int(actor_id):
+            if int(request["reviewer"]) != int(actor_id):
                 raise PermissionError("Only the squad creator can review this request.")
             con.execute(
                 "UPDATE squad_join_requests SET status=? WHERE id=?",
                 ("APPROVED" if approve else "REJECTED", int(request_id)),
             )
-            if approve:
+            already = con.execute(
+                "SELECT 1 FROM operation_squad_members WHERE squad_id=? AND user_id=?",
+                (request["squad_id"], request["user_id"]),
+            ).fetchone()
+            if approve and not already:
+                requester = con.execute("SELECT active FROM users WHERE id=?", (request["user_id"],)).fetchone()
+                if not requester or not requester["active"]:
+                    raise ValueError("That account is no longer active.")
                 con.execute(
                     "INSERT INTO operation_squad_members(squad_id,user_id,joined_at) VALUES(?,?,?)",
                     (request["squad_id"], request["user_id"], now_iso()),
@@ -1404,7 +1437,11 @@ class OperationService:
                 "UPDATE operation_join_requests SET status=? WHERE id=?",
                 ("APPROVED" if approve else "REJECTED", int(request_id)),
             )
-            if approve:
+            attending = con.execute(
+                "SELECT 1 FROM operation_attendees WHERE operation_id=? AND user_id=?",
+                (request["operation_id"], request["user_id"]),
+            ).fetchone()
+            if approve and not attending:   # added meanwhile: no 2nd seat / point
                 user = con.execute(
                     "SELECT role,active FROM users WHERE id=?", (request["user_id"],)
                 ).fetchone()
@@ -1435,6 +1472,21 @@ class OperationService:
             )
             if not cursor.fetchone():
                 raise ValueError("You are not participating in the active operation.")
+            # Remember it, so a request to come back is refused for everyone
+            # (an original attendee could leave and rejoin for another point).
+            if not con.execute(
+                "SELECT 1 FROM operation_join_requests WHERE operation_id=? AND user_id=? AND status='APPROVED'",
+                (operation["id"], int(user_id)),
+            ).fetchone():
+                con.execute(
+                    "INSERT INTO operation_join_requests(operation_id,user_id,request_text,status,created_at) "
+                    "VALUES(?,?,?,'APPROVED',?)",
+                    (operation["id"], int(user_id), "(left the operation)", now_iso()),
+                )
+            con.execute(
+                "UPDATE operation_join_requests SET status='REJECTED' WHERE operation_id=? AND user_id=? "
+                "AND status='PENDING'", (operation["id"], int(user_id)),
+            )
 
     def create_group_chat(self, name, creator_id, member_ids):
         name = str(name).strip()
@@ -1477,6 +1529,8 @@ class OperationService:
             ).fetchone()
             if not member:
                 raise PermissionError("You are not a member of this conversation.")
+            con.execute("DELETE FROM typing_presence WHERE conversation_id=? AND user_id=?",
+                        (int(conversation_id), int(user_id)))
             if kind == "SQUAD" and conversation["squad_id"] is not None:
                 squad_id = int(conversation["squad_id"])
                 con.execute("DELETE FROM operation_squad_members WHERE squad_id=? AND user_id=?", (squad_id, int(user_id)))
@@ -1486,11 +1540,15 @@ class OperationService:
                     (squad_id,),
                 ).fetchall()
                 if not remaining:
-                    con.execute("DELETE FROM squad_join_requests WHERE squad_id=?", (squad_id,))
-                    con.execute("DELETE FROM message_conversations WHERE squad_id=?", (squad_id,))
-                    con.execute("DELETE FROM operation_squads WHERE id=?", (squad_id,))
+                    # The last one out: the squad, its chat and its messages go
+                    # (this used to fail on the messages still pointing at it).
+                    OperationService._purge_squad(con, squad_id)
                 elif squad and int(squad["leader_id"]) == int(user_id):
                     con.execute("UPDATE operation_squads SET leader_id=? WHERE id=?", (int(remaining[0]["user_id"]), squad_id))
+            elif not con.execute("SELECT 1 FROM conversation_members WHERE conversation_id=? LIMIT 1",
+                                 (int(conversation_id),)).fetchone():
+                # Nobody is left to read it: don't keep the group forever.
+                OperationService._purge_conversation(con, int(conversation_id))
 
     def delete_conversation(self, conversation_id, actor_id):
         """Delete a group as its creator, or a squad as its leader; admins may delete either."""
@@ -1513,27 +1571,30 @@ class OperationService:
             if not allowed:
                 raise PermissionError("Only the group creator, squad leader, or an administrator can delete it.")
             if conversation["conversation_type"] == "SQUAD" and conversation["squad_id"] is not None:
-                squad_id = int(conversation["squad_id"])
-                con.execute("DELETE FROM squad_join_requests WHERE squad_id=?", (squad_id,))
-                con.execute("DELETE FROM operation_squad_members WHERE squad_id=?", (squad_id,))
-                # Clean every conversation tied to the squad before removing the
-                # referenced squad row; this is safe even if an older DB has duplicates.
-                linked_ids = [int(row["id"]) for row in con.execute(
-                    "SELECT id FROM message_conversations WHERE squad_id=?", (squad_id,)
-                ).fetchall()]
-                for linked_id in linked_ids:
-                    con.execute("DELETE FROM conversation_members WHERE conversation_id=?", (linked_id,))
-                    OperationService._delete_message_children(
-                        con, "conversation_id=?", (linked_id,))
-                    con.execute("DELETE FROM user_messages WHERE conversation_id=?", (linked_id,))
-                con.execute("DELETE FROM message_conversations WHERE squad_id=?", (squad_id,))
-                con.execute("DELETE FROM operation_squads WHERE id=?", (squad_id,))
+                OperationService._purge_squad(con, int(conversation["squad_id"]))
             else:
-                con.execute("DELETE FROM conversation_members WHERE conversation_id=?", (int(conversation_id),))
-                OperationService._delete_message_children(
-                    con, "conversation_id=?", (int(conversation_id),))
-                con.execute("DELETE FROM user_messages WHERE conversation_id=?", (int(conversation_id),))
-                con.execute("DELETE FROM message_conversations WHERE id=?", (int(conversation_id),))
+                OperationService._purge_conversation(con, int(conversation_id))
+
+    @staticmethod
+    def _purge_conversation(con, conversation_id):
+        """Remove a chat and everything pointing at it. typing_presence too: a
+        "typing..." row left by someone who closed the app mid-message used
+        to make the chat impossible to delete."""
+        for table in ("typing_presence", "conversation_read_state", "conversation_members"):
+            con.execute(f"DELETE FROM {table} WHERE conversation_id=?", (int(conversation_id),))
+        OperationService._delete_message_children(con, "conversation_id=?", (int(conversation_id),))
+        con.execute("DELETE FROM user_messages WHERE conversation_id=?", (int(conversation_id),))
+        con.execute("DELETE FROM message_conversations WHERE id=?", (int(conversation_id),))
+
+    @staticmethod
+    def _purge_squad(con, squad_id):
+        """Remove a squad, its join requests and every chat tied to it (safe
+        even if an older DB has more than one)."""
+        con.execute("DELETE FROM squad_join_requests WHERE squad_id=?", (int(squad_id),))
+        con.execute("DELETE FROM operation_squad_members WHERE squad_id=?", (int(squad_id),))
+        for row in con.execute("SELECT id FROM message_conversations WHERE squad_id=?", (int(squad_id),)).fetchall():
+            OperationService._purge_conversation(con, int(row["id"]))
+        con.execute("DELETE FROM operation_squads WHERE id=?", (int(squad_id),))
 
     def dm_conversation(self, user_id, recipient_id):
         first, second = sorted((int(user_id), int(recipient_id)))
@@ -2122,7 +2183,7 @@ class OperationService:
                     destinations = []
                     for destination_row in destination_rows:
                         destination_plot = {"id": int(destination_row["id"]),
-                                            "polygon": json.loads(destination_row["polygon_json"])}
+                                            "polygon": stored_polygon(destination_row["polygon_json"])}
                         try:
                             self._require_adjacent(con, destination_plot)
                             destinations.append(destination_plot)
@@ -2188,7 +2249,7 @@ class OperationService:
                    LEFT JOIN map_missions m ON m.plot_id=p.id AND m.active=1
                    WHERE p.owner='NEUTRAL' AND m.id IS NULL"""
             ).fetchall():
-                plot = {"id": int(plot_row["id"]), "polygon": json.loads(plot_row["polygon_json"])}
+                plot = {"id": int(plot_row["id"]), "polygon": stored_polygon(plot_row["polygon_json"])}
                 try:
                     self._require_adjacent(con, plot)
                     available_plots.append(plot)
@@ -2217,7 +2278,7 @@ class OperationService:
                 if (previous_auto and previous_auto["active"] and not previous_auto["completed_at"]
                         and previous_auto["owner"] == "NEUTRAL" and previous_auto_mission_id != manual_keep_id):
                     previous_plot = {"id": int(previous_auto["plot_id"]),
-                                     "polygon": json.loads(previous_auto["polygon_json"])}
+                                     "polygon": stored_polygon(previous_auto["polygon_json"])}
                     try:
                         self._require_adjacent(con, previous_plot)
                         auto_keep_id = previous_auto_mission_id
@@ -2237,7 +2298,7 @@ class OperationService:
                 eligible_existing = []
                 for candidate_row in candidate_rows:
                     candidate_plot = {"id": int(candidate_row["plot_id"]),
-                                      "polygon": json.loads(candidate_row["polygon_json"])}
+                                      "polygon": stored_polygon(candidate_row["polygon_json"])}
                     try:
                         self._require_adjacent(con, candidate_plot)
                         eligible_existing.append(int(candidate_row["id"]))
@@ -2319,7 +2380,7 @@ class OperationService:
                 ).fetchall()
                 eligible = []
                 for row in free_rows:
-                    candidate = {"id": int(row["id"]), "polygon": json.loads(row["polygon_json"])}
+                    candidate = {"id": int(row["id"]), "polygon": stored_polygon(row["polygon_json"])}
                     try:
                         self._require_adjacent(con, candidate)
                         eligible.append(candidate)
@@ -2611,7 +2672,7 @@ class OperationService:
                 value = int(value)
             except (ValueError, TypeError) as exc:
                 raise ValueError(f"{SETTING_LABELS[key]} must be a whole number.") from exc
-            maximum = 100 if key.startswith("relocation_") else 1000
+            maximum = 100 if key.startswith("relocation_") else (1 if key == "fv_regen_per_turn" else 1000)
             if value < 0 or value > maximum:
                 raise ValueError(f"{SETTING_LABELS[key]} must be between 0 and {maximum}.")
             values[key] = value
@@ -2629,7 +2690,7 @@ class OperationService:
         if not row:
             raise ValueError("Plot not found.")
         plot = dict(row)
-        plot["polygon"] = json.loads(plot.pop("polygon_json"))
+        plot["polygon"] = stored_polygon(plot.pop("polygon_json"))
         return plot
 
     def _require_adjacent(self, con, plot):
@@ -2647,7 +2708,7 @@ class OperationService:
         if any(int(row["id"]) in manual_ids for row in lsh_plots):
             return
         if not any(
-            plots_are_adjacent(plot["polygon"], json.loads(row["polygon_json"]))
+            plots_are_adjacent(plot["polygon"], stored_polygon(row["polygon_json"]))
             for row in lsh_plots
         ):
             raise ValueError("Recon and territory actions are limited to plots next to LSH territory.")
@@ -2976,7 +3037,7 @@ class OperationService:
                     ).fetchall()
                 }
                 if not (manual_threat_ids & threat_ids) and not any(
-                    plots_are_adjacent(plot["polygon"], json.loads(row["polygon_json"]))
+                    plots_are_adjacent(plot["polygon"], stored_polygon(row["polygon_json"]))
                     for row in threats
                 ):
                     raise ValueError("There is no adjacent Enemy or Government plot to defend against.")

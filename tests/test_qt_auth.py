@@ -103,5 +103,39 @@ class QtAuthTests(unittest.TestCase):
                 controller.close()
 
 
+class LogoutWhileBusyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.application = QApplication.instance() or QApplication([])
+
+    def test_logout_during_a_request_happens_when_it_ends(self):
+        controller = None
+        loop = QEventLoop()
+        try:
+            with patch("qt_auth.connection_settings", return_value=("", "verify-full", "")):
+                controller = AuthController()
+                controller.busyChanged.connect(lambda: loop.quit() if not controller.busy else None)
+                QTimer.singleShot(2000, loop.quit)
+                loop.exec()
+            controller._user = {"id": 1}
+            sessions = []
+            controller.sessionChanged.connect(lambda: sessions.append(controller._user))
+            release = threading.Event()
+            controller.run_background(lambda: release.wait(2), lambda _r: None)   # a poll is running
+            self.assertTrue(controller.busy)
+            controller.logout()                    # used to be silently ignored
+            self.assertIsNotNone(controller._user)
+            release.set()
+            waited = QEventLoop()
+            controller.sessionChanged.connect(waited.quit)
+            QTimer.singleShot(3000, waited.quit)
+            waited.exec()
+            self.assertIsNone(controller._user)
+            self.assertEqual(sessions, [None])
+        finally:
+            if controller is not None:
+                controller.close()
+
+
 if __name__ == "__main__":
     unittest.main()

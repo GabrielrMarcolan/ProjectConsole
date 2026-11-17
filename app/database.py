@@ -47,6 +47,20 @@ def _load_sqlite():
 def is_admin_role(role):
     return str(role).upper() in ADMIN_ROLES
 
+def _template_fields(text):
+    """A template's stored fields_json: only well-formed fields (a dict with
+    a key). Unreadable text reads as no fields instead of breaking the
+    TEMPLATES list and every document form for everyone."""
+    try:
+        fields = json.loads(text) if isinstance(text, str) else text
+    except ValueError:
+        return []
+    if not isinstance(fields, list):
+        return []
+    return [field for field in fields
+            if isinstance(field, dict) and isinstance(field.get("key"), str) and field["key"].strip()]
+
+
 def now_iso():
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
@@ -599,7 +613,7 @@ class LSHDatabase:
         result = []
         for row in rows:
             item = dict(row)
-            item["fields"] = json.loads(item.pop("fields_json"))
+            item["fields"] = _template_fields(item.pop("fields_json"))
             result.append(item)
         return result
 
@@ -609,11 +623,18 @@ class LSHDatabase:
         if not row:
             return None
         item = dict(row)
-        item["fields"] = json.loads(item.pop("fields_json"))
+        item["fields"] = _template_fields(item.pop("fields_json"))
         return item
 
     def delete_template(self, name, actor_id):
         with self.connect() as con:
+            # Same rule as saving one: L4+ only.
+            actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1", (actor_id,)).fetchone()
+            if not actor:
+                raise PermissionError("An active authenticated user is required to delete templates.")
+            if int(actor["clearance"]) < 4:
+                raise PermissionError(
+                    f"You can delete templates only with clearance level 4 or higher (your clearance: L{int(actor['clearance'])}).")
             row = con.execute("SELECT id FROM document_templates WHERE name=?", (name,)).fetchone()
             if not row:
                 return False
@@ -657,11 +678,11 @@ class LSHDatabase:
                 )
         con = connection
         if actor_id is not None:
-            actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1",
+            actor = con.execute("SELECT id, clearance, role FROM users WHERE id=? AND active=1",
                                 (actor_id,)).fetchone()
             if not actor:
                 raise PermissionError("An active authenticated user is required to create documents.")
-            if int(clearance) > int(actor["clearance"]):
+            if int(clearance) > int(actor["clearance"]) and not is_admin_role(actor["role"]):
                 raise PermissionError(
                     f"You can create documents up to your own clearance (L{int(actor['clearance'])}).")
         if template_number is not None:
@@ -741,48 +762,55 @@ class LSHDatabase:
             return True
         return bool(user.get("division")) and doc["division"] == user["division"]
 
+    def _document_actor(self, con, actor_id, doc, verb, new_clearance=None):
+        """The active user changing ``doc``. An administrator may change any
+        document; anyone else only one they can SEE (clearance AND division,
+        the same rule as reading it), and never above their own clearance.
+        (The console's DELETE <id> used to delete documents of other
+        divisions the user couldn't even open.)"""
+        actor = con.execute(
+            "SELECT id, clearance, role, division FROM users WHERE id=? AND active=1", (actor_id,)
+        ).fetchone()
+        if not actor:
+            raise PermissionError(f"An active authenticated user is required to {verb} documents.")
+        if new_clearance is not None and int(new_clearance) not in CLEARANCES:
+            raise ValueError("Clearance must be 1–5.")
+        if is_admin_role(actor["role"]):
+            return actor
+        own = int(actor["clearance"])
+        if own < int(doc["clearance"]) or (new_clearance is not None and int(new_clearance) > own):
+            raise PermissionError(f"You can {verb} documents up to your own clearance (L{own}).")
+        if doc["division"] != "GENERAL" and doc["division"] != actor["division"]:
+            raise PermissionError(f"You can only {verb} documents of your own division or GENERAL ones.")
+        return actor
+
     def edit_document(self, doc_id, title, body, clearance, actor_id, created_at=None):
         with self.connect() as con:
             doc = con.execute("SELECT * FROM documents WHERE id=? AND deleted_at IS NULL", (doc_id,)).fetchone()
             if not doc:
                 raise ValueError("Document not found.")
-            
-            actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1", (actor_id,)).fetchone()
-            if not actor:
-                raise PermissionError("An active authenticated user is required to edit documents.")
+            self._document_actor(con, actor_id, doc, "edit", new_clearance=clearance)
             created_at = normalize_document_timestamp(created_at or doc["created_at"])
-            
-            # Check if actor has sufficient clearance to edit this document
-            if int(actor["clearance"]) < int(doc["clearance"]):
-                raise PermissionError(
-                    f"You can edit documents up to your own clearance (L{int(actor['clearance'])}).")
-            
             con.execute("INSERT INTO document_versions(document_id,title,body,changed_by,changed_at) VALUES(?,?,?,?,?)",
                         (doc_id, doc["title"], doc["body"], actor_id, now_iso()))
-            
+
             # Updated SQL to include clearance
             con.execute("""UPDATE documents
                            SET title=?, body=?, clearance=?, created_at=?, updated_by=?, updated_at=?
                            WHERE id=?""",
                         (title.strip(), body, int(clearance), created_at, actor_id, now_iso(), doc_id))
-            
+
             self.audit(con, actor_id, "DOCUMENT_EDIT", "document", doc_id,
                        f"title={title.strip()}; clearance={clearance}; created_at={created_at}")
 
     def delete_document(self, doc_id, actor_id):
         with self.connect() as con:
-            doc = con.execute("SELECT title, clearance FROM documents WHERE id=? AND deleted_at IS NULL", (doc_id,)).fetchone()
+            doc = con.execute(
+                "SELECT title, clearance, division FROM documents WHERE id=? AND deleted_at IS NULL", (doc_id,)
+            ).fetchone()
             if not doc:
                 raise ValueError("Document not found.")
-            
-            actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1", (actor_id,)).fetchone()
-            if not actor:
-                raise PermissionError("An active authenticated user is required to delete documents.")
-            
-            if int(actor["clearance"]) < int(doc["clearance"]):
-                raise PermissionError(
-                    f"You can delete documents up to your own clearance (L{int(actor['clearance'])}).")
-            
+            self._document_actor(con, actor_id, doc, "delete")
             con.execute("UPDATE documents SET deleted_at=?, updated_by=?, updated_at=? WHERE id=?",
                         (now_iso(), actor_id, now_iso(), doc_id))
             self.audit(con, actor_id, "DOCUMENT_SOFT_DELETE", "document", doc_id, f"title={doc['title']}")
@@ -803,10 +831,12 @@ class LSHDatabase:
             if not doc:
                 return False
             actor = con.execute(
-                "SELECT id FROM users WHERE id=? AND active=1", (actor_id,)
+                "SELECT id, role FROM users WHERE id=? AND active=1", (actor_id,)
             ).fetchone()
             if not actor:
                 raise PermissionError("An active authenticated user is required to restore documents.")
+            if not is_admin_role(actor["role"]):
+                raise PermissionError("Restoring documents requires administrator privileges.")
             con.execute(
                 "UPDATE documents SET deleted_at=NULL, updated_by=?, updated_at=? WHERE id=?",
                 (actor_id, now_iso(), doc_id),
@@ -929,6 +959,19 @@ class LSHDatabase:
             (document_id, report_number, operator_name, subject, status))
         self.audit(con, actor_id, "REPORT_CREATE", "document", document_id,
                    f"report={report_number}; status={status}")
+
+    def lock_user_economy(self, con, user_id):
+        """Make sure the user's economy row exists and hold it until this
+        transaction ends (Postgres). Every spend / refund of one user's
+        DATA or RESOURCES takes it first, so a double click or two PCs can't
+        both pass the same check (two projects at once, a refund twice, a
+        tier limit passed twice)."""
+        con.execute(
+            "INSERT INTO user_economy(user_id,updated_at) VALUES(?,?) ON CONFLICT(user_id) DO NOTHING",
+            (int(user_id), now_iso()),
+        )
+        if self.is_postgres:
+            con.execute("SELECT user_id FROM user_economy WHERE user_id=? FOR UPDATE", (int(user_id),))
 
     def audit(self, con, actor_id, action, object_type=None, object_id=None, details=None):
         """Insert an audit row into a caller-owned transaction.

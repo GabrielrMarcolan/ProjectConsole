@@ -53,7 +53,7 @@ class QtAppTests(unittest.TestCase):
         window = MainWindow(auth)
         try:
             self.assertEqual(window.workspace_tabs.count(), 2)
-            self.assertEqual(window.pages.count(), 12)  # ... FICHAS, RESEARCH
+            self.assertEqual(window.pages.count(), 13)  # ... FICHAS, RESEARCH, SOUNDBOARD
             self.assertEqual(window.page_names[9], "SESSION")
             self.assertEqual(window.page_names[10], "FICHAS")
             self.assertEqual(window.workspace_tabs.tabText(1), "CONSOLE")

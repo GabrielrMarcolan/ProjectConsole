@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from app.battle import BattleService, area_cells, attack_cells, vision_cells
+from app.battle import BattleService, vision_cells
+from app.targeting import Board, resolve, target_tiles
 from app.database import LSHDatabase
 from app.discord_webhooks import build_battle_payload
 from app.fichas import SheetService, attack_text, clean_attack
@@ -26,12 +27,11 @@ class _Dice:
 
 class AreaShapeTests(unittest.TestCase):
     def test_area_specs_are_cleaned(self):
-        self.assertEqual(clean_attack({"area": "cone", "raio": 4, "alcance": 9}),
-                         {"alcance": 0, "curva": False, "lateral": 0, "area": "CONE", "raio": 4})
+        cone = clean_attack({"area": "cone", "raio": 4, "alcance": 9})
+        self.assertEqual((cone["tipo"], cone["aoe"], cone["raio"]), ("CONE", "CONE", 4))
         aura = clean_attack({"area": "CIRCULO", "raio": 2})
-        self.assertEqual((aura["alcance"], aura["raio"]), (0, 2))
-        self.assertEqual(attack_text(aura), "área: círculo raio 2 em volta de si")
-        self.assertEqual(attack_text({"alcance": 6, "area": "circulo", "raio": 1}), "área: círculo raio 1, alcance 6")
+        self.assertEqual((aura["tipo"], aura["alcance"], aura["raio"]), ("AREA", 0, 2))
+        self.assertIn("círculo 1", attack_text({"alcance": 6, "area": "circulo", "raio": 1}))
         self.assertIsNone(clean_attack({"area": "triangle"}))
 
     def test_vision_is_round_and_walls_block_it(self):
@@ -45,18 +45,17 @@ class AreaShapeTests(unittest.TestCase):
 
     def test_circle_lands_in_range_and_cone_points_at_the_click(self):
         spec = {"alcance": 4, "area": "CIRCULO", "raio": 1}
-        hit = area_cells((0, 0), spec, (3, 0), 10, 8, {})
+        board = Board(10, 8, {})
+        hit = resolve((0, 0), spec, (3, 0), board)["area"]
         self.assertEqual({(2, 0), (3, 0), (4, 0), (3, 1), (2, 1), (4, 1)} <= hit, True)
-        with self.assertRaisesRegex(ValueError, "out of range"):
-            area_cells((0, 0), spec, (7, 0), 10, 8, {})
-        with self.assertRaisesRegex(ValueError, "Click the map"):
-            area_cells((0, 0), spec, None, 10, 8, {})
-        cone = area_cells((0, 4), {"area": "CONE", "raio": 3}, (5, 4), 10, 8, {})
+        self.assertIn("range", resolve((0, 0), spec, (7, 0), board)["error"])
+        self.assertFalse(resolve((0, 0), spec, None, board)["ok"])
+        cone = resolve((0, 4), {"area": "CONE", "raio": 3}, (5, 4), board)["area"]
         self.assertEqual(cone, {(1, 4), (1, 3), (1, 5), (2, 4), (2, 3), (2, 5),
                                 (3, 4), (3, 3), (3, 5), (3, 2), (3, 6)})
         self.assertNotIn((0, 4), cone)              # not the attacker
-        # The cone's reach (any direction) is what the board shows before aiming.
-        self.assertIn((0, 1), attack_cells((0, 4), {"area": "CONE", "raio": 3}, 10, 8, {}))
+        # Any tile around the pin gives the cone a direction.
+        self.assertIn((0, 1), target_tiles((0, 4), {"area": "CONE", "raio": 3}, board)[0])
 
 
 class AreaAndVisionBattleTests(unittest.TestCase):

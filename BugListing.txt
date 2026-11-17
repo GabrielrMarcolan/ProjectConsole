@@ -1,5 +1,5 @@
 LSH DATA BANK — BUG LISTING / PROGRESS
-Current build: 10.8.0 — STABLE   (Qt / PySide6 version: app\qt_app.py)
+Current build: 10.11.1 — STABLE   (Qt / PySide6 version: app\qt_app.py)
 Old reference build: Tkinter version in app\main.py (has the feature set to match)
 
 HOW TO READ THIS
@@ -7,6 +7,614 @@ HOW TO READ THIS
   [ ] found, NOT worked on yet  -> tell me which ones to do
   [?] upgrade idea -> tell me if you want it
   Each item: what's wrong -> where -> what I'd do.
+
+====================================================================
+DONE IN 10.11.1  (order.txt: SOUNDBOARD easier to read)
+====================================================================
+
+[x] SOUNDBOARD PAGE REDONE TO READ AT A GLANCE
+    - NOW PLAYING card on top, coloured by what the bot is doing:
+      green = playing, amber = battle music, blue = online but idle,
+      red = offline. Big song title, then "collection X · track 2 of 5 ·
+      🔊 channel". Little equalizer bars dance while music plays.
+    - Bigger buttons that say what they do: "▶ PLAY Taverna",
+      "▶ PLAY SONG 3"; NEXT / STOP only light up while something plays.
+      The volume icon follows the slider (🔇🔈🔉🔊).
+    - After pressing a button: a live "⠋ PLAY sent — waiting for the bot"
+      spinner, then a green ✔ or red ✖ with the bot's answer.
+    - Collections: ♪ and colour on the one playing now; a legend explains
+      ⚔ 🏆 ☠; hovering shows the song count and what each badge means.
+    - Songs: numbered; the one playing gets ▶ and a green row; double-click
+      a number to play that song. "● Unsaved changes" in yellow.
+    - Battle music: a plain-words summary on top ("⚔ ON — battle starts:
+      random track of Combate · 🏆 victory: Vitoria · afterwards: go back
+      to the music from before"), red MISSING if the collection doesn't
+      exist, and "● Unsaved changes" until you SAVE.
+
+[x] BUG: the transition / loop boxes always showed the defaults, not what
+    the bot was really using (now they show the bot's settings until you
+    change them; APPLY turns yellow when there is something to send).
+
+[x] BUG: LINKING A PIN TO A FICHA OVERWROTE THE PLAYER'S VIDA
+    - Choosing a ficha for an existing pin (pin panel > SAVE) wrote the
+      pin's old HP (e.g. 10) into the ficha's VIDA. The panel tried to
+      avoid it, but the server filled the old HP back in. Now a newly
+      linked pin takes the ficha's VIDA; setting HP on purpose still works.
+
+[x] BUG: DELETING A FICHA RESET ITS PINS TO AN OLD HP
+    - Deleting a ficha (app or Discord) left its battle pins with the HP
+      they had when they were linked, not the ficha's current VIDA. They
+      now keep the current VIDA / max (sobrevida included).
+
+[x] BUG: A DOWNED PLAYER (VIDA 0) COULD STILL ATTACK AND MOVE
+    - Turns skip a defeated pin, but its player could still roll attacks
+      and send out-of-turn move / action requests. In a live battle a
+      player's pin at VIDA 0 now gets "is down (VIDA 0) and can't attack /
+      move". The GM can still act for it, and the 4 attribute rolls and
+      the +/- VIDA buttons still work (so they can be healed back up).
+
+[x] BUG: DIRECTION-AIMED ATTACKS WENT PAST THE EDGE OF THE MAP
+    - A beam / projectile / placement aimed by direction near an edge kept
+      going outside the map: the yellow path and red tiles were drawn off
+      the grid, and a zone or trap could be saved on tiles that don't
+      exist. The shot now stops at the edge.
+
+[x] BUG: ZONES / TRAPS / BARRIERS COULD BE PLACED ON A WALL
+    - A lobbed, direction-aimed placement landing on a wall still left its
+      effect on that wall tile. Effects now only use open tiles inside the
+      map; if there is none, the cast is refused ("Nobody is hit there")
+      and no FV is spent.
+
+[x] BUG: an attack with odd numbers (a chain with range 0, min range above
+    range) was cleaned differently the 2nd time it was read, so the saved
+    attack and the editor disagreed. Cleaning is now stable.
+
+[x] BUG: ONE BROKEN FICHA COULD TAKE THE BATTLE SCREEN / FICHAS PAGE DOWN
+    - A single bad value in a ficha (text where a number goes, a missing
+      dice entry, an unreadable attack or FV cost, a list where an object
+      goes: e.g. from a hand-edited fichas.json or a very old format)
+      crashed the reader, and the battle screen and the FICHAS page read
+      EVERY linked ficha, so nobody could open them. Same for a broken
+      stored condition on a pin.
+    - Reading now never crashes: a bad number falls back to its default,
+      a die in the oldest format ("2d6" alone) still works, junk dice are
+      skipped, an unreadable attack becomes a plain die. Saving a bad
+      value from the editor still shows the error as before.
+    - Your 14 real fichas read exactly the same as before.
+
+[x] BUG: A BAD soundboard.json OR BAD STORED SOUNDBOARD DATA CRASHED IT
+    - IMPORT soundboard.json failed with a raw error (and imported
+      nothing) if anything in the file had the wrong shape: a collection
+      that was a number / list, a guild without collections... Bad entries
+      are now skipped and the good ones are imported.
+    - A bad stored value (battle music fade / volume, the bot's status)
+      made the SOUNDBOARD page fail to load and + NEW collection crash.
+      Reading now falls back to the defaults; SAVING a bad number still
+      shows the error. The page also ignores junk numbers from the bot
+      (track, volume, seconds) instead of crashing.
+
+[x] BUG: ONE BROKEN ROW COULD LOCK EVERYBODY OUT OF A BATTLE
+    - If a battle's stored map tiles, fog, pin conditions, effect tiles,
+      requests or log had the wrong shape (or weren't readable at all),
+      the battle screen refused to open and moving / attacking / NEXT
+      TURN crashed. They are now read through safe readers: a broken
+      value counts as empty.
+    - A zone / trap whose dice can't be read blocked NEXT TURN for good
+      (the turn tried to roll it every time). It now fades with a line in
+      the log and the turn goes on.
+
+[x] BUG: A BROKEN preferences.json STOPPED LSH FROM STARTING
+    - If the PC's preferences file was cut off or hand-edited into
+      something that isn't a settings object, LSH crashed at launch, every
+      time (and saving a preference couldn't fix it, it read the file
+      first). It now reads as the default preferences and the next save
+      repairs it. Also: "false" written by hand no longer counts as ON.
+    - A saved PostgreSQL connection file that isn't an object now gives the
+      normal "could not be read" message instead of a raw error.
+
+[x] BUG: ONE BROKEN ROW OUTSIDE THE BATTLE COULD BREAK A PAGE FOR EVERYONE
+    - A plot whose stored boundary can't be read made the MAP fail to load
+      for everybody and blocked recon on EVERY plot. It is now left off the
+      map and counts as nobody's neighbour.
+    - A ficha whose stored data can't be read broke the FICHAS page, the
+      battle screen and ALL the bot's ficha commands. It now reads as an
+      empty ficha (the others are untouched).
+    - A template whose fields can't be read broke the TEMPLATES list; a
+      condition type whose rules can't be read gave a raw error. Fixed (the
+      condition says to save it again in CONDITIONS).
+
+[x] BUG: ANYONE COULD DELETE A DOCUMENT TEMPLATE
+    - Saving a template needs clearance 4+, but deleting one checked
+      nothing (only the button was hidden). Deleting now needs 4+ too.
+
+[x] BUG: THE LAST MEMBER COULDN'T LEAVE A SQUAD
+    - Leaving a squad as its last member failed with a raw database error
+      (FOREIGN KEY constraint failed) and the squad stayed. It is now
+      removed with its chat and messages. A group chat everyone has left is
+      removed too (it used to stay in the database forever).
+
+[x] BUG: A GROUP / SQUAD COULDN'T BE DELETED IF SOMEONE HAD BEEN TYPING
+    - The "typing..." marker pointed at the chat, so DELETE failed with the
+      same raw error. Someone who closed LSH mid-message left the marker
+      behind for good, so that chat could never be deleted. Leaving or
+      deleting now clears it.
+
+[x] BUG: A DOUBLE CLICK COULD REFUND RESEARCH TWICE (free DATA)
+    - Two CANCEL clicks at the same moment (or two PCs) could both refund
+      half the DATA. Two START clicks could run two projects at once, and two
+      arsenal purchases could both pass a tier limit. Every spend / refund
+      now holds that user's balance until it is done, and cancel only
+      refunds what it removed. (Can't be reproduced without the real
+      database: the tests check the lock is taken and a 2nd cancel refunds
+      nothing.)
+
+[x] BUG: THE CONSOLE COULD DELETE DOCUMENTS YOU CAN'T EVEN OPEN
+    - DELETE <id> in the console only checked clearance, not division: a
+      PESQUISA agent could delete a CONQUISTA document by guessing its
+      number (and edit it the same way). Editing / deleting now follows the
+      same rule as reading: your clearance AND your division (or GENERAL).
+      Administrators can still change anything.
+    - Editing can't raise a document above your own clearance, and an
+      impossible clearance (like 9) is a clear message, not a raw error.
+    - RESTORE (trash) is now checked as administrator-only in the database
+      too, not just on the screen.
+    - An administrator whose own clearance is below 5 couldn't file a
+      document at a level the form offered them. Fixed.
+
+[x] BUG: A DISABLED / DEMOTED ACCOUNT KEPT ITS ACCESS UNTIL LOGOUT
+    - Disabling an account didn't affect someone already logged in: they
+      kept full access until they closed LSH. Lowering someone's clearance
+      or changing their division didn't apply either (they still read the
+      old documents). The app now re-reads the account every 5 seconds (with
+      the online heartbeat): changes apply at once, and a disabled account
+      gets a message and is logged out.
+
+[x] BUG: LEAVE AN OPERATION, ASK BACK IN, GET ANOTHER POINT
+    - "Re-entry is not available" was only enforced for players who had
+      joined BY REQUEST. Someone in the operation from the start could
+      LEAVE, request to join again and, if approved, get a 2nd operation
+      point. Leaving is now final for everyone (their pending requests for
+      it are closed too).
+
+[x] BUG: APPROVING A REQUEST FOR SOMEONE ALREADY IN GAVE A RAW ERROR
+    - Approving a join request for a player the GM had already added to the
+      operation failed with "UNIQUE constraint failed". It now just marks
+      the request done (no 2nd seat, no extra point). Squad requests do the
+      same, and an account disabled meanwhile is no longer added to a
+      squad.
+
+[x] BUG: AN IMPORTED FICHA COULD LOCK ITS OWNER OUT ON DISCORD
+    - A fichas.json with the owner written in quotes ("dono": "566...")
+      was imported as text, and the bot compares it with the Discord id as
+      a number: the owner got "this ficha isn't yours" on !stats, the
+      buttons, the rolls... The owner is now always stored as a number, and
+      the bot also reads fichas already saved the old way correctly.
+
+[x] BUG: A CORRUPT fichas.json COULD BE OVERWRITTEN (bot without the LSH)
+    - When the bot can't reach the database it uses fichas.json. If that
+      file was unreadable, the next change saved over it with only the new
+      ficha. The bot now keeps a copy first (fichas.json.corrompido-<date>)
+      and says so in its log. (The database copy was never at risk.)
+
+[x] BUG: SHRINKING THE BATTLE MAP LEFT THINGS PAST ITS EDGE
+    - A player's out-of-turn MOVE request sent before the GM shrank the map
+      could be accepted and put the pin OUTSIDE the map. Accepting it now
+      says "outside the map now: deny the move". An accepted out-of-turn
+      zone keeps only the cells still on the map.
+    - Zones / traps / barriers kept their cells past the new edge after a
+      resize (pins were pulled back, effects weren't). They are now trimmed,
+      and one left with no cells is removed.
+
+[x] BUG: !ficha criar 'raiva' OVERWROTE SOMEONE ELSE'S 'Raiva'
+    - The database treats ficha names without case ('raiva' = 'Raiva'), but
+      the bot only refused the exact same name. Creating 'raiva' when
+      'Raiva' existed REPLACED Raiva's ficha with the new one and gave it to
+      the new player. The bot now refuses the name ("Já existe uma ficha
+      chamada Raiva"), and the bridge never writes over a ficha whose name
+      only differs in case.
+
+[x] BUG: !sb criar 'combate' COULD WIPE SOMEONE ELSE'S 'Combate' (Postgres)
+    - Same thing for soundboard collections, on the real database only:
+      the new empty 'combate' replaced 'Combate' (its songs and its owner),
+      and deleting 'combate' deleted 'Combate'. The bot now refuses the
+      name, the bot's saves / deletes only touch the exact name, and the app
+      treats 'Combate' / 'COMBATE' as the same name on every database.
+
+[x] BUG: LOGOUT WAS SOMETIMES IGNORED
+    - LOGOUT did nothing if a background refresh was running at that
+      moment (they run every few seconds), and so the automatic logout of
+      a disabled account could be skipped too. Logout now happens as soon
+      as that refresh ends ("CLOSING SESSION // FINISHING THE CURRENT
+      REQUEST").
+
+[x] BUG: TWO GM SCREENS AT ONCE COULD APPLY THINGS TWICE (real database)
+    - Two GM screens pressing ACCEPT on the same player request at the
+      same moment could both apply it (double damage / FV). The second one
+      now waits and gets "already answered".
+    - Two NEXT TURN presses at the same moment could both end the SAME
+      turn (its saves and timed damage ran twice). They now run one after
+      the other. (Each press still advances one turn.)
+    (One screen can't do this: the app already ignores a double click.)
+
+[x] BUG: THE OPERATION BRIEFING DIDN'T REACH DISCORD WITH 6+ MISSIONS
+    - Discord refuses a whole message whose embeds add up to more than 6000
+      characters. The briefing packed up to 10 missions per message; with
+      ordinary missions (~1000 characters each) 6 were already too many, so
+      the briefing - and every message after it - was never posted.
+      Messages are now split by size as well (still at most 10 missions
+      each, a mission and its status always together, nothing dropped). A
+      single very long mission gets its text shortened with "…".
+    - Every message is also trimmed to Discord's per-piece limits before
+      it's sent (title, text, footer), so one long field can't block it.
+
+[x] SECURITY: ONE CLICK ON A RECEIVED .exe IN THE MESSENGER RAN IT
+    - Clicking a file attachment opens it with Windows' default program;
+      for a program or script (.exe, .bat, .ps1, .vbs, .lnk, .msi, .hta,
+      .iso, macro Office files...) that means running it on your PC. A
+      sent "mapa.png.exe" ran with a single click. Those files now say why
+      they weren't opened and ask where to SAVE them instead. Pictures,
+      PDFs, music, text... still open with a click.
+
+[x] BUG: CHAT MESSAGES WITH TAGS WERE SHOWN AS HTML
+    - Qt shows a text as HTML when its first line has something like a
+      tag. A chat message such as  oi <span style="font-size:300px">x</span>
+      filled everyone's chat with giant text (images, colors, hidden text
+      worked too), and a message with <b> in it lost those characters.
+      Chat messages, sender names, the chat title, "is typing", the battle
+      "YOU //" name, the session line and the soundboard's song title are
+      now always shown exactly as typed. Notification / file tooltips too,
+      and a custom die's name in the FICHAS roll result.
+      ("eu <3 voce" and "2 < 3" were never affected.)
+
+[x] BUG: TEXT TYPED WHILE A CHAT MESSAGE WAS SENDING WAS ERASED
+    - The message box was emptied when the database confirmed the send,
+      not when you pressed Enter. Anything typed (or any file attached) in
+      that moment was erased with it. Now only what was actually sent
+      leaves the box; the rest stays.
+
+[x] BUG: CLICKING TWO CONVERSATIONS QUICKLY SHOWED THE WRONG MESSAGES
+    - Clicking conversation B while A was still loading showed A's
+      messages under B's name (B's own load was skipped as "already
+      running"), and a reply then went to B. A late result now never
+      replaces the conversation you're on: the one you picked is loaded.
+      New messages also wait for that load (they could be added to the
+      wrong view right after switching).
+    - Same for the GM's RESEARCH page: switching agents quickly showed the
+      previous agent's tree under the new name.
+
+[x] BUG: PRESSING -5 VIDA THREE TIMES QUICKLY TOOK ONLY 5
+    - The app ignores a request identical to one still running (so a
+      double click doesn't do things twice). The step buttons were caught
+      by that too: the GM's quick VIDA buttons on the battle screen, the
+      player's own VIDA / FV buttons (after their 0.35 s summing) and the
+      FICHAS page's VIDA / FV buttons. A press made while the last one was
+      still on its way was silently dropped. Every press now counts (they
+      run one after the other).
+
+[x] BUG: QUICK ACTIONS ON DIFFERENT THINGS WERE DROPPED / REPLACED
+    - Same cause as above, other buttons:
+      - dragging a 2nd pin right after another: the 2nd move was dropped
+        and the pin jumped back;
+      - a 2nd brush stroke (walls, water, fog reveal / cover) made while
+        the 1st was being saved was lost;
+      - ACCEPT / DENY on another player request right after one: dropped
+        (it stayed in the list);
+      - reacting to two messages quickly: only the LAST reaction was saved.
+      They all go through now; a double click on the SAME request is
+      still ignored.
+
+[x] BUG: MORE BUTTONS ON DIFFERENT THINGS WERE DROPPED
+    - Same cause again: MARK READ on another alert right after one, a map
+      action or SET OWNER on another plot while the 1st was saving, and
+      reviewing another squad / operation join request. Each one now counts
+      as its own request.
+
+[x] BUG: A HUGE MISSION REWARD BLOCKED THE MISSION FOREVER
+    - DATA=5000000000 (a typo) saved fine, but completing the mission then
+      failed every time (the balance can't hold that number). Rewards are
+      now limited to 1,000,000 each and refused when the mission is SAVED.
+      (An existing mission with such a reward: edit it in the bank.)
+
+[x] BUG: A LATE RESULT LEFT THE WRONG BATTLE / SEARCH ON SCREEN
+    - Picking battle session B while A was still loading: B's load was
+      dropped as a repeat and A's result was thrown away, so the screen kept
+      the old map until the next poll. Now B is loaded right away.
+    - DOCUMENTS search: searching again while the first search ran showed
+      the FIRST search's results under the new text. Now the newer search
+      runs.
+
+[x] BUG: FICHA NAMES SHOWN AS HTML ON THE BATTLE BANNER / FICHAS PAGE
+    - A ficha named with tags (e.g. <h1>...) made by a player through the bot
+      changed the size / look of the "TURN:" banner and the FICHAS page
+      header. They are shown as plain text now.
+
+[x] BUG: A FICHA NAMED "@everyone" PINGED THE WHOLE DISCORD SERVER
+    - The bot repeats what players type (ficha names, items, custom dice):
+      "!ficha criar @everyone ..." answered "Ficha criada para @everyone"
+      and pinged everybody (same with @here or a role). The bot now only
+      lets user mentions ping. (The app's own webhooks were already safe.)
+
+[x] BUG: BATTLE MAP TOOLTIPS SHOWED DIE / OWNER NAMES AS HTML
+    - Hovering a zone / trap / barrier: a die named with tags changed the
+      tooltip's look. Shown as plain text now.
+
+HOW I CHECKED (10.11.1): 396 tests. Also checked, no bug: the battle
+session (a late result for another battle is ignored), the map details
+panel and documents (other people's text is escaped / plain), the standard
+loadout (re-equipping buys through the normal checks), the bot's
+soundboard panels (only the person who opened one controls it; a song
+removed meanwhile is handled), the bot's load -> save of fichas /
+collections (no command waits in between), the research GM tools, and a
+fuzz of the ficha EDITING calls as owner / other player / GM (no one else
+can change a ficha, nothing invalid gets stored). Webhook fuzz: 4,000 rounds of mission /
+battle / capture messages checked against Discord's limits. Real-database
+differences checked, no bug: text ids compared with numbers, SQLite-only SQL, true/false values
+(the whole suite ran recording them: none reach the database), errors
+swallowed inside a transaction. Also checked, no bug: completing a
+mission, extracting a plot and closing an operation twice in a row (all
+refuse the 2nd time); deleting plots / arsenal items / bank missions that
+something still points at; time zones in stored times; every page of the
+app opened as GM and as a player on a real (test) database: 121 requests,
+none failed. Battle fuzz: 400 battles, each with
+one stored value broken, then open the screen (GM + player), move, attack,
+NEXT TURN x2, accept requests, END BATTLE: no crash (was 104 kinds).
+Map / templates / fichas / bot fuzz: 300 rounds, one stored value broken:
+no crash (was 6 kinds). Soundboard fuzz: 3,000 rounds of
+broken imports / settings / bot status: no crash (was 51 kinds). Ficha fuzz: 6,000 fichas with random
+broken values + 3,000 broken conditions: no crash (was 19 kinds). Engine fuzz: 1,500 random maps x
+random abilities, every tile: a blue tile is never refused, nothing hits
+the caster or a defeated pin, nothing lands outside the map or on a wall.
+
+No database change in 10.11.1.
+
+
+DATABASE NOTE (10.11.0): adds migration 26 (player requests get a kind:
+DAMAGE / MOVE / ACTION). Open 10.11.0 once on the host BEFORE restarting
+the bot; every PC needs 10.11.0 afterwards.
+
+====================================================================
+DONE IN 10.11.0  (players act only on their turn)
+====================================================================
+
+[x] OUT OF YOUR TURN = ASK THE GM
+    - In the fight (round 1+), a player's move or custom die / attack used
+      outside their own turn doesn't happen: it becomes a request in the
+      GM's battle panel (now "PLAYER REQUESTS", marked OUT OF TURN).
+        MOVE    drag your pin anywhere: it snaps back and the GM sees
+                "wants to move to x,y". ACCEPT moves it (traps spring).
+                A new move request replaces your older one.
+        ACTION  the dice are rolled right away so the GM sees the number,
+                but NOTHING happens yet: no FV spent, no damage, no zone /
+                trap / barrier. ACCEPT (the amount can be changed) pays the
+                FV, places the effect and hits everyone it would have hit.
+                DENY = nothing at all.
+    - Still free at any time: the 4 attribute rolls (VIGOR / TÉCNICA /
+      MENTE / NÚCLEO), d20, initiative, your own +/- VIDA / FV buttons.
+      SAVES stay on your own turn, like before.
+    - On your own turn nothing changed (damage still waits for the GM as
+      always). The GM is never limited.
+    - The roll bar says "Not your turn: casting it sends a request to the
+      GM" while you aim, and your card lists what is waiting.
+    - A move asked for out of turn expires when your own turn starts (you
+      walk yourself then; accepting it later would be a free extra move).
+
+[x] BUG (BOT): A SLOW DISCORD COMMAND COULD UNDO CHANGES MADE MEANWHILE
+    - A bot command that read the fichas and then waited on Discord could,
+      when saving, write back its OLD copy of fichas it never touched if a
+      panel refresh had read newer data in between: e.g. undo battle
+      damage just taken in the app, or delete a ficha created meanwhile.
+      Each command now compares against the copy it read itself
+      (discord-bot\lsh_bridge.py). Needs a bot restart.
+
+[x] BUG (BOT): the !stats panel's VIGOR / TÉCNICA / MENTE / NÚCLEO buttons
+    kept rolling with the mode from when the panel was opened; they now
+    use the ficha's current mode.
+
+[x] BUG: DICE LIKE "d20", "1D8" OR "1d6-1d4" ROLLED WRONG
+    - App: "d20" (no number in front) rolled a flat 20 every time, "1D8"
+      (capital D) a flat 9, "-2+1d6" a flat 5, and junk like "2x5" was
+      accepted as 7. The bot accepts "d20" in !dados add, so such a die
+      broke as soon as it was used in an app battle. An FV cost "d4" was
+      always 4.
+    - App AND bot: "1d6-1d4" was read as 1d6 - 1 + 1d4 (the 2nd die was
+      added). Now every term keeps its sign.
+    - All 6 dice saved in your database still read the same.
+
+HOW I CHECKED (10.11.0): 349 tests (+ the bot race, reproduced) (out-of-turn move / attack / zone,
+accept / deny / changed amount, drag snaps back on the map, move request
+expiring on your turn). A 300-step random battle on a throwaway database
+with the player acting in and out of turn and the GM answering at random:
+no errors. Migration 26 dry-run on the real database (applied twice,
+rolled back).
+
+
+====================================================================
+DONE IN 10.10.1  (order.txt + attack editor bug)
+====================================================================
+
+[x] PREFERENCES > BATTLE MAP MOUSE WHEEL (saved per Windows account)
+    - "Google Maps style" (default): wheel scrolls, Shift+wheel sideways,
+      Ctrl+wheel zooms.
+    - "Classic": the wheel zooms at the mouse like before 10.9.0;
+      Shift+wheel / Ctrl+wheel scroll. Applies right away to every map.
+
+[x] BUG: COULDN'T CLICK ANYTHING IN THE ATTACK EDITOR (FICHAS > ATTACK)
+    - On a die that wasn't an attack yet, every field was greyed out until
+      you ticked a tiny checkbox at the top, which the theme made almost
+      invisible, so the window looked frozen. Now every field is always
+      clickable; changing any of them switches "ATTACK ON" by itself.
+      Fields that don't matter for the chosen type are only dimmed.
+    - The window was wider than a 1366px laptop screen (long drop-down
+      texts), so OK / CANCEL could sit off-screen: drop-downs are narrower
+      and the window always fits the screen.
+    - Two fields were named like Qt's own size() / range functions (could
+      break anything asking the window for its size); renamed.
+
+[x] BUG: DAMAGE REQUESTS LEFT BEHIND BY DELETED PINS / SESSIONS
+    - Deleting a pin or a whole session left its players' unanswered
+      damage requests PENDING forever (the GM couldn't answer them: the
+      session was gone). They now expire like at END BATTLE.
+
+HOW I CHECKED (10.10.1): 342 tests. Plus a 120-step random battle on a
+throwaway database: every attack type, zones, traps and barriers cast by
+the GM and by a player, GM ACCEPT / DENY, enemies walking onto traps and
+8 rounds of turns: no errors, effects fade on time and END BATTLE clears
+them. Lint clean on the whole app and the bot.
+
+(10.10.1 itself had no database change.)
+
+
+DATABASE NOTE (10.10.0): adds migration 25 (battle_effects: zones, traps
+and barriers left on the battle map). If the host never opened 10.9.0,
+migrations 24 AND 25 run together. Open 10.10.0 once on the host BEFORE
+restarting the bot (the bot runs the app's battle code). Every PC needs
+10.10.0 afterwards.
+
+
+====================================================================
+DONE IN 10.10.0  (order.txt: targeting system + sobrevida)
+====================================================================
+
+[x] VIDA AND FV CAN GO OVER THE MAXIMUM (sobrevida)
+    - Healing, +HP / +FV buttons (app, battle screen and the bot's !stats
+      buttons) no longer stop at the max; only 0 is a floor. Lowering
+      VIGOR / MENTE keeps the current values. Nothing new was added: the
+      bars just show e.g. 38 / 30. FV regen per turn still only refills
+      up to the max (it never creates sobrevida by itself).
+
+[x] TACTICAL TARGETING SYSTEM (Wakfu / Dofus style)
+    - Attacks no longer are shapes drawn around the player. Every attack
+      starts at the attacker's pin and is AIMED with the mouse:
+        1. choose the die (⌖) in the roll bar -> targeting mode starts
+        2. blue tiles = where you can aim; hatched = in range but blocked
+           (wall / no line of sight)
+        3. move the mouse: yellow = trajectory (dashed arc when lobbed),
+           red = tiles it hits, white = the chosen tile, purple zig-zag =
+           chain jumps, red X = can't aim there (reason in the roll bar)
+        4. click a blue tile = cast. Esc / right-click / ✕ CANCEL leaves
+           targeting; 🎯 AIM enters it again. Walking range is hidden
+           while aiming.
+    - Reusable engine: app\targeting.py. An ability is only data; the same
+      code gives the map preview AND the server's result (no per-ability
+      logic). Properties, all independent:
+        TYPE (delivery preset)  PROJECTILE, LINE/BEAM, CONE, GROUND AREA,
+                                CHAIN, PLACEMENT
+        AIM       pick a tile / mouse direction / pick someone
+        RANGE + MIN RANGE       (separate from the area size)
+        TRAJECTORY  straight (walls block, needs line of sight) or
+                    lobbed (over walls and pins)
+        COLLISION   stops at the first one hit / goes through (max N) /
+                    passes untouched
+        AREA + SIZE single, circle, square, cross, cone, whole trajectory,
+                    line across (for barriers)
+        AFFECTS     everyone / enemies only / allies only (never yourself)
+        CHAIN       jumps + jump distance (nearest target in line of sight)
+        LASTS       rounds it stays (0 = instant) and what stays:
+                    ZONE = damage to whoever starts a turn inside,
+                    TRAP = springs on the first one to stop on it (enemy
+                    traps are invisible to players), BARRIER = blocks
+                    walking and shots like a wall (never on someone)
+      Distances use the movement rule (diagonals 1/2).
+    - FICHAS: the dice table's 5 attack columns became one ATTACK button
+      that opens the attack editor: every property above + a PRACTICE MAP
+      that previews it under the mouse with the battle map's colours.
+    - Old attacks were converted automatically: straight range ->
+      projectile, curving -> lobbed projectile, círculo -> ground area,
+      cone -> cone. Nothing to redo, but re-check them in the editor.
+    - Rules kept: players' damage waits for the GM (ACCEPT / DENY), one
+      roll for everyone hit, FV cost paid on the cast (a PLACEMENT pays when
+      placed and rolls its dice when the zone / trap hits). The GM may aim
+      out of range. Zones / traps cast by a player also wait for the GM.
+      Effects end on their owner's turn when their rounds are up, and are
+      cleared when the battle ends.
+    - Discord: !dados shows the new attacks; "!dados ataque" on a new-style
+      attack only changes its range.
+
+
+DATABASE NOTE (10.9.0): adds migration 24 (battle_pins.move_diag, the
+fv_regen_per_turn setting, soundboard tables). Database is on 23 now. Open
+10.9.0 once on the host BEFORE restarting the bot: the bot runs the app's
+code, and the new battle code needs migration 24. Every PC needs 10.9.0
+afterwards. Dry-run on the real database (rolled back, run twice): OK.
+
+
+====================================================================
+DONE IN 10.9.0  (order.txt)
+====================================================================
+
+[x] FICHA: the mouse wheel no longer changes numbers / items
+    - Spin boxes and drop-downs on the FICHAS page ignore the wheel until
+      you click them; the wheel scrolls the page instead.
+
+[x] BATTLE MAP WHEEL works like Google Maps
+    - wheel = up/down, Shift+wheel = sideways, Ctrl+wheel = zoom (at the
+      mouse). Touchpads scroll smoothly.
+
+[x] DIAGONAL MOVEMENT no longer goes farther than straight
+    - Diagonals alternate 1 / 2 blocks (1st costs 1, 2nd costs 2, 3rd 1...).
+      With 5 blocks: 5 straight, or 3 diagonals + 1 straight. The count
+      carries over between moves in the same turn, so moving one square
+      at a time doesn't dodge it. Map range, server check and the "TOO FAR"
+      message all use the same rule.
+
+[x] CIRCLE AREA can be 0
+    - RADIUS 0 = only the square it lands on (single-square attack).
+      RADIUS 1 = that square + 1 all around (3x3), as before. Existing
+      powers keep their radius.
+
+[x] FV REGEN PER TURN: 1d2 + half NÚCLEO (rounded down)
+    - At the start of the pin's OWN turn, ficha pins only, never above max,
+      not when defeated. Logged in the battle log ("FV +3").
+    - ADMIN > campaign tools > POINT / RELOCATION RULES: "Battle: FV
+      regained each own turn" (1 = on, 0 = off).
+    - WHY NÚCLEO (halved) and not MENTE: MENTE already sets the size of the
+      tank (10 + 10 x MENTE). Regen from MENTE too would make it count
+      twice (big tank AND fast refill), and the 0-MENTE power builds
+      (colin, luigi, Kai, emi, james, Endromeda: 10 FV) would be stuck at
+      1-2 a turn. NÚCLEO is the power stat, so it sets the flow: MENTE =
+      how much you hold, NÚCLEO = how fast it comes back.
+      Halved because full NÚCLEO (3-5 on your fichas) gives 4-7 a turn,
+      about the cost of a power (2d3 / 3d2), so powers every turn forever.
+      With half: NÚCLEO 3 -> 2-3 a turn, NÚCLEO 5 -> 3-4, roughly one
+      power every 2 turns - powers stay a choice.
+
+[x] FV COST on damage dice (optional, fixed or dice)
+    - FICHAS > custom dice: new FV COST column, e.g. 3 or 1d4 or 2d3+1.
+      Paid when that die's DAMAGE is rolled in a battle (single target or
+      area). Not enough FV -> the roll is refused and nothing is spent
+      (a rolled cost higher than your FV also refuses, nothing spent).
+    - The battle die list shows "(1d4 FV)"; the result says "-3 FV".
+    - Not refunded if the GM DENIES the damage (adjust FV by hand).
+    - Plain rolls without a target (checks) don't cost FV.
+
+[x] SOUNDBOARD PAGE (GM only, last in the menu)
+    - Collections = the same ones !sb uses (now in the database; the bot
+      copies its soundboard.json in the first time it connects to 10.9.0,
+      or use IMPORT soundboard.json). New / rename / delete, songs with
+      title, YouTube link or search, volume, order (UP / DOWN). !sb edits
+      on Discord and app edits are the same rows.
+    - Live control of the bot: PLAY COLLECTION / PLAY SELECTED SONG (in
+      the voice channel you are in on Discord - needs your DISCORD ID in
+      PREFERENCES), NEXT, STOP, master volume, transition fade/crossfade,
+      seconds, repeat mode. Shows if the bot is online and what it plays.
+    - BATTLE MUSIC rework (was: one collection, random track):
+        on/off, collection, pick random / first / next one each battle,
+        "all enemies down" collection and "all players down" collection
+        (one track, then...), after the battle: back to the music from
+        before / fade out and leave / keep playing, master volume during
+        the battle, fade seconds, post the "⚔️" message or not.
+      !musicabatalha on Discord still works and changes the same setting.
+    - Bot without the database (or before migration 24) keeps using
+      soundboard.json exactly as before.
+
+HOW I CHECKED (10.9.0): 322 tests (15 new: diagonal rule + one-at-a-time,
+FV regen own turn only / max / off, FV cost fixed / dice / refused,
+FV COST saved + validated, radius 0, soundboard seed / app<->bot edits /
+rename follows battle music / commands / status / outcome, wheel guard,
+board wheel scroll/shift/ctrl). Rendered the SOUNDBOARD and FICHAS pages
+as GM. Migration 24 dry-run on the real database. Bot: compiles and lint
+clean; NOT run live with the new code (needs migration 24 first).
+
 
 DATABASE NOTE (10.8.0): adds migration 23 (research tables + arsenal
 prices). It runs the first time 10.8.0 connects; after that EVERY PC needs
@@ -349,8 +957,12 @@ attack area, "4 of 5 blocks left", conditions editor, fichas columns. Ran
 the new bot commands offline on a copy of the bot folder.
 
 NOT DONE / FOR YOU
-[ ] Close LSH.exe, run build.bat (10.8.0), install LSH-Setup.exe on every PC;
-    open it on the host first (migration 23), then restart the bot.
+[ ] Close LSH.exe, run build.bat (10.11.1), install LSH-Setup.exe on every PC;
+    open it on the host first (migration 26), THEN restart the bot.
+[ ] Open each ficha's attacks (FICHAS > ATTACK) and check the converted
+    ones, then try a battle: aim, cast, a zone, a trap and a barrier.
+[ ] Try the SOUNDBOARD page with the bot running: PLAY, STOP, then start
+    and end a battle (kill every enemy for the victory track).
 [ ] Create real missions in the Mission Bank before the first operation.
 [x] Build 10.5.0 and open it on the host (database is on 21).
 [x] Schedule the backup (task "LSH DATA BANK PostgreSQL Backup", 03:00).

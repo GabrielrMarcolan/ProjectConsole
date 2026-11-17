@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from app.battle import BattleService, attack_cells, clean_condition_config, condition_summary
+from app.battle import BattleService, clean_condition_config, condition_summary
+from app.targeting import Board, target_tiles
 from app.database import LSHDatabase
 from app.fichas import SheetService, clean_attack
 from app.operations import OperationService
@@ -25,31 +26,24 @@ class _Dice:
 
 class AttackShapeTests(unittest.TestCase):
     def test_no_attack_means_no_range_limit(self):
-        self.assertIsNone(attack_cells((0, 0), None, 5, 5, {}))
+        self.assertIsNone(clean_attack(None))
         self.assertIsNone(clean_attack({"alcance": 0}))
 
-    def test_straight_attacks_follow_the_8_lines_and_stop_at_walls(self):
-        cells = attack_cells((0, 0), {"alcance": 4}, 6, 6, {"2,0": "WALL"})
-        self.assertIn((1, 0), cells)
-        self.assertNotIn((2, 0), cells)      # the wall
-        self.assertNotIn((3, 0), cells)      # behind it
-        self.assertIn((3, 3), cells)         # diagonal line
-        self.assertNotIn((2, 1), cells)      # off the lines
-        self.assertNotIn((0, 5), cells)      # past the range
+    def test_straight_attacks_need_line_of_sight(self):
+        board = Board(6, 6, {"2,0": "WALL"})
+        valid, blocked = target_tiles((0, 0), {"alcance": 4}, board)
+        self.assertIn((1, 0), valid)
+        self.assertIn((2, 0), blocked)       # the wall
+        self.assertIn((3, 0), blocked)       # behind it
+        self.assertIn((2, 1), valid)         # any direction now, not just 8 lines
+        self.assertNotIn((0, 5), valid)      # past the range
 
-    def test_curving_attacks_go_round_walls_within_the_sideways_limit(self):
-        tiles = {"2,0": "WALL"}
-        cells = attack_cells((0, 0), {"alcance": 4, "curva": True, "lateral": 1}, 6, 6, tiles)
-        self.assertIn((3, 0), cells)         # bends round the wall
-        self.assertIn((2, 1), cells)
-        # A wall right in front: the shot steps sideways first and arcs round it.
-        wall = {"4,1": "WALL", "4,2": "WALL", "4,3": "WALL"}
-        self.assertIn((6, 2), attack_cells((3, 2), {"alcance": 6, "curva": True, "lateral": 2}, 12, 8, wall))
-        self.assertNotIn((6, 2), attack_cells((3, 2), {"alcance": 6}, 12, 8, wall))
-        self.assertNotIn((6, 2), attack_cells((3, 2), {"alcance": 6, "curva": True, "lateral": 1}, 12, 8, wall))
-        self.assertNotIn((2, 3),attack_cells((0, 0), {"alcance": 4, "curva": True, "lateral": 0}, 6, 6, {}))
-        # A straight attack ignores "lateral".
-        self.assertEqual(clean_attack({"alcance": 3, "lateral": 2}), {"alcance": 3, "curva": False, "lateral": 0})
+    def test_old_curving_attacks_become_lobbed(self):
+        board = Board(12, 8, {"4,1": "WALL", "4,2": "WALL", "4,3": "WALL"})
+        lobbed, _ = target_tiles((3, 2), {"alcance": 6, "curva": True, "lateral": 2}, board)
+        straight, _ = target_tiles((3, 2), {"alcance": 6}, board)
+        self.assertIn((6, 2), lobbed)
+        self.assertNotIn((6, 2), straight)
 
 
 class ConditionConfigTests(unittest.TestCase):
@@ -104,11 +98,12 @@ class BattleRulesTests(unittest.TestCase):
 
     def test_attack_range_is_checked_for_players(self):
         pin, enemy = self.live(3, 2, 1)
-        self.assertEqual(self.pin(pin, self.raiva)["attacks"], {"faca": {"alcance": 1, "curva": False, "lateral": 0}})
+        faca = self.pin(pin, self.raiva)["attacks"]["faca"]
+        self.assertEqual((faca["tipo"], faca["alcance"]), ("PROJETIL", 1))
         roll = self.battle.damage_roll(pin, "faca", enemy, self.raiva)     # adjacent: in range
         self.assertTrue(roll["pending"])
         self.battle.move_pin(enemy, 5, 5, self.gm)
-        with self.assertRaisesRegex(ValueError, "out of range"):
+        with self.assertRaisesRegex(ValueError, "(?i)out of range"):
             self.battle.damage_roll(pin, "faca", enemy, self.raiva)
         far = self.battle.damage_roll(pin, "fogo", enemy, self.raiva)      # no ataque field: any range
         self.assertEqual((far["pending"], far["total"]), (True, 3))

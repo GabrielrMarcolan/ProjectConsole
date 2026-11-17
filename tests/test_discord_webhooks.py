@@ -40,6 +40,30 @@ class DiscordWebhookTests(unittest.TestCase):
         self.assertTrue(payload["embeds"][0]["title"].startswith("[AUTO]"))
         self.assertIn("Frequência de dados", payload["embeds"][1]["title"])
 
+    def test_long_briefings_stay_under_discords_6000_characters_per_message(self):
+        briefing = "Um grupo armado ocupou o galpão das docas e mantém reféns. " * 10
+        missions = [{"title": f"Resgate {i}", "description": briefing, "danger": "HIGH",
+                     "threats": "Homens armados\nVeículos", "plot_name": "Docas",
+                     "completed_at": "2026-10-26" if i % 3 == 0 else None, "intel": "x" * 900,
+                     "inferential_report": "y" * 900} for i in range(9)]
+        payloads = build_payloads("operation_briefing", {"missions": missions})
+
+        def size(embed):
+            return (len(embed.get("title", "")) + len(embed.get("description", ""))
+                    + len(embed.get("footer", {}).get("text", "")))
+
+        self.assertGreater(len(payloads), 1)
+        self.assertTrue(all(sum(size(e) for e in p["embeds"]) <= 6000 for p in payloads))
+        missions_posted = [e["title"] for p in payloads for e in p["embeds"] if "Frequência" not in e["title"]]
+        self.assertEqual(len(missions_posted), 9)           # nothing dropped
+        for payload in payloads:                            # a mission and its status stay together
+            titles = [e["title"] for e in payload["embeds"]]
+            self.assertFalse(titles[0].startswith("Frequência"))
+        huge = build_payloads("mission_resolved", {"title": "T", "description": "z" * 4000,
+                                                   "intel": "i" * 900, "inferential_report": "r" * 900})
+        self.assertLessEqual(sum(size(e) for e in huge[0]["embeds"]), 6000)
+        self.assertTrue(huge[0]["embeds"][0]["description"].endswith("…"))
+
     def test_operation_briefing_chunks_all_missions_into_discord_valid_messages(self):
         missions = [{"title": f"Mission {i}", "description": "Briefing", "danger": "LOW",
                      "plot_name": f"Plot {i}", "briefing_type": "MISSION"} for i in range(23)]

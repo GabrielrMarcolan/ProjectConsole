@@ -286,6 +286,7 @@ class ResearchService:
     def start_research(self, user_id, node_key):
         with self.db.connect() as con:
             self._user(con, user_id)
+            self.db.lock_user_economy(con, user_id)
             nodes = self._nodes(con)
             by_key = {node["node_key"]: node for node in nodes}
             node = by_key.get(str(node_key))
@@ -324,6 +325,7 @@ class ResearchService:
         """Stop the running project; half of its DATA comes back (rounded down)."""
         with self.db.connect() as con:
             self._user(con, user_id)
+            self.db.lock_user_economy(con, user_id)
             row = con.execute(
                 """SELECT r.node_key,r.data_spent,n.name FROM user_research r
                    JOIN research_nodes n ON n.node_key=r.node_key
@@ -332,7 +334,13 @@ class ResearchService:
             if not row:
                 raise ValueError("No research is running.")
             refund = int(int(row["data_spent"] or 0) * CANCEL_REFUND)
-            con.execute("DELETE FROM user_research WHERE user_id=? AND node_key=?", (int(user_id), row["node_key"]))
+            # Refund only what THIS call removed (a second click finds nothing).
+            removed = con.execute(
+                "DELETE FROM user_research WHERE user_id=? AND node_key=? AND status='ACTIVE' RETURNING node_key",
+                (int(user_id), row["node_key"]),
+            ).fetchone()
+            if not removed:
+                raise ValueError("No research is running.")
             if refund:
                 con.execute("UPDATE user_economy SET data_balance=data_balance+?,updated_at=? WHERE user_id=?",
                             (refund, _now(), int(user_id)))

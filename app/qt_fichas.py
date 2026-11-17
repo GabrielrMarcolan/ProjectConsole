@@ -8,10 +8,10 @@ from __future__ import annotations
 import html
 import json
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QGridLayout,
+    QAbstractSpinBox, QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QGridLayout,
     QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
     QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
     QHeaderView, QVBoxLayout, QWidget,
@@ -20,19 +20,47 @@ from PySide6.QtWidgets import (
 try:
     from .database import is_admin_role
     from .fichas import (
-        ATTRIBUTES, ATTRIBUTE_LABELS, DEFAULT_MOVEMENT, EQUIPMENT_SLOTS, MAX_AREA_RADIUS, MAX_ATTACK_RANGE,
-        MAX_MOVEMENT, MODES, POWERS, SLOT_LABELS, clean_attack,
+        ATTRIBUTES, ATTRIBUTE_LABELS, DEFAULT_MOVEMENT, EQUIPMENT_SLOTS, MAX_MOVEMENT, MODES, POWERS,
+        SLOT_LABELS, attack_text, clean_attack, clean_fv_cost,
     )
+    from .qt_targeting import AttackDialog
 except ImportError:
     from database import is_admin_role
     from fichas import (
-        ATTRIBUTES, ATTRIBUTE_LABELS, DEFAULT_MOVEMENT, EQUIPMENT_SLOTS, MAX_AREA_RADIUS, MAX_ATTACK_RANGE,
-        MAX_MOVEMENT, MODES, POWERS, SLOT_LABELS, clean_attack,
+        ATTRIBUTES, ATTRIBUTE_LABELS, DEFAULT_MOVEMENT, EQUIPMENT_SLOTS, MAX_MOVEMENT, MODES, POWERS,
+        SLOT_LABELS, attack_text, clean_attack, clean_fv_cost,
     )
+    from qt_targeting import AttackDialog
 
 
 POWER_LABELS = {"emissor": "Emissor", "intensificador": "Intensificador",
                 "manipulador": "Manipulador", "acumulador": "Acumulador"}
+
+
+class WheelGuard(QObject):
+    """Scrolling the ficha must scroll the page, not change the number or
+    the item under the mouse: spin boxes and combo boxes only take the wheel
+    after you click them; otherwise the wheel goes to the page."""
+
+    def __init__(self, scroll_area):
+        super().__init__(scroll_area)
+        self.scroll_area = scroll_area
+
+    def guard(self, root):
+        widgets = [root] if isinstance(root, (QAbstractSpinBox, QComboBox)) else []
+        widgets += root.findChildren(QAbstractSpinBox) + root.findChildren(QComboBox)
+        for widget in widgets:
+            if widget.property("wheelGuarded"):
+                continue
+            widget.setProperty("wheelGuarded", True)
+            widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)  # the wheel no longer grabs focus
+            widget.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Wheel and not watched.hasFocus():
+            QApplication.sendEvent(self.scroll_area.viewport(), event)
+            return True
+        return False
 
 
 def _bar(color):
@@ -108,6 +136,9 @@ class FichasView(QWidget):
         self.owner_label = QLabel("")
         self.owner_label.setObjectName("muted")
         self.owner_label.setWordWrap(True)
+        # Names come from players (the bot's !ficha criar): never as HTML.
+        self.name_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.owner_label.setTextFormat(Qt.TextFormat.PlainText)
         head_layout.addWidget(self.name_label)
         head_layout.addWidget(self.owner_label)
         stats = QGridLayout()
@@ -208,18 +239,16 @@ class FichasView(QWidget):
         dice_title.setObjectName("fichaSection")
         dice_layout.addWidget(dice_title)
         dice_hint = QLabel(
-            "Attack (optional): RANGE = blocks it reaches from the player (0 = not an attack, any range). "
-            "CURVES = it can bend round walls, up to SIDEWAYS blocks to the side; otherwise it flies "
-            "in a straight line (8 directions) and a wall stops it. AREA: CÍRCULO = lands on a cell in "
-            "RANGE (RANGE — = around the player) and hits everyone within RADIUS; CONE = RADIUS blocks "
-            "from the player towards where you click. One roll hits every pin inside."
+            "ATTACK (optional): click it to make the die an ability aimed on the battle map — it starts at "
+            "the player's pin; pick its type (projectile, beam, cone, ground area, chain, placement), range, "
+            "trajectory, area, collision and how long it stays, and try it on the practice map. FV COST "
+            "(optional): a number (3) or dice (1d4) of FORÇA DE VONTADE paid each time it is used in a battle."
         )
         dice_hint.setObjectName("muted")
         dice_hint.setWordWrap(True)
         dice_layout.addWidget(dice_hint)
-        self.dice_table = QTableWidget(0, 8)
-        self.dice_table.setHorizontalHeaderLabels(
-            ["NAME", "DICE", "MODE", "RANGE", "CURVES", "SIDEWAYS", "AREA", "RADIUS"])
+        self.dice_table = QTableWidget(0, 5)
+        self.dice_table.setHorizontalHeaderLabels(["NAME", "DICE", "MODE", "ATTACK", "FV COST"])
         self.dice_table.verticalHeader().hide()
         self.dice_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.dice_table.setMinimumHeight(110)
@@ -249,6 +278,8 @@ class FichasView(QWidget):
         detail.addWidget(self.roll_result)
         detail.addStretch(1)
         scroll.setWidget(self.detail)
+        self.wheel_guard = WheelGuard(scroll)
+        self.wheel_guard.guard(self.detail)
         split.addWidget(scroll)
         split.setStretchFactor(0, 1)
         split.setStretchFactor(1, 3)
@@ -372,13 +403,13 @@ class FichasView(QWidget):
         self.movement_spin.setValue(int(data.get("movimento", DEFAULT_MOVEMENT)))
         self.dice_table.setRowCount(0)
         for name, spec in data["dados"]["custom"].items():
-            self._add_die_row(name, spec.get("expr", ""), spec.get("modo", "quantitativo"), spec.get("ataque"))
+            self._add_die_row(name, spec.get("expr", ""), spec.get("modo", "quantitativo"), spec.get("ataque"),
+                              spec.get("custo_fv", ""))
         self._update_power_title()
         self._loading = False
         self._set_dirty(False)
 
-    def _add_die_row(self, name="", expr="", modo="quantitativo", attack=None):
-        attack = clean_attack(attack) or {"alcance": 0, "curva": False, "lateral": 0}
+    def _add_die_row(self, name="", expr="", modo="quantitativo", attack=None, fv_cost=""):
         row = self.dice_table.rowCount()
         self.dice_table.insertRow(row)
         self.dice_table.setItem(row, 0, QTableWidgetItem(name))
@@ -388,46 +419,35 @@ class FichasView(QWidget):
         mode.setCurrentText(modo if modo in MODES else "quantitativo")
         mode.currentIndexChanged.connect(self._mark_dirty)
         self.dice_table.setCellWidget(row, 2, mode)
-        reach = QSpinBox()
-        reach.setRange(0, MAX_ATTACK_RANGE)
-        reach.setSpecialValueText("—")
-        reach.setValue(int(attack["alcance"]))
-        reach.setToolTip("Blocks the attack reaches (— = not an attack)")
-        curve = QCheckBox()
-        curve.setChecked(bool(attack["curva"]))
-        curve.setToolTip("Can bend round walls")
-        side = QSpinBox()
-        side.setRange(0, MAX_ATTACK_RANGE)
-        side.setValue(int(attack["lateral"]))
-        side.setToolTip("Blocks it may drift sideways while curving")
-        area = QComboBox()
-        for label, key in (("—", ""), ("CÍRCULO", "CIRCULO"), ("CONE", "CONE")):
-            area.addItem(label, key)
-        area.setCurrentIndex(max(0, area.findData(attack.get("area") or "")))
-        area.setToolTip("Area attack: one roll hits every pin inside")
-        radius = QSpinBox()
-        radius.setRange(1, MAX_AREA_RADIUS)
-        radius.setValue(int(attack.get("raio") or 2))
-        radius.setToolTip("CÍRCULO: radius around where it lands · CONE: its length")
+        button = QPushButton()
+        button.attack_spec = clean_attack(attack)
+        self._show_attack_button(button)
+        button.clicked.connect(lambda _c=False, b=button: self._edit_attack(b))
+        self.dice_table.setCellWidget(row, 3, button)
+        cost = QTableWidgetItem(str(fv_cost or ""))
+        cost.setToolTip("FV paid each time this die is used in a battle: a number (3) or dice (1d4). "
+                        "Empty = free.")
+        self.dice_table.setItem(row, 4, cost)
+        guard = getattr(self, "wheel_guard", None)
+        if guard is not None:
+            guard.guard(mode)
 
-        def sync(*_args):
-            cone = area.currentData() == "CONE"
-            shaped = bool(area.currentData())
-            reach.setEnabled(not cone)
-            curve.setEnabled(reach.value() > 0 and not shaped)
-            side.setEnabled(reach.value() > 0 and curve.isChecked() and not shaped)
-            radius.setEnabled(bool(area.currentData()))
+    @staticmethod
+    def _show_attack_button(button):
+        text = attack_text(button.attack_spec)
+        button.setText(f"⌖ {text}" if text else "— (not an attack)")
+        button.setToolTip(("Attack: " + text if text else "Not an attack") + " — click to edit")
 
-        for widget, signal in ((reach, reach.valueChanged), (side, side.valueChanged), (curve, curve.toggled),
-                               (area, area.currentIndexChanged), (radius, radius.valueChanged)):
-            signal.connect(sync)
-            signal.connect(self._mark_dirty)
-        sync()
-        self.dice_table.setCellWidget(row, 3, reach)
-        self.dice_table.setCellWidget(row, 4, curve)
-        self.dice_table.setCellWidget(row, 5, side)
-        self.dice_table.setCellWidget(row, 6, area)
-        self.dice_table.setCellWidget(row, 7, radius)
+    def _edit_attack(self, button):
+        row = next((r for r in range(self.dice_table.rowCount()) if self.dice_table.cellWidget(r, 3) is button), -1)
+        item = self.dice_table.item(row, 0) if row >= 0 else None
+        dialog = AttackDialog(self, button.attack_spec, item.text() if item else "")
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            spec = dialog.spec()
+            if spec != button.attack_spec:
+                button.attack_spec = spec
+                self._show_attack_button(button)
+                self._mark_dirty()
 
     def _update_power_title(self, *_args):
         nucleo = self.attr_spins["nucleo"].value()
@@ -463,21 +483,28 @@ class FichasView(QWidget):
             mode = self.dice_table.cellWidget(row, 2)
             if name and expr:
                 custom[name] = {"expr": expr, "modo": mode.currentText() if mode else "quantitativo"}
-                reach, curve, side, area, radius = (
-                    self.dice_table.cellWidget(row, column) for column in (3, 4, 5, 6, 7))
-                shape = area.currentData() if area is not None else ""
-                if reach is not None and (reach.value() > 0 or shape):
-                    custom[name]["ataque"] = {"alcance": reach.value(), "curva": curve.isChecked(),
-                                              "lateral": side.value()}
-                    if shape:
-                        custom[name]["ataque"].update(area=shape, raio=radius.value())
+                button = self.dice_table.cellWidget(row, 3)
+                spec = getattr(button, "attack_spec", None)
+                if spec:
+                    custom[name]["ataque"] = dict(spec)
+                cost_item = self.dice_table.item(row, 4)
+                cost_text = cost_item.text().strip() if cost_item else ""
+                if cost_text:
+                    try:
+                        custom[name]["custo_fv"] = clean_fv_cost(cost_text)
+                    except ValueError as exc:
+                        raise ValueError(f"{name}: {exc}") from exc
         return attributes, modes, powers, equipment, custom
 
     def save(self):
         if not self._current:
             return
         sheet_id = self._current["id"]
-        attributes, modes, powers, equipment, custom = self._collect()
+        try:
+            attributes, modes, powers, equipment, custom = self._collect()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Ficha", str(exc))
+            return
         movement = self.movement_spin.value()
         self.main._run(
             lambda: self.main.sheets.update_sheet(
@@ -492,7 +519,9 @@ class FichasView(QWidget):
             return
         sheet_id = self._current["id"]
         vida, vontade = (delta, 0) if key == "vida" else (0, delta)
-        self.main._run(
+        # Every press counts (one sent while the last is on its way used to be dropped).
+        run = getattr(self.main, "_run_step", self.main._run)
+        run(
             lambda: self.main.sheets.adjust_stats(sheet_id, self.user_id, vida=vida, vontade=vontade),
             lambda _r: self.refresh(quiet=True), "UPDATING FICHA",
         )
@@ -511,9 +540,10 @@ class FichasView(QWidget):
             return result
 
         def shown(result):
-            details = ", ".join(str(item) for item in result["details"])
+            details = html.escape(", ".join(str(item) for item in result["details"]))
             self.roll_result.setText(
-                f"🎲 {html.escape(result['name'])} — {result['label']} ({result['expr']}, {result['modo']}): "
+                f"🎲 {html.escape(result['name'])} — {html.escape(str(result['label']))} "
+                f"({html.escape(str(result['expr']))}, {html.escape(str(result['modo']))}): "
                 f"{details} → <b>{result['total']}</b>")
             self.roll_result.setTextFormat(Qt.TextFormat.RichText)
             self.roll_result.show()

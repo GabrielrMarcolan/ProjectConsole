@@ -192,6 +192,11 @@ class EconomyAndNotificationTests(unittest.TestCase):
         self.assertEqual(parse_economy_rewards("Weapons and vehicles"), {})
         with self.assertRaisesRegex(ValueError, "Structured rewards"):
             parse_economy_rewards("RESOURCES=many")
+        # A typo too big for a balance is refused when the mission is saved,
+        # not when a player finally completes it.
+        self.assertEqual(parse_economy_rewards("DATA=1000000"), {"DATA": 1000000})
+        with self.assertRaisesRegex(ValueError, "at most"):
+            parse_economy_rewards("DATA=5000000000")
 
 
 if __name__ == "__main__":

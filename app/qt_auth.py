@@ -1,7 +1,7 @@
 """Qt-facing authentication bridge; database and password logic stay in Python."""
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, Property, QRunnable, Signal, Slot, QThreadPool, QCoreApplication
+from PySide6.QtCore import QObject, Property, QRunnable, Signal, Slot, QThreadPool, QCoreApplication, QTimer
 
 try:
     from .database import LSHDatabase
@@ -102,6 +102,9 @@ class AuthController(QObject):
         if self._busy != busy:
             self._busy = busy
             self.busyChanged.emit()
+        if not busy and getattr(self, "_logout_pending", False):
+            # After the finished request's own callback has run.
+            QTimer.singleShot(0, self.logout)
 
     def _run_task(self, operation, on_success, failure_prefix):
         self._next_task_id += 1
@@ -339,7 +342,14 @@ class AuthController(QObject):
     @Slot()
     def logout(self):
         if self._busy:
+            # A request (often just a background poll) is running: log out as
+            # soon as it ends. LOGOUT used to be silently ignored then, and so
+            # was the automatic logout of an account disabled meanwhile.
+            if self._user is not None:
+                self._logout_pending = True
+                self._set_status("CLOSING SESSION // FINISHING THE CURRENT REQUEST")
             return
+        self._logout_pending = False
         db = self._db
         user = self._user
         self._user = None

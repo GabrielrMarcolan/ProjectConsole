@@ -40,11 +40,16 @@ def load_app_preferences():
             "map_key_collapsed": False, "map_key_x": 0.0, "map_key_y": 0.0,
             "crt_sound_power": False, "crt_sound_hum": False,
             "crt_palette": "Classic Green", "custom_themes": {},
+            "map_wheel": "GOOGLE",
         }
+    # A broken file (cut off, hand-edited, not an object) must not stop the
+    # app from starting: it reads as the defaults and the next save fixes it.
     try:
         values = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError("Application preferences could not be read.") from exc
+    except (OSError, ValueError):
+        values = {}
+    if not isinstance(values, dict):
+        values = {}
     custom_themes = values.get("custom_themes", {})
     if not isinstance(custom_themes, dict):
         custom_themes = {}
@@ -93,22 +98,30 @@ def load_app_preferences():
         )
     except (TypeError, ValueError):
         scanline_thickness = 1
+    def flag(key, default):
+        value = values.get(key, default)
+        return value if isinstance(value, bool) else default
+
+    saved_username = values.get("saved_username", "")
     return {
-        "auto_connect": bool(values.get("auto_connect", False)),
-        "remember_login": bool(values.get("remember_login", False)),
-        "saved_username": str(values.get("saved_username", "")),
-        "crt_filter": bool(values.get("crt_filter", False)),
-        "crt_animations": bool(values.get("crt_animations", True)),
+        "auto_connect": flag("auto_connect", False),
+        "remember_login": flag("remember_login", False),
+        "saved_username": saved_username if isinstance(saved_username, str) else "",
+        "crt_filter": flag("crt_filter", False),
+        "crt_animations": flag("crt_animations", True),
         "crt_intensity": max(30, min(160, crt_intensity)),
         "crt_scanline_thickness": scanline_thickness,
         **effect_levels,
         "crt_palette": palette,
         "custom_themes": valid_custom_themes,
-        "map_key_collapsed": bool(values.get("map_key_collapsed", False)),
-        "crt_sound_power": bool(values.get("crt_sound_power", False)),
-        "crt_sound_hum": bool(values.get("crt_sound_hum", False)),
+        "map_key_collapsed": flag("map_key_collapsed", False),
+        "crt_sound_power": flag("crt_sound_power", False),
+        "crt_sound_hum": flag("crt_sound_hum", False),
         "map_key_x": _fraction(values.get("map_key_x", 0.0)),
         "map_key_y": _fraction(values.get("map_key_y", 0.0)),
+        # Battle map mouse wheel: GOOGLE = wheel scrolls, Ctrl+wheel zooms;
+        # ZOOM = the wheel zooms (how it worked before 10.9.0).
+        "map_wheel": "ZOOM" if values.get("map_wheel") == "ZOOM" else "GOOGLE",
     }
 
 
@@ -376,7 +389,7 @@ def saved_connection_settings():
         return dsn, settings.get("sslmode", "verify-full"), settings.get("sslrootcert", "")
     except ImportError as exc:
         raise ValueError("Credential Manager support is missing; reinstall the LSH application.") from exc
-    except (OSError, json.JSONDecodeError, KeyError, TypeError) as exc:
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, AttributeError) as exc:
         raise ValueError("Saved PostgreSQL settings could not be read.") from exc
 
 

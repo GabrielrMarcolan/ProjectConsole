@@ -129,31 +129,68 @@ def _status_embed(mission, failed=False):
             **({"thumbnail": {"url": str(mission["thumbnail_url"])[:1000]}} if mission.get("thumbnail_url") else {})}
 
 
+# Discord refuses a whole message whose embeds add up to more than 6000
+# characters (titles, descriptions, footers, fields). The briefing used to
+# pack 10 missions per message: 6 ordinary missions were already too many, so
+# the whole briefing (and every message after it) was never posted.
+EMBEDS_PER_MESSAGE = 10
+EMBED_CHARACTERS = 5800   # under Discord's 6000, with some room
+
+
+def _embed_size(embed):
+    return (len(str(embed.get("title") or "")) + len(str(embed.get("description") or ""))
+            + len(str((embed.get("footer") or {}).get("text") or ""))
+            + len(str((embed.get("author") or {}).get("name") or ""))
+            + sum(len(str(field.get("name") or "")) + len(str(field.get("value") or ""))
+                  for field in embed.get("fields") or []))
+
+
+def _fit_embed(embed, budget):
+    """Shorten the description so the embed is at most ``budget`` characters."""
+    over = _embed_size(embed) - budget
+    description = str(embed.get("description") or "")
+    if over > 0 and description:
+        embed["description"] = description[:max(0, len(description) - over - 1)] + "…"
+    return embed
+
+
+def _messages(groups, content, continuation):
+    """Messages for these embed groups (a mission + its status stay together),
+    each within Discord's limits; none is dropped."""
+    messages, current, size = [], [], 0
+    for group in groups:
+        group_size = sum(_embed_size(embed) for embed in group)
+        if group_size > EMBED_CHARACTERS:   # one huge mission: shorten it
+            group = [_fit_embed(embed, EMBED_CHARACTERS // len(group)) for embed in group]
+            group_size = sum(_embed_size(embed) for embed in group)
+        if current and (len(current) + len(group) > EMBEDS_PER_MESSAGE or size + group_size > EMBED_CHARACTERS):
+            messages.append(current)
+            current, size = [], 0
+        current.extend(group)
+        size += group_size
+    if current:
+        messages.append(current)
+    return [{"content": content if index == 0 else continuation, "embeds": chunk}
+            for index, chunk in enumerate(messages)]
+
+
 def build_payloads(event, mission):
     """Return one or more valid Discord webhook messages, preserving every active mission."""
     if event == "operation_briefing":
-        missions = list(mission.get("missions") or [])
-        # Discord allows at most 10 embeds per message. Chunk missions without dropping any.
-        chunks, current = [], []
-        for item in missions:
-            needed = 2 if item.get("completed_at") else 1
-            if current and len(current) + needed > 10:
-                chunks.append(current); current = []
-            current.append(_mission_embed(item))
-            if item.get("completed_at") and len(current) < 10:
-                current.append(_status_embed(item))
-        if current: chunks.append(current)
-        if not chunks:
-            chunks = [[{"title": "LSH // OPERAÇÃO INICIADA", "description": "Nenhuma missão disponível para esta operação.", "color": 5763719}]]
+        missions = [item for item in (mission.get("missions") or []) if isinstance(item, dict)]
+        groups = [[_mission_embed(item)] + ([_status_embed(item)] if item.get("completed_at") else [])
+                  for item in missions]
+        if not groups:
+            groups = [[{"title": "LSH // OPERAÇÃO INICIADA", "description": "Nenhuma missão disponível para esta operação.", "color": 5763719}]]
         content = f"@everyone\n**Informações atuais.**\n**__Dados:__** {int(mission.get('data') or 0)}\n**__Recursos:__** {int(mission.get('resources') or 0)}"
         continuation = f"**Continuação das missões disponíveis.**\n**__Dados:__** {int(mission.get('data') or 0)}\n**__Recursos:__** {int(mission.get('resources') or 0)}"
-        return [{"content": content if index == 0 else continuation, "embeds": chunk}
-                for index, chunk in enumerate(chunks)]
+        return _messages(groups, content, continuation)
     if event in ("mission_created", "mission_resolved", "mission_failed", "mission_available"):
         embeds = [_mission_embed(mission)]
         if event == "mission_resolved": embeds.append(_status_embed(mission))
         if event == "mission_failed": embeds.append(_status_embed(mission, failed=True))
-        return [{"content": f"@everyone\n**Informações atuais.**\n**__Dados:__** {int(mission.get('data') or 0)}\n**__Recursos:__** {int(mission.get('resources') or 0)}", "embeds": embeds}]
+        content = f"@everyone\n**Informações atuais.**\n**__Dados:__** {int(mission.get('data') or 0)}\n**__Recursos:__** {int(mission.get('resources') or 0)}"
+        return _messages([embeds], content, content)
     return [{"embeds": [{"title": str(mission.get("title") or "LSH update")[:256], "description": str(mission.get("description") or event)[:4000], "color": 0xA66EF0}]}]
 
 
@@ -217,16 +254,32 @@ def _report_webhook_error(on_error, error):
 
 
 def _safe_post(url, payload, on_error=None):
-    try: _post(url, payload)
+    try: _post(url, _clamp(payload))
     except (URLError, HTTPError, OSError, ValueError) as error:
         _report_webhook_error(on_error, error)
+
+
+def _clamp(payload):
+    """Last guard before posting: Discord refuses the WHOLE message if any
+    single piece is over its limit."""
+    if not isinstance(payload, dict):
+        return payload
+    if payload.get("content"):
+        payload["content"] = str(payload["content"])[:2000]
+    for embed in payload.get("embeds") or []:
+        for key, limit in (("title", 256), ("description", 4096)):
+            if embed.get(key):
+                embed[key] = str(embed[key])[:limit]
+        if isinstance(embed.get("footer"), dict) and embed["footer"].get("text"):
+            embed["footer"]["text"] = str(embed["footer"]["text"])[:2048]
+    return payload
 
 
 def _safe_post_batch(url, payloads, on_error=None):
     """Post chunks sequentially so mission announcements stay in order."""
     for payload in payloads:
         try:
-            _post(url, payload)
+            _post(url, _clamp(payload))
         except (URLError, HTTPError, OSError, ValueError) as error:
             _report_webhook_error(on_error, error)
             return

@@ -193,6 +193,164 @@ class QtBattleFichasTests(unittest.TestCase):
         self.assertNotIn("fv", view["pins"][1])
         self.assertFalse(view["admin"])
 
+    def test_messages_loaded_for_a_conversation_left_meanwhile_arent_shown(self):
+        window = MainWindow(_Auth())
+        try:
+            window._conversation_rows = []
+            window._selected_conversation = 2               # B was clicked while A loaded
+            reloads = []
+            window._run = lambda operation, success, label, **_k: reloads.append(label)
+            with_a = [{"id": 7, "sender_id": 3, "message_text": "msg de A", "created_at": "2026-01-02T09:30:00+00:00",
+                       "display_name": "Bob", "attachments": [], "reactions": []}]
+            window._show_messages(with_a, 1)                 # A's result arrives late
+            from PySide6.QtWidgets import QLabel
+            texts = [label.text() for label in window.message_contents.findChildren(QLabel)]
+            self.assertNotIn("msg de A", texts)
+            self.assertEqual(reloads, ["LOADING MESSAGES"])   # B is loaded instead
+            window._show_messages(with_a, 2)
+            self.assertEqual(window._message_max_id, 7)
+        finally:
+            window.close()
+
+    def test_every_press_of_a_vida_step_button_counts(self):
+        window = MainWindow(_Auth())
+        try:
+            window.battle_board.selected_pin = 4
+            calls = []
+            window.auth.run_background = lambda *_a: False   # a request is still running
+            window.auth.busy = True
+            for _press in range(3):
+                window._battle_quick_hp(-5)
+            calls = [item[2] for item in getattr(window, "_request_queue", [])]
+            self.assertEqual(len(calls), 3)                   # all queued, none dropped
+            self.assertTrue(all(label.startswith("UPDATING HP #") for label in calls))
+        finally:
+            window.close()
+
+    def test_quick_actions_on_different_things_all_go_through(self):
+        window = MainWindow(_Auth())
+        try:
+            window.auth.run_background = lambda *_a: False   # a request is still running
+            window.auth.busy = True
+            window._battle_pin_moved(1, 2, 2)
+            window._battle_pin_moved(2, 3, 3)                 # another enemy dragged right after
+            window.toggle_reaction(10, "👍")
+            window.toggle_reaction(11, "❤")                  # another message
+            window._resolve_damage_request(5, True)
+            window._resolve_damage_request(6, True)           # another request
+            window._resolve_damage_request(6, True)           # double click: ignored
+            labels = [item[2] for item in window._request_queue]
+            self.assertEqual(sum(label.startswith("MOVING PIN") for label in labels), 2)
+            self.assertEqual(sum(label.startswith("REACTING") for label in labels), 2)
+            self.assertEqual(sum(label.startswith("APPLYING REQUEST") for label in labels), 2)
+            window._rows["notification"] = 3
+            window.mark_notification_read()
+            window._rows["notification"] = 4                   # the next alert, right after
+            window.mark_notification_read()
+            labels = [item[2] for item in window._request_queue]
+            self.assertEqual(sum(label.startswith("UPDATING NOTIFICATION #") for label in labels), 2)
+        finally:
+            window.close()
+
+    def test_late_session_or_search_result_loads_the_current_one(self):
+        window = MainWindow(_Auth())
+        try:
+            calls = []
+            window._run = lambda operation, success, label, **_k: calls.append((label, success))
+            window._session_id = lambda: 7                       # session 7 is selected now
+            window._battle_state = "untouched"
+            window._show_session_state({"session": {"id": 3}, "pins": []})   # session 3 arrives late
+            self.assertEqual(window._battle_state, "untouched")
+            self.assertEqual([label for label, _s in calls], ["LOADING SESSION"])
+            calls.clear()
+            window.doc_search.setText("alpha")
+            window.refresh_documents()
+            window.doc_search.setText("alpha bravo")               # searched again meanwhile
+            calls[0][1]([])                                      # "alpha" result arrives
+            self.assertEqual([label for label, _s in calls], ["LOADING DOCUMENTS"] * 2)
+        finally:
+            window.close()
+
+    def test_research_of_an_agent_left_meanwhile_isnt_shown(self):
+        window = MainWindow(_Auth())
+        try:
+            window._research_view_user = 9                  # the GM now looks at agent 9
+            reloads = []
+            window._run = lambda operation, success, label, **_k: reloads.append(label)
+            window._research_state = "untouched"
+            window._show_research(({"nodes": []}, []), 5)    # agent 5's result arrives late
+            self.assertEqual(window._research_state, "untouched")
+            self.assertEqual(reloads, ["LOADING RESEARCH"])
+        finally:
+            window.close()
+
+    def test_text_typed_while_a_message_is_sending_is_kept(self):
+        window = MainWindow(_Auth())
+        try:
+            window._selected_conversation = None   # (open_conversation needs no data)
+            sent_file, new_file = {"file_name": "a.png", "size_bytes": 10}, {"file_name": "b.png", "size_bytes": 10}
+            window._pending_attachments = [sent_file, new_file]
+            window.message_input.setText("oi tudo bem?")      # kept typing after "oi" was sent
+            window._after_send("oi", [sent_file])
+            self.assertEqual(window.message_input.text(), "tudo bem?")
+            self.assertEqual(window._pending_attachments, [new_file])
+            window.message_input.setText("outra coisa")         # cleared and rewritten meanwhile
+            window._after_send("oi", [])
+            self.assertEqual(window.message_input.text(), "outra coisa")
+            window.message_input.setText("oi")
+            window._after_send("oi", [new_file])
+            self.assertEqual((window.message_input.text(), window._pending_attachments), ("", []))
+        finally:
+            window.close()
+
+    def test_other_peoples_text_is_never_rendered_as_html(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QLabel
+        import qt_app
+        window = MainWindow(_Auth())
+        try:
+            sneaky = 'oi <span style="font-size:300px">GRANDE</span> <img src="x">'
+            window._render_message_bubbles([{
+                "id": 1, "sender_id": 2, "message_text": sneaky, "created_at": "2026-01-02T09:30:00+00:00",
+                "display_name": "<b>Bob</b>", "attachments": [], "reactions": []}])
+            labels = window.message_contents.findChildren(QLabel)
+            body = next(label for label in labels if label.objectName() == "messageBody")
+            sender = next(label for label in labels if label.objectName() == "messageSender")
+            self.assertEqual((body.text(), body.textFormat()), (sneaky, Qt.TextFormat.PlainText))
+            self.assertEqual(sender.textFormat(), Qt.TextFormat.PlainText)
+            for label in (window.chat_title, window.chat_typing, window.battle_me_name, window.session_status,
+                          window.battle_banner_title, window.battle_banner_turn,
+                          window.fichas_view.name_label, window.fichas_view.owner_label):
+                self.assertEqual(label.textFormat(), Qt.TextFormat.PlainText)
+            self.assertNotIn("<b>", qt_app._text_tip("<b>x</b>"))
+            board = window.battle_board
+            board.set_state({"session": {"grid_cols": 4, "grid_rows": 4, "effects": [
+                {"kind": "ZONA", "name": "<h1>Fogo</h1>", "owner_name": "<b>Bob</b>",
+                 "rounds_left": 2, "cells": [[1, 1]]}]}, "pins": []}, 1)
+            tip = board._effect_items[0].toolTip()
+            self.assertIn("&lt;h1&gt;Fogo", tip)
+            self.assertNotIn("<b>", tip)
+        finally:
+            window.close()
+
+    def test_clicking_a_received_program_saves_it_instead_of_running_it(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
+        for name in ("mapa.exe", "foto.png.exe", "run.BAT", "x.ps1", "atalho.lnk", "evil.exe. "):
+            self.assertTrue(MainWindow._runs_when_opened(name), name)
+        for name in ("map.png", "notes.pdf", "som.mp3", "ficha.txt", "README"):
+            self.assertFalse(MainWindow._runs_when_opened(name), name)
+        window = MainWindow(_Auth())
+        try:
+            with patch.object(QMessageBox, "warning") as warned, \
+                    patch.object(QFileDialog, "getSaveFileName", return_value=("", "")) as asked:
+                window._open_attachment(6, "mapa.exe")          # cancelled save: nothing runs
+                window._open_attachment(5, "map.png")           # a picture still opens on click
+            warned.assert_called_once()
+            asked.assert_called_once()
+        finally:
+            window.close()
+
     def test_chat_bubbles_show_files_and_reactions(self):
         window = MainWindow(_Auth())
         try:
@@ -400,7 +558,7 @@ class QtUpgrade104Tests(unittest.TestCase):
                 window._adjust_my_vitals("fv", 5)
                 self.assertEqual(window._pending_vitals, {"vida": -2, "fv": 5})
                 window._send_my_vitals()
-                self.assertEqual(run.call_args.args[2], "UPDATING VIDA / FV")
+                self.assertTrue(run.call_args.args[2].startswith("UPDATING VIDA / FV #"))
             combos = window.battle_me_rolls.findChildren(type(window.session_brush))
             target = next(c for c in combos if c.findData(9) >= 0)
             self.assertEqual(target.count(), 2)  # "no damage" + Thug
@@ -422,7 +580,8 @@ class QtUpgrade104Tests(unittest.TestCase):
         origin, reach = board.reach_for(state["pins"][0])
         self.assertEqual(origin, (1, 1))
         self.assertNotIn((2, 1), reach)            # wall
-        self.assertIn((3, 3), reach)               # 2 diagonal steps
+        self.assertIn((3, 2), reach)               # 1 diagonal + 1 straight
+        self.assertNotIn((3, 3), reach)            # 2 diagonals cost 1 + 2 = 3 > 2
         self.assertNotIn((4, 1), reach)            # 3 cells: too far
         self.assertTrue(board._range_items)        # own pin, its turn: range is drawn
         board.brush = "FOG_REVEAL"

@@ -87,8 +87,9 @@ try:
         ATTRIBUTE_BUTTONS, CONDITION_PRESETS, BattleService, clean_condition_config, condition_summary,
         players_view,
     )
-    from .fichas import ATTRIBUTE_LABELS, ATTRIBUTES, SheetService, attack_text
+    from .fichas import ATTRIBUTE_LABELS, ATTRIBUTES, SheetService, attack_text, clean_attack
     from .qt_fichas import FichasView
+    from .qt_soundboard import SoundboardView
     from .qt_session import BattleBoard, KIND_COLORS
     from .qt_map import (
         OWNER_COLORS, PING_LABELS, TerritoryMapCanvas, mission_ping_color,
@@ -111,8 +112,9 @@ except ImportError:
         ATTRIBUTE_BUTTONS, CONDITION_PRESETS, BattleService, clean_condition_config, condition_summary,
         players_view,
     )
-    from fichas import ATTRIBUTE_LABELS, ATTRIBUTES, SheetService, attack_text
+    from fichas import ATTRIBUTE_LABELS, ATTRIBUTES, SheetService, attack_text, clean_attack
     from qt_fichas import FichasView
+    from qt_soundboard import SoundboardView
     from qt_session import BattleBoard, KIND_COLORS
     from qt_map import (
         OWNER_COLORS, PING_LABELS, TerritoryMapCanvas, mission_ping_color,
@@ -499,7 +501,7 @@ NAVIGATION
   OPEN <destination>
     Destinations: WORKSPACE, MAP, ADMIN MAP, DOCUMENTS, OPERATIONS,
                   MESSAGES, RESOURCES, NOTIFICATIONS, ADMIN, PREFERENCES,
-                  FICHAS, RESEARCH
+                  FICHAS, RESEARCH, SOUNDBOARD
   MAP [ADMIN]       Open the operations or administrator map
   OPERATION         Open operations
   MISSION(S)        Open mission tools
@@ -641,6 +643,12 @@ def _hide_unless(widget, condition):
     appear with their page."""
     if not condition:
         widget.hide()
+
+
+def _text_tip(text):
+    """A tooltip showing ``text`` exactly. Qt guesses HTML in tooltips, so
+    another player's message with tags in it would be rendered."""
+    return "<p style='white-space:pre-wrap'>" + html.escape(str(text)) + "</p>"
 
 
 def _plain(row):
@@ -1764,12 +1772,13 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         preferences = load_app_preferences()
         self._display_preferences = preferences
+        BattleBoard.wheel_mode = preferences.get("map_wheel", "GOOGLE")
         self.themes = {**THEMES, **preferences.get("custom_themes", {})}
         self._current_theme = preferences.get("crt_palette", "Classic Green")
         self.page_names = [
             "OVERVIEW", "DOCUMENTS", "OPERATIONS", "OPERATIONS MAP", "MESSAGES",
             "RESOURCES", "NOTIFICATIONS", "ADMINISTRATION", "PREFERENCES",
-            "SESSION", "FICHAS", "RESEARCH",
+            "SESSION", "FICHAS", "RESEARCH", "SOUNDBOARD",
         ]
         if is_admin_role(self.user["role"]):
             self.page_names[3] = "ADMIN MAP"
@@ -1782,7 +1791,7 @@ class MainWindow(QMainWindow):
             self._overview_page(), self._documents_page(), self._operations_page(),
             self._map_page(), self._messages_page(), self._resources_page(),
             self._notifications_page(), self._admin_page(), self._preferences_page(),
-            self._session_page(), self._fichas_page(), self._research_page(),
+            self._session_page(), self._fichas_page(), self._research_page(), self._soundboard_page(),
         ]
         for name, page in zip(self.page_names, self.page_widgets):
             self.nav.addItem(QListWidgetItem(name))
@@ -1791,6 +1800,7 @@ class MainWindow(QMainWindow):
             self.nav.setRowHidden(7, True)
         if not is_admin_role(self.user["role"]):
             self.nav.setRowHidden(9, True)
+            self.nav.setRowHidden(12, True)  # SOUNDBOARD: GM only
         side.addWidget(self.nav, 1)
         self.nav.currentRowChanged.connect(self._navigate)
         side.addWidget(QLabel(f"{self.user['display_name']} // {self.user['role']}"))
@@ -1908,7 +1918,10 @@ class MainWindow(QMainWindow):
             quiet=True,
         )
 
-    def _presence_updated(self, online_user_ids):
+    def _presence_updated(self, result):
+        online_user_ids, account = result
+        if account is not None and not self._refresh_account(account):
+            return
         self._online_user_ids = set(online_user_ids)
         if self.nav.currentRow() == 3:
             self._update_attendee_presence(self._online_user_ids)
@@ -1917,7 +1930,29 @@ class MainWindow(QMainWindow):
 
     def _heartbeat_and_get_presence(self):
         self.operations.mark_online(int(self.user["id"]))
-        return self.operations.online_user_ids(stale_after=15)
+        account = self.db.get_user(int(self.user["id"]))
+        return self.operations.online_user_ids(stale_after=15), (dict(account) if account else {})
+
+    # What the session keeps of the account: refreshed with every heartbeat,
+    # so a clearance / division / role change applies within seconds (the
+    # document list filters on these) instead of at the next login.
+    ACCOUNT_FIELDS = ("display_name", "rank", "credit_grade", "division", "clearance", "role")
+
+    def _refresh_account(self, account):
+        """False (and logged out) when the account was disabled or removed
+        while logged in; it used to keep full access until LSH was closed."""
+        if not account or not account.get("active"):
+            if getattr(self, "_account_closed", False):
+                return False
+            self._account_closed = True
+            QMessageBox.warning(self, "Account disabled",
+                                "This account was disabled by an administrator. You have been logged out.")
+            self.auth.logout()
+            return False
+        for field in self.ACCOUNT_FIELDS:
+            if field in account:
+                self.user[field] = account[field]
+        return True
 
     def _navigate(self, index):
         if 0 <= index < self.pages.count():
@@ -1946,6 +1981,8 @@ class MainWindow(QMainWindow):
                 self.refresh_fichas()
             elif index == 11:
                 self.refresh_research()
+            elif index == 12 and is_admin_role(self.user["role"]):
+                self.soundboard_view.refresh()
 
     # ------------------------------------------------------------ easter eggs
     def _play_easter_egg(self, kind):
@@ -2095,6 +2132,8 @@ class MainWindow(QMainWindow):
                 "FICHAS": ("page", 10),
                 "FICHA": ("page", 10),
                 "RESEARCH": ("page", 11),
+                "SOUNDBOARD": ("page", 12),
+                "MUSIC": ("page", 12),
             }
             destination, row = destinations.get(
                 argument.upper(), (None, None)
@@ -2109,6 +2148,8 @@ class MainWindow(QMainWindow):
                     self.console_write("ACCESS DENIED // administrator role required")
             elif destination == "workspace":
                 self.workspace_tabs.setCurrentIndex(0)
+            elif row is not None and self.nav.isRowHidden(row) and destination == "page":
+                self.console_write("ACCESS DENIED // that workspace is not available to you")
             elif destination == "admin":
                 if (
                     not is_admin_role(self.user["role"])
@@ -2679,6 +2720,18 @@ class MainWindow(QMainWindow):
                 self.crt_sounds.start_hum()
         else:
             self.crt_sounds.stop()
+
+    def _set_map_wheel(self, _index=None):
+        mode = self.map_wheel_selector.currentData() or "GOOGLE"
+        BattleBoard.wheel_mode = mode
+        try:
+            save_app_preferences(map_wheel=mode)
+        except (OSError, ValueError) as exc:
+            self.app_status_bar.showMessage(f"Mouse wheel preference not saved: {exc}", 5000)
+            return
+        self.app_status_bar.showMessage(
+            "Battle map: " + ("the wheel zooms." if mode == "ZOOM" else "the wheel scrolls, Ctrl+wheel zooms."),
+            4000)
 
     def _set_sound_pref(self, key, value):
         try:
@@ -3368,6 +3421,7 @@ class MainWindow(QMainWindow):
         chat_header_layout.addWidget(self.chat_avatar)
         title_status = QVBoxLayout()
         self.chat_title = QLabel("Select a conversation")
+        self.chat_title.setTextFormat(Qt.TextFormat.PlainText)   # group names come from players
         self.chat_title.setObjectName("messengerChatTitle")
         title_status.addWidget(self.chat_title)
         self.chat_presence = QLabel("Select a conversation to view messages.")
@@ -3375,6 +3429,7 @@ class MainWindow(QMainWindow):
         self.chat_presence.setProperty("online", False)
         title_status.addWidget(self.chat_presence)
         self.chat_typing = QLabel("")
+        self.chat_typing.setTextFormat(Qt.TextFormat.PlainText)
         self.chat_typing.setObjectName("messengerTyping")
         self.chat_typing.hide()
         title_status.addWidget(self.chat_typing)
@@ -4299,6 +4354,16 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.fichas_view, 1)
         return page
 
+    def _soundboard_page(self):
+        page, layout = self._page(
+            "SOUNDBOARD",
+            "The Discord bot's music: collections (the same ones !sb shows), live controls for the bot in your "
+            "voice channel, and the battle music it plays when you start and end a battle.",
+        )
+        self.soundboard_view = SoundboardView(self)
+        layout.addWidget(self.soundboard_view, 1)
+        return page
+
     def refresh_fichas(self):
         self.fichas_view.refresh()
 
@@ -4355,6 +4420,19 @@ class MainWindow(QMainWindow):
         theme_row.addWidget(delete_theme)
         theme_layout.addLayout(theme_row)
         layout.addWidget(theme_box)
+
+        wheel_box = QFrame()
+        wheel_box.setObjectName("settingsPanel")
+        wheel_layout = QVBoxLayout(wheel_box)
+        wheel_layout.addWidget(QLabel("BATTLE MAP MOUSE WHEEL"))
+        self.map_wheel_selector = QComboBox()
+        for key, text in BattleBoard.WHEEL_MODES.items():
+            self.map_wheel_selector.addItem(text, key)
+        self.map_wheel_selector.setCurrentIndex(
+            max(0, self.map_wheel_selector.findData(BattleBoard.wheel_mode)))
+        self.map_wheel_selector.currentIndexChanged.connect(self._set_map_wheel)
+        wheel_layout.addWidget(self.map_wheel_selector)
+        layout.addWidget(wheel_box)
 
         crt_box = QFrame()
         crt_box.setObjectName("settingsPanel")
@@ -4656,6 +4734,9 @@ class MainWindow(QMainWindow):
         self.battle_banner_turn = QLabel("")
         self.battle_banner_turn.setObjectName("battleBannerTurn")
         self.battle_banner_turn.setWordWrap(True)
+        # Ficha / pin names come from players: never read them as HTML.
+        self.battle_banner_title.setTextFormat(Qt.TextFormat.PlainText)
+        self.battle_banner_turn.setTextFormat(Qt.TextFormat.PlainText)
         banner_text.addWidget(self.battle_banner_title)
         banner_text.addWidget(self.battle_banner_turn)
         banner.addLayout(banner_text, 1)
@@ -4690,6 +4771,7 @@ class MainWindow(QMainWindow):
         bar = FlowLayout(self.session_controls)
         bar.setContentsMargins(0, 0, 0, 0)
         self.session_status = QLabel("NO SESSION SELECTED")
+        self.session_status.setTextFormat(Qt.TextFormat.PlainText)
         self.session_status.setObjectName("operationStatus")
         bar.addWidget(self.session_status)
         self.session_admin_buttons = []
@@ -4729,6 +4811,7 @@ class MainWindow(QMainWindow):
         )
         self.battle_board.pinSelected.connect(self._show_battle_pin)
         self.battle_board.pinMoved.connect(self._battle_pin_moved)
+        self.battle_board.moveRequested.connect(self._battle_pin_moved)
         self.battle_board.tilesPainted.connect(self._battle_tiles_painted)
         self.battle_board.pinContextRequested.connect(self._battle_pin_menu)
         self.battle_board.moveRejected.connect(self._battle_move_rejected)
@@ -4764,6 +4847,7 @@ class MainWindow(QMainWindow):
         me = QVBoxLayout(self.battle_me_box)
         me.setContentsMargins(12, 10, 12, 10)
         self.battle_me_name = QLabel("")
+        self.battle_me_name.setTextFormat(Qt.TextFormat.PlainText)
         self.battle_me_name.setObjectName("battleMeName")
         self.battle_me_stats = QLabel("")
         self.battle_me_stats.setWordWrap(True)
@@ -4953,21 +5037,71 @@ class MainWindow(QMainWindow):
         layout.addLayout(grid)
         custom_row = QHBoxLayout()
         custom = QComboBox()
-        custom.setToolTip("The ficha's custom dice (!dados add). Attacks show their reach on the map in red.")
+        custom.setToolTip("The ficha's custom dice (!dados add). An attack (⌖) is aimed on the map: "
+                          "choose it, point at the map and click a blue tile.")
         custom_row.addWidget(custom, 1)
         roll_custom = QPushButton("ROLL")
+        current = {"pin": None, "armed": True}
+
+        def chosen_attack():
+            return ((current["pin"] or {}).get("attacks") or {}).get(custom.currentData())
+
+        def is_live():
+            return (self._battle_state or {}).get("session", {}).get("status") == "BATTLE"
+
+        def targeting_here():
+            board = self.battle_board
+            return bool(board.attack and current["pin"] and board.attack[0] == current["pin"]["id"])
+
+        def sync_board():
+            """Targeting mode on the map for the chosen attack (if armed)."""
+            pin, attack = current["pin"], chosen_attack()
+            board = self.battle_board
+            if pin and attack and is_live() and current["armed"] and box.isVisible():
+                if not targeting_here() or board.attack[1] != clean_attack(attack):
+                    board.set_attack(pin["id"], attack)
+            elif targeting_here():
+                board.set_attack(None, None)
+            if attack and is_live():
+                roll_custom.setText("✕ CANCEL" if targeting_here() else "🎯 AIM")
+                roll_custom.setToolTip("Leave targeting mode (Esc / right-click on the map)" if targeting_here()
+                                       else "Aim this attack on the map")
+            else:
+                roll_custom.setText("ROLL")
+                roll_custom.setToolTip("")
+            legend.setVisible(targeting_here())
+            show_area()
 
         def roll_chosen():
             key = custom.currentData()
             if not key:
                 return
-            attack = ((current["pin"] or {}).get("attacks") or {}).get(key)
-            live = (self._battle_state or {}).get("session", {}).get("status") == "BATTLE"
-            if attack and attack.get("area") and live:
-                self._battle_roll(pin_getter(), key, result, area=True)
-            else:
-                self._battle_roll(pin_getter(), key, result, target.currentData())
+            if chosen_attack() and is_live():
+                current["armed"] = not targeting_here()
+                sync_board()
+                if current["armed"]:
+                    self.battle_board.setFocus()
+                return
+            self._battle_roll(pin_getter(), key, result, target.currentData())
 
+        def fire(x, y):
+            """A valid tile was clicked in targeting mode: cast it there."""
+            if not targeting_here() or not box.isVisible():
+                return
+            key = custom.currentData()
+            if not key:
+                return
+            current["armed"] = False      # one cast, then targeting ends
+            self._battle_roll(pin_getter(), key, result, area=True, aim=(x, y))
+            sync_board()
+
+        def cancelled():
+            if current["pin"] and chosen_attack():
+                current["armed"] = False
+                sync_board()
+
+        self.battle_board.attackRequested.connect(fire)
+        self.battle_board.targetingCancelled.connect(cancelled)
         roll_custom.clicked.connect(lambda _c=False: roll_chosen())
         custom_row.addWidget(roll_custom)
         d20 = QPushButton("d20")
@@ -4989,74 +5123,86 @@ class MainWindow(QMainWindow):
         area_info.hide()
         target_row.addWidget(area_info, 1)
         layout.addLayout(target_row)
+        legend = QLabel(
+            "<span style='color:#4da3ff'>■</span> range &nbsp; "
+            "<span style='color:#ffd84d'>■</span> path &nbsp; "
+            "<span style='color:#ff4d4d'>■</span> hit &nbsp; "
+            "<span style='color:#9aa3a0'>▨</span> can't aim &nbsp; "
+            "<span style='color:#ffffff'>□</span> target"
+        )
+        legend.setObjectName("muted")
+        legend.setTextFormat(Qt.TextFormat.RichText)
+        legend.hide()
+        layout.addWidget(legend)
         result = QLabel("")
         result.setObjectName("rollResult")
         result.setWordWrap(True)
         result.hide()
         layout.addWidget(result)
 
-        current = {"pin": None}
-
         def refresh_targets():
-            """Targets for the chosen die: an attack only lists pins in reach
-            (the GM sees everyone, out-of-reach ones marked)."""
+            """Plain custom dice pick a target from the list; attacks are
+            aimed on the map instead."""
             pin = current["pin"]
-            attack = ((pin or {}).get("attacks") or {}).get(custom.currentData())
-            area = self.battle_board.attack_area(pin["id"], attack) if pin and attack else None
+            attack = chosen_attack()
             admin = bool((self._battle_state or {}).get("admin"))
             chosen = target.currentData()
             target.blockSignals(True)
             target.clear()
             target.addItem("— no damage (just roll) —", None)
-            live = (self._battle_state or {}).get("session", {}).get("status") == "BATTLE"
+            live = is_live()
             for other in (self._battle_state or {}).get("pins", []):
                 if not pin or other["id"] == pin.get("id") or other.get("state") == "DEFEATED":
                     continue
-                inside = area is None or (int(other["grid_x"]), int(other["grid_y"])) in area
-                if not inside and not admin:
-                    continue
-                suffix = "" if inside else "  (out of reach)"
-                target.addItem(f"{other['name']}  //  {other['kind']}{suffix}", other["id"])
+                target.addItem(f"{other['name']}  //  {other['kind']}", other["id"])
             index = target.findData(chosen)
             target.setCurrentIndex(index if index >= 0 else 0)
             target.blockSignals(False)
-            is_area = bool(attack and attack.get("area")) and live
-            show_target = custom.count() > 0 and live and target.count() > 1 and not is_area
+            aimed = bool(attack) and live
+            show_target = custom.count() > 0 and live and target.count() > 1 and not aimed
             target.setVisible(show_target)
-            target_label.setVisible(show_target or is_area)
-            area_info.setVisible(is_area)
-            reach = f"  //  {attack_text(attack)}" if attack else ""
-            target_label.setText("AREA ✸" if is_area else "TARGET" + ("" if not attack else " ⌖"))
+            target_label.setVisible(show_target or aimed)
+            area_info.setVisible(aimed)
+            target_label.setText("AIM 🎯" if aimed else "TARGET")
             target.setToolTip(
-                "Custom dice roll as damage against this pin (attributes never do damage)" + reach
+                "Custom dice roll as damage against this pin (attributes never do damage)"
                 + ("\nPlayers' damage waits for the GM to accept it." if not admin else "")
             )
-            if pin and box.isVisible():
-                self.battle_board.set_attack(pin["id"], attack)
-            elif self.battle_board.attack and pin and self.battle_board.attack[0] == pin["id"]:
-                self.battle_board.set_attack(None, None)
-            if is_area:
-                show_area()
+            sync_board()
 
         def show_area():
-            """What the aimed area hits (or how to aim it)."""
-            pin = current["pin"]
-            board = self.battle_board
-            if not pin or not board.aiming() or board.attack[0] != pin["id"]:
+            """What the ability under the mouse would do (or how to aim)."""
+            attack = chosen_attack()
+            if not attack or not is_live():
                 return
-            cells, error = board.area_hit()
-            hits = board.area_targets()
-            how = attack_text(board.attack[1])
-            if cells is None:
-                area_info.setText(f"{how}\n{error or 'Click the map to aim.'}")
-            elif hits:
-                area_info.setText(f"{how}\nHITS: " + ", ".join(other["name"] for other in hits))
+            how = attack_text(attack)
+            if not targeting_here():
+                area_info.setText(f"{how}\nPress 🎯 AIM to target it on the map.")
+                return
+            session = (self._battle_state or {}).get("session") or {}
+            out_of_turn = session.get("turn_pin_id") != (current["pin"] or {}).get("id")
+            if not (self._battle_state or {}).get("admin") and out_of_turn:
+                how += "\n⏳ Not your turn: casting it sends a request to the GM."
+            shot = self.battle_board.preview()
+            if shot is None:
+                area_info.setText(f"{how}\nPoint at the map · click a blue tile to attack · Esc cancels.")
+            elif not shot["ok"]:
+                area_info.setText(f"{how}\n✖ {shot['error']}")
             else:
-                area_info.setText(f"{how}\nNobody inside — click the map to aim.")
+                hits = [other["name"] for other in shot["hits"]]
+                lasting = shot["ability"]["duracao"]
+                text = ("HITS: " + ", ".join(hits)) if hits and shot["ability"]["tipo"] != "COLOCACAO" else (
+                    "nobody here" if not lasting else "")
+                if lasting:
+                    word = {"ZONA": "zone", "ARMADILHA": "trap", "BARREIRA": "barrier"}[shot["ability"]["efeito"]]
+                    text = (text + " · " if text else "") + f"leaves a {word} for {lasting} round(s)"
+                area_info.setText(f"{how}\n{text} — click to cast.")
 
         self.battle_board.aimChanged.connect(show_area)
 
         def update(pin):
+            if (pin or {}).get("id") != (current["pin"] or {}).get("id"):
+                current["armed"] = True
             current["pin"] = pin
             attributes = (pin or {}).get("attributes") or {}
             for key, button in buttons.items():
@@ -5067,10 +5213,17 @@ class MainWindow(QMainWindow):
             custom.blockSignals(True)
             custom.clear()
             attacks = (pin or {}).get("attacks") or {}
+            fv_costs = (pin or {}).get("fv_costs") or {}
             for name in (pin or {}).get("custom_dice") or []:
-                custom.addItem(f"{name}  ⌖" if name in attacks else name, name)
-                if name in attacks:
-                    custom.setItemData(custom.count() - 1, attack_text(attacks[name]), Qt.ItemDataRole.ToolTipRole)
+                label = f"{name}  ⌖" if name in attacks else name
+                if fv_costs.get(name):
+                    label += f"  ({fv_costs[name]} FV)"
+                custom.addItem(label, name)
+                tips = [attack_text(attacks[name])] if name in attacks else []
+                if fv_costs.get(name):
+                    tips.append(f"Costs {fv_costs[name]} FV each time it is used")
+                if tips:
+                    custom.setItemData(custom.count() - 1, " · ".join(tips), Qt.ItemDataRole.ToolTipRole)
             index = custom.findData(chosen_die)
             custom.setCurrentIndex(index if index >= 0 else (0 if custom.count() else -1))
             custom.blockSignals(False)
@@ -5078,7 +5231,11 @@ class MainWindow(QMainWindow):
             roll_custom.setVisible(custom.count() > 0)
             refresh_targets()
 
-        custom.currentIndexChanged.connect(lambda _index: refresh_targets())
+        def die_changed(_index):
+            current["armed"] = True       # choosing an attack enters targeting mode
+            refresh_targets()
+
+        custom.currentIndexChanged.connect(die_changed)
         return box, update
 
     def _session_id(self):
@@ -5187,7 +5344,13 @@ class MainWindow(QMainWindow):
         )
 
     def _show_session_state(self, state):
-        if state is None or state["session"]["id"] != self._session_id():
+        if state is None:
+            return
+        if state["session"]["id"] != self._session_id():
+            # The user picked another session while this one was loading (its
+            # own load was dropped as a repeat): load the one now selected.
+            if self._session_id() is not None:
+                self.load_session_state(quiet=True)
             return
         self._battle_state = state
         session = state["session"]
@@ -5335,8 +5498,12 @@ class MainWindow(QMainWindow):
         state = self._battle_state or {}
         mine = [request for request in state.get("requests") or [] if request.get("pin_id") == pin["id"]]
         for request in mine:
-            lines.append(f"<span style='color:#ffd54a'>⏳ {html.escape(request['label'])} → "
-                         f"{html.escape(request['target_name'])}: {request['total']} — waiting for the GM</span>")
+            if request.get("kind") == "MOVE":
+                what = html.escape(request["label"])
+            else:
+                what = f"{html.escape(request['label'])} → {html.escape(request['target_name'])}: {request['total']}"
+            late = " (out of turn)" if request.get("kind") in ("MOVE", "ACTION") else ""
+            lines.append(f"<span style='color:#ffd54a'>⏳ {what}{late} — waiting for the GM</span>")
         if not pin.get("sheet_id"):
             lines.append("<span style='color:#91a99b'>No ficha linked: only d20 rolls.</span>")
         self.battle_me_stats.setText("<br>".join(lines))
@@ -5549,16 +5716,29 @@ class MainWindow(QMainWindow):
         actor = int(self.user["id"])
         self._battle_call(lambda: self.battle.add_condition(pin_id, name, rounds, actor), "ADDING CONDITION")
 
-    def _battle_roll(self, pin_id, key, result_label, target_id=None, area=False):
+    def _battle_roll(self, pin_id, key, result_label, target_id=None, area=False, aim=None):
         if pin_id is None:
             return
         actor = int(self.user["id"])
-        aim = self.battle_board.aim
+        aim = aim if aim is not None else self.battle_board.aim
 
         def shown(roll):
             details = ", ".join(str(item) for item in roll["details"])
             text = f"🎲 {roll['label']} ({roll['expr']}, {roll['modo']}): {details} → {roll['total']}"
-            if roll.get("area") and roll.get("pending"):
+            if roll.get("placed"):
+                text = f"📍 {roll['label']} placed"
+            if roll.get("fv_cost"):
+                text += f"  💡 -{roll['fv_cost']} FV"
+            effect = roll.get("effect")
+            if effect:
+                word = {"ZONA": "zone", "ARMADILHA": "trap", "BARREIRA": "barrier"}.get(effect["kind"], "effect")
+                text += f"  📍 {word} on {effect['cells']} tile(s) for {effect['rounds']} round(s)"
+            if roll.get("out_of_turn"):
+                text += ("  ⏳ NOT YOUR TURN // sent to the GM: nothing happens (no FV, no damage) "
+                         "unless they ACCEPT")
+            elif roll.get("placed"):
+                pass
+            elif roll.get("area") and roll.get("pending"):
                 text += f"  ⏳ {roll['total']} damage to {roll['target']} sent to the GM (waiting for ACCEPT)"
             elif roll.get("area"):
                 down = [name for name, state in (roll.get("states") or {}).items() if state == "DEFEATED"]
@@ -5610,7 +5790,7 @@ class MainWindow(QMainWindow):
             if result.get("state") == "DEFEATED":
                 self.app_status_bar.showMessage("YOU ARE DOWN // VIDA 0", 6000)
 
-        self._run(lambda: self.battle.adjust_vitals(pin["id"], actor, **changes), done, "UPDATING VIDA / FV")
+        self._run_step(lambda: self.battle.adjust_vitals(pin["id"], actor, **changes), done, "UPDATING VIDA / FV")
 
     def _battle_move_rejected(self, message):
         self.app_status_bar.showMessage(message, 5000)
@@ -5686,7 +5866,12 @@ class MainWindow(QMainWindow):
         if pin_id is None:
             return
         actor = int(self.user["id"])
-        self._battle_call(lambda: self.battle.adjust_hp(pin_id, delta, actor), "UPDATING HP")
+
+        def done(_result):
+            self.load_session_state()
+            self._post_battle_events()
+
+        self._run_step(lambda: self.battle.adjust_hp(pin_id, delta, actor), done, "UPDATING HP")
 
     def _save_battle_pin(self):
         pin_id = self.battle_board.selected_pin
@@ -5727,24 +5912,28 @@ class MainWindow(QMainWindow):
 
     def _battle_pin_moved(self, pin_id, x, y):
         actor = int(self.user["id"])
-        self._run(
-            lambda: self.battle.move_pin(pin_id, x, y, actor),
-            lambda _result: self.load_session_state(quiet=True),
-            "MOVING PIN",
-        )
+        def moved(result):
+            if (result or {}).get("pending"):
+                self.app_status_bar.showMessage(
+                    "⏳ NOT YOUR TURN // move request sent to the GM (ACCEPT / DENY)", 6000)
+            self.load_session_state(quiet=True)
+
+        # Each drag counts: a 2nd pin dragged while the 1st move was still
+        # being saved used to be dropped (and jumped back).
+        self._run_step(lambda: self.battle.move_pin(pin_id, x, y, actor), moved, "MOVING PIN")
 
     def _battle_tiles_painted(self, cells, tile):
         session_id, actor = self._session_id(), int(self.user["id"])
         if session_id is None:
             return
         if tile in ("FOG_REVEAL", "FOG_COVER"):
-            self._run(
+            self._run_step(   # every brush stroke counts (a quick 2nd one was dropped)
                 lambda: self.battle.set_fog(session_id, actor, cells=cells, reveal=tile == "FOG_REVEAL"),
                 lambda _result: self.load_session_state(quiet=True),
                 "UPDATING FOG",
             )
             return
-        self._run(
+        self._run_step(
             lambda: self.battle.set_tiles(session_id, cells, tile, actor),
             lambda _result: self.load_session_state(quiet=True),
             "PAINTING MAP",
@@ -5801,24 +5990,35 @@ class MainWindow(QMainWindow):
         self.battle_requests_box.setVisible(bool(requests))
         if not requests:
             return
-        self.battle_requests_title.setText(f"DAMAGE REQUESTS ({len(requests)})")
+        self.battle_requests_title.setText(f"PLAYER REQUESTS ({len(requests)})")
         new = {request["id"] for request in requests} - self._seen_request_ids
         self._seen_request_ids |= {request["id"] for request in requests}
         if new:
             QApplication.alert(self, 0)
             self.app_status_bar.showMessage(
-                f"⚔ {len(new)} new damage request(s) // ACCEPT or DENY in the battle panel", 8000)
+                f"⚔ {len(new)} new player request(s) // ACCEPT or DENY in the battle panel", 8000)
+        pin_names = {int(pin["id"]): pin["name"] for pin in state.get("pins") or []}
         for request in requests:
             row = QWidget()
             line = QGridLayout(row)
             line.setContentsMargins(0, 0, 0, 0)
             line.setHorizontalSpacing(4)
             details = ", ".join(str(item) for item in request.get("details") or [])
-            text = QLabel(
-                f"<b>{html.escape(request['pin_name'])}</b> → <b>{html.escape(request['target_name'])}</b><br>"
-                f"{html.escape(request['label'])} ({html.escape(request['expr'])}): {html.escape(details)} "
-                f"→ <b>{request['total']}</b>"
-            )
+            kind = request.get("kind") or "DAMAGE"
+            payload = request.get("payload") or {}
+            if kind == "MOVE":
+                body = (f"<b>{html.escape(request['pin_name'])}</b> — <span style='color:#ffd54a'>OUT OF TURN"
+                        f"</span><br>wants to move to {int(payload.get('x', 0))},{int(payload.get('y', 0))}")
+            else:
+                names = [pin_names.get(int(pid), "?") for pid in payload.get("targets") or []]
+                who = ", ".join(names) if kind == "ACTION" else request["target_name"]
+                body = (f"<b>{html.escape(request['pin_name'])}</b> → <b>{html.escape(who or '—')}</b>"
+                        + ("  <span style='color:#ffd54a'>OUT OF TURN</span>" if kind == "ACTION" else "")
+                        + f"<br>{html.escape(request['label'])} ({html.escape(request['expr'])}): "
+                        f"{html.escape(details)} → <b>{request['total']}</b>")
+                if kind == "ACTION" and payload.get("cells"):
+                    body += f"<br>also leaves an effect on {len(payload['cells'])} tile(s)"
+            text = QLabel(body)
             text.setTextFormat(Qt.TextFormat.RichText)
             text.setWordWrap(True)
             line.addWidget(text, 0, 0, 1, 3)
@@ -5827,6 +6027,7 @@ class MainWindow(QMainWindow):
             amount.setValue(int(request["total"]))
             amount.setSuffix(" dmg")
             amount.setToolTip("Change it before accepting to apply another amount")
+            amount.setVisible(kind != "MOVE")
             line.addWidget(amount, 1, 0)
             accept = QPushButton("ACCEPT")
             accept.clicked.connect(lambda _c=False, rid=request["id"], box=amount: self._resolve_damage_request(
@@ -5868,7 +6069,9 @@ class MainWindow(QMainWindow):
         actor = int(self.user["id"])
         self._battle_call(
             lambda: self.battle.resolve_damage_request(request_id, accept, actor, amount=amount),
-            "APPLYING DAMAGE" if accept else "DENYING DAMAGE",
+            # Per request: a double click on the same one is still ignored,
+            # but ACCEPT on another request right after is no longer dropped.
+            f"{'APPLYING' if accept else 'DENYING'} REQUEST #{request_id}",
         )
 
     # ------------------------------------------------ condition types (GM)
@@ -6411,12 +6614,17 @@ class MainWindow(QMainWindow):
         return self._run(
             lambda: (self.research.research_state(target),
                      [_plain(row) for row in self.operations.list_users() if row["active"]] if admin else []),
-            self._show_research,
+            lambda result: self._show_research(result, target),
             "LOADING RESEARCH",
             quiet=quiet,
         )
 
-    def _show_research(self, result):
+    def _show_research(self, result, target=None):
+        if target is not None and target != self._research_target():
+            # The GM picked another agent while this one loaded (that load was
+            # skipped as "already running"): don't show A's tree under B.
+            self.refresh_research()
+            return
         state, users = result
         self._research_state = state
         if users:
@@ -6885,6 +7093,13 @@ class MainWindow(QMainWindow):
         self._schedule_request_drain()
         return False
 
+    def _run_step(self, operation, success, label):
+        """For step buttons (-5 VIDA, +1 FV...): every press must count, so a
+        press made while the previous one is still on its way is queued
+        instead of being dropped as a repeat (-5 three times used to take 5)."""
+        self._step_counter = getattr(self, "_step_counter", 0) + 1
+        return self._run(operation, success, f"{label} #{self._step_counter}")
+
     def _schedule_request_drain(self):
         if getattr(self, "_request_queue", None):
             QTimer.singleShot(0, self, self._drain_request_queue)
@@ -6938,13 +7153,22 @@ class MainWindow(QMainWindow):
 
     def refresh_documents(self):
         query = self.doc_search.text().strip()
-        self._run(
-            lambda: self.db.list_documents(self.user, query=query or None, limit=200),
-            lambda rows: self._set_table(
+
+        def show(rows):
+            if self.doc_search.text().strip() != query:
+                # A newer search was typed while this one ran (and was
+                # dropped as a repeat): run that one instead.
+                self.refresh_documents()
+                return
+            self._set_table(
                 self.documents_table, rows,
                 ["id", "title", "doc_type", "template_name", "template_number", "division", "clearance", "updated_at"],
                 "document",
-            ),
+            )
+
+        self._run(
+            lambda: self.db.list_documents(self.user, query=query or None, limit=200),
+            show,
             "LOADING DOCUMENTS",
         )
 
@@ -8284,7 +8508,7 @@ class MainWindow(QMainWindow):
             item = QListWidgetItem(
                 "\n".join(lines)
             )
-            item.setToolTip(body or title)
+            item.setToolTip(_text_tip(body or title))
             item.setData(Qt.ItemDataRole.UserRole, notification)
             self.notification_list.addItem(item)
             if int(notification["id"]) == int(previous or -1):
@@ -8355,7 +8579,7 @@ class MainWindow(QMainWindow):
                 int(self.user["id"]), [int(notification_id)]
             ),
             lambda _result: self.refresh_notifications(),
-            "UPDATING NOTIFICATIONS",
+            f"UPDATING NOTIFICATION #{notification_id}",
         )
 
     def mark_all_notifications_read(self):
@@ -8840,7 +9064,7 @@ class MainWindow(QMainWindow):
                     int(request["id"]), int(self.user["id"]), approve
                 ),
                 lambda _result: self.refresh_operations(),
-                "REVIEWING JOIN REQUEST",
+                f"REVIEWING JOIN REQUEST #{request['id']}",
             )
 
         self._run(
@@ -9586,7 +9810,10 @@ class MainWindow(QMainWindow):
                 operation = lambda: self.operations.extract_plot(
                     plot_id, user_id, npc_id=npc_id
                 )
-            self._run(operation, lambda _result: load(), "PERFORMING MAP ACTION")
+            self._run(
+                operation, lambda _result: load(),
+                f"PERFORMING {selected_action} ON PLOT #{plot_id}",
+            )
 
         canvas.plotSelected.connect(selection_changed)
         refresh.clicked.connect(load)
@@ -9601,7 +9828,7 @@ class MainWindow(QMainWindow):
                 self._run(
                     lambda: self.operations.set_owner(plot_id, plot_owner, int(self.user["id"])),
                     lambda _result: load(),
-                    "UPDATING MAP OWNER",
+                    f"UPDATING OWNER OF PLOT #{plot_id}",
                 )
             set_owner.clicked.connect(update_owner)
         self._map_dialogs = getattr(self, "_map_dialogs", [])
@@ -10286,11 +10513,12 @@ class MainWindow(QMainWindow):
         item = self.conversation_list.item(row)
         conversation_id = int(item.data(Qt.ItemDataRole.UserRole))
         self._selected_conversation = conversation_id
+        self._message_max_id = None   # polls wait for this conversation's first load
         self.chat_typing.hide()
         self._set_chat_header(conversation_id)
         self._run(
             lambda: self._load_conversation_messages(conversation_id),
-            self._show_messages,
+            lambda rows: self._show_messages(rows, conversation_id),
             "LOADING MESSAGES",
         )
 
@@ -10303,7 +10531,19 @@ class MainWindow(QMainWindow):
         )
         return messages
 
-    def _show_messages(self, rows):
+    def _show_messages(self, rows, conversation_id=None):
+        current = self._selected_conversation
+        if conversation_id is not None and conversation_id != current:
+            # Another conversation was clicked while this one loaded (its own
+            # load was skipped as "already running"): these messages used to
+            # be shown under the new conversation's name. Load that one now.
+            if current is not None:
+                self._run(
+                    lambda: self._load_conversation_messages(current),
+                    lambda fresh: self._show_messages(fresh, current),
+                    "LOADING MESSAGES",
+                )
+            return
         self._message_max_id = 0
         for row in rows:
             message = _plain(row)
@@ -10412,7 +10652,11 @@ class MainWindow(QMainWindow):
                 "You" if own_message else str(message.get("display_name", "Contact"))
             )
             sender.setObjectName("messageSender")
+            # Other people's text: never read as HTML (a message with
+            # <span style="font-size:300px"> used to be rendered for everyone).
+            sender.setTextFormat(Qt.TextFormat.PlainText)
             body = QLabel(str(message.get("message_text", "")))
+            body.setTextFormat(Qt.TextFormat.PlainText)
             body.setObjectName("messageBody")
             body.setWordWrap(True)
             body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -10474,7 +10718,7 @@ class MainWindow(QMainWindow):
         conversation_id = self._selected_conversation
         self._run(
             lambda: self.operations.send_message(conversation_id, int(self.user["id"]), text, attachments),
-            lambda _result: self._after_send(),
+            lambda _result: self._after_send(text, attachments),
             "SENDING MESSAGE" if not attachments else "SENDING FILES",
         )
 
@@ -10569,7 +10813,7 @@ class MainWindow(QMainWindow):
                 button.setIconSize(pixmap.size())
                 button.setFlat(True)
                 button.setCursor(Qt.CursorShape.PointingHandCursor)
-                button.setToolTip(f"{name} // click to open, right-click to save")
+                button.setToolTip(_text_tip(f"{name} // click to open, right-click to save"))
                 button.clicked.connect(lambda _c=False: self._open_attachment(attachment_id, name))
                 button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
                 button.customContextMenuRequested.connect(
@@ -10586,8 +10830,28 @@ class MainWindow(QMainWindow):
         )
         return button
 
+    # Clicking an attachment opens it with Windows' default program: for these
+    # that means RUNNING it. They are saved instead (the user decides).
+    RUNNABLE_EXTENSIONS = {
+        ".exe", ".com", ".bat", ".cmd", ".msi", ".msp", ".msix", ".appx", ".scr", ".pif", ".cpl", ".dll",
+        ".lnk", ".url", ".scf", ".inf", ".reg", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".ps1",
+        ".psm1", ".psd1", ".hta", ".jar", ".msc", ".gadget", ".application", ".appref-ms", ".chm",
+        ".iso", ".img", ".vhd", ".vhdx", ".xll", ".docm", ".xlsm", ".pptm", ".dotm", ".xltm", ".py",
+        ".pyw", ".sh", ".settingcontent-ms", ".library-ms", ".search-ms",
+    }
+
+    @classmethod
+    def _runs_when_opened(cls, name):
+        return Path(str(name).strip().rstrip(". ")).suffix.lower() in cls.RUNNABLE_EXTENSIONS
+
     def _open_attachment(self, attachment_id, name, save_as=False):
         target = None
+        if not save_as and self._runs_when_opened(name):
+            QMessageBox.warning(
+                self, "File not opened",
+                f"{name} is a program or script: opening it would run it on this PC.\n"
+                "Choose where to save it instead (only run it if you trust it).")
+            save_as = True
         if save_as:
             target, _ = QFileDialog.getSaveFileName(self, "Save file", name)
             if not target:
@@ -10650,7 +10914,9 @@ class MainWindow(QMainWindow):
         self._run(
             lambda: self.operations.toggle_reaction(message_id, user_id, emoji),
             lambda summary: self._fill_reaction_bar(message_id, summary),
-            "REACTING", quiet=True, queue=True,
+            # Per message + emoji: a quick reaction on ANOTHER message used to
+            # replace this one in the queue (only the last one was saved).
+            f"REACTING {message_id} {emoji}", quiet=True, queue=True,
         )
 
     def _publish_typing(self, text):
@@ -10680,9 +10946,20 @@ class MainWindow(QMainWindow):
         self.chat_typing.setText(f"{who} {'is' if len(names) == 1 else 'are'} typing...")
         self.chat_typing.show()
 
-    def _after_send(self):
-        self.message_input.clear()
-        self._pending_attachments = []
+    def _after_send(self, sent_text=None, sent_attachments=None):
+        # Only what was SENT leaves the box: text typed (or files attached)
+        # while the message was on its way used to be wiped with it.
+        current = self.message_input.text()
+        if sent_text is None or current == sent_text:
+            self.message_input.clear()
+        elif current.startswith(sent_text):
+            self.message_input.setText(current[len(sent_text):].lstrip())
+        if sent_attachments is None:
+            self._pending_attachments = []
+        else:
+            sent_ids = {id(item) for item in sent_attachments}
+            self._pending_attachments = [item for item in getattr(self, "_pending_attachments", [])
+                                         if id(item) not in sent_ids]
         self._render_pending_attachments()
         self._typing_published = (None, False, 0.0)
         self.open_conversation(self.conversation_list.currentRow())
@@ -10697,6 +10974,8 @@ class MainWindow(QMainWindow):
             return
         conversation_id = self._selected_conversation
         after_id = self._message_max_id
+        if conversation_id is not None and after_id is None:
+            return   # still loading the conversation just opened
         user_id = int(self.user["id"])
 
         known_latest = getattr(self, "_message_token", None)
@@ -10719,7 +10998,7 @@ class MainWindow(QMainWindow):
                     self._fill_reaction_bar(message_id, result["reactions"].get(message_id, []))
             if conversation_id == self._selected_conversation:
                 self._show_typing(result["typing"])
-            if conversation_id == self._selected_conversation and rows:
+            if conversation_id == self._selected_conversation and rows and self._message_max_id is not None:
                 for row in rows:
                     message = _plain(row)
                     self._message_max_id = max(
@@ -10987,7 +11266,7 @@ class MainWindow(QMainWindow):
                 int(request["id"]), int(self.user["id"]), approve
             ),
             lambda _result: on_saved(),
-            "REVIEWING SQUAD REQUEST",
+            f"REVIEWING SQUAD REQUEST #{request['id']}",
         )
 
     def _selected_conversation_id(self):

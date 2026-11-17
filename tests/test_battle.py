@@ -256,7 +256,7 @@ class FichaBattleIntegrationTests(unittest.TestCase):
     def test_rules_match_the_bot(self):
         self.sheets.update_sheet(self.sheet_id, self.raiva, attributes={"vigor": 2})
         data = self.sheets.get_sheet(self.sheet_id, self.raiva)["data"]
-        self.assertEqual((data["vida"], data["vida_atual"]), (30, 30))  # 10 + 10*2, clamped
+        self.assertEqual((data["vida"], data["vida_atual"]), (30, 38))  # 10 + 10*2; current kept (sobrevida)
         self.assertEqual(data["dados"]["vigor"]["expr"], "3d20")
         with self.assertRaisesRegex(ValueError, "NÚCLEO"):
             self.sheets.update_sheet(self.sheet_id, self.raiva, powers={"emissor": 4, "acumulador": 2})
@@ -335,18 +335,68 @@ class BattleUpgradeTests(FichaBattleIntegrationTests):
         self.assertEqual(set(blocked), {(0, 0)})            # an enemy blocks the corridor
         self.assertNotIn((2, 0), reachable_cells((0, 0), 3, 5, 1, {}, occupied={(2, 0)}))
 
+    def test_diagonals_alternate_one_and_two_blocks(self):
+        reach = reachable_cells((0, 0), 5, 10, 10, {})
+        self.assertEqual(reach[(5, 0)], 5)                  # straight: 5 blocks
+        self.assertEqual(reach[(3, 3)], 4)                  # diagonals cost 1, 2, 1
+        self.assertNotIn((4, 4), reach)                     # 4 diagonals = 6 > 5
+        self.assertNotIn((5, 5), reach)                     # never farther than straight
+        self.assertEqual(reach[(4, 3)], 5)                  # 3 diagonals + 1 straight
+        # The parity carries over between moves of the same turn.
+        self.assertEqual(reachable_cells((0, 0), 5, 10, 10, {}, diagonal_parity=1)[(1, 1)], 2)
+        with_parity = reachable_cells((0, 0), 5, 10, 10, {}, with_parity=True)
+        self.assertEqual(with_parity[(1, 1)], (1, 1))
+        self.assertEqual(with_parity[(2, 2)], (3, 0))
+
+    def test_moving_one_diagonal_at_a_time_costs_the_same(self):
+        pin, _enemy = self.live()
+        state = next(p for p in self.battle.session_state(self.session, self.raiva)["pins"] if p["id"] == pin)
+        x, y = int(state["grid_x"]), int(state["grid_y"])
+        dy = 1 if y + 2 < 8 else -1
+        self.battle.move_pin(pin, x + 1, y + dy, self.raiva)   # 1st diagonal: 1
+        self.battle.move_pin(pin, x + 2, y + 2 * dy, self.raiva)   # 2nd diagonal: 2
+        mine = next(p for p in self.battle.session_state(self.session, self.raiva)["pins"] if p["id"] == pin)
+        self.assertEqual(mine["move_left"], 2)
+
+    def test_a_move_request_past_a_shrunk_map_edge_is_refused(self):
+        pin, _enemy = self.live()
+        self.battle.move_pin(pin, 9, 7, self.gm)
+        self.battle.next_turn(self.session, self.gm)              # the Thug's turn
+        asked = self.battle.move_pin(pin, 8, 6, self.raiva)       # out of turn: a request
+        with self.db.connect() as con:                            # a zone in the far corner
+            con.execute(
+                "INSERT INTO battle_effects(session_id,owner_pin_id,kind,name,expr,modo,cells_json,afeta,"
+                "expires_round,created_at) VALUES(?,?,'ZONA','Fogo','1d4','quantitativo',?,'TODOS',9,?)",
+                (self.session, pin, json.dumps([[1, 1], [8, 6]]), "2026-01-01T00:00:00+00:00"),
+            )
+        self.battle.resize_session(self.session, 6, 6, self.gm)   # (8, 6) is gone
+        with self.assertRaisesRegex(ValueError, "outside the map"):
+            self.battle.resolve_damage_request(asked["request_id"], True, self.gm)
+        with self.db.connect() as con:
+            cells = json.loads(con.execute("SELECT cells_json FROM battle_effects").fetchone()[0])
+        self.assertEqual(cells, [[1, 1]])
+
     def test_players_move_on_their_turn_within_range(self):
         pin, enemy = self.live()
-        self.battle.move_pin(pin, 3, 2, self.raiva)           # 3 of 5 blocks (around the Thug)
+        self.battle.move_pin(pin, 3, 2, self.raiva)           # 4 of 5 blocks (around the Thug, 2 diagonals = 1+2)
         mine = next(p for p in self.battle.session_state(self.session, self.raiva)["pins"] if p["id"] == pin)
-        self.assertEqual((mine["move_speed"], mine["move_left"]), (5, 2))
-        self.battle.move_pin(pin, 5, 2, self.raiva)           # the last 2 blocks
+        self.assertEqual((mine["move_speed"], mine["move_left"]), (5, 1))
+        self.battle.move_pin(pin, 4, 2, self.raiva)           # the last block
         with self.assertRaisesRegex(ValueError, "Too far"):
-            self.battle.move_pin(pin, 6, 2, self.raiva)       # budget used up
+            self.battle.move_pin(pin, 5, 2, self.raiva)       # budget used up
         self.battle.move_pin(pin, 9, 7, self.gm)              # the GM is never limited
         self.battle.next_turn(self.session, self.gm)          # Thug's turn now
-        with self.assertRaisesRegex(PermissionError, "turn"):
-            self.battle.move_pin(pin, 8, 7, self.raiva)
+        asked = self.battle.move_pin(pin, 8, 7, self.raiva)       # out of turn: a request for the GM
+        self.assertTrue(asked["pending"])
+        mine = next(p for p in self.battle.session_state(self.session, self.gm)["pins"] if p["id"] == pin)
+        self.assertEqual((mine["grid_x"], mine["grid_y"]), (9, 7))   # not moved yet
+        self.battle.resolve_damage_request(asked["request_id"], True, self.gm)
+        mine = next(p for p in self.battle.session_state(self.session, self.gm)["pins"] if p["id"] == pin)
+        self.assertEqual((mine["grid_x"], mine["grid_y"]), (8, 7))
+        self.battle.move_pin(pin, 7, 7, self.raiva)               # asked again, still the Thug's turn...
+        self.assertEqual(len(self.battle.session_state(self.session, self.gm)["requests"]), 1)
+        self.battle.next_turn(self.session, self.gm)              # ...but now it's Raiva's turn: moot
+        self.assertEqual(self.battle.session_state(self.session, self.gm)["requests"], [])
         self.battle.set_move_speed(pin, 2, self.gm)
         state = self.battle.session_state(self.session, self.raiva)
         self.assertEqual(next(p for p in state["pins"] if p["id"] == pin)["move_speed"], 2)

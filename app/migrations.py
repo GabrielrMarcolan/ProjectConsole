@@ -1259,6 +1259,73 @@ def _add_research_and_arsenal_prices(connection, is_postgres):
         )
 
 
+def _add_diagonals_fv_regen_and_soundboard(connection, is_postgres):
+    """10.9.0: diagonal movement alternates 1/2 blocks (parity per turn),
+    FV regained each own turn (setting), and the Discord soundboard moves
+    into the database so the app's SOUNDBOARD page and the bot share it."""
+    _add_columns(connection, is_postgres, "battle_pins", [("move_diag", "INTEGER NOT NULL DEFAULT 0")])
+    connection.execute(
+        "INSERT INTO operation_settings(key,value) VALUES('fv_regen_per_turn',1) ON CONFLICT(key) DO NOTHING"
+    )
+    connection.execute("""CREATE TABLE IF NOT EXISTS soundboard_collections (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        guild_id TEXT NOT NULL DEFAULT '',
+        name TEXT NOT NULL,
+        owner_discord_id TEXT,
+        songs_json TEXT NOT NULL DEFAULT '[]',
+        position INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        UNIQUE(guild_id, name)
+    )""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS soundboard_commands (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        command TEXT NOT NULL,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        created_by INTEGER,
+        created_at TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        result TEXT,
+        done_at TEXT
+    )""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS soundboard_state (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL
+    )""")
+
+
+def _add_battle_effects(connection, is_postgres):
+    """10.10.0: the targeting engine's lasting effects (zones, traps and
+    barriers left on a battle map for some rounds)."""
+    connection.execute("""CREATE TABLE IF NOT EXISTS battle_effects (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id INTEGER NOT NULL,
+        owner_pin_id INTEGER NOT NULL,
+        actor_id INTEGER,
+        needs_gm INTEGER NOT NULL DEFAULT 0,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        cells_json TEXT NOT NULL DEFAULT '[]',
+        expr TEXT NOT NULL DEFAULT '',
+        modo TEXT NOT NULL DEFAULT 'quantitativo',
+        afeta TEXT NOT NULL DEFAULT 'TODOS',
+        created_round INTEGER NOT NULL DEFAULT 0,
+        expires_round INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+    )""")
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_battle_effects_session ON battle_effects(session_id)")
+
+
+def _add_out_of_turn_requests(connection, is_postgres):
+    """10.11.0: players act outside their turn by asking the GM. A request
+    is DAMAGE (a roll on their turn), MOVE or ACTION (anything out of turn);
+    ``payload_json`` holds what to do when the GM accepts it."""
+    _add_columns(connection, is_postgres, "battle_damage_requests", [
+        ("kind", "TEXT NOT NULL DEFAULT 'DAMAGE'"),
+        ("payload_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ])
+
+
 def _add_sheets_battle_links_and_messenger_extras(connection, is_postgres):
     """Discord character sheets (fichas), operation-linked battles, pin
     conditions, battle backgrounds, a Discord event queue, arsenal icons
@@ -1368,6 +1435,9 @@ MIGRATIONS = (
     Migration(22, "conquest_names_arsenal_durability_and_grade_limits",
               _add_conquest_names_and_arsenal_durability),
     Migration(23, "research_tree_and_arsenal_prices", _add_research_and_arsenal_prices),
+    Migration(24, "diagonal_movement_fv_regen_and_soundboard", _add_diagonals_fv_regen_and_soundboard),
+    Migration(25, "battle_targeting_effects", _add_battle_effects),
+    Migration(26, "battle_out_of_turn_requests", _add_out_of_turn_requests),
 )
 
 

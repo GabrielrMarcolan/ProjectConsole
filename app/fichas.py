@@ -26,8 +26,10 @@ from datetime import datetime, timezone
 
 try:
     from .database import is_admin_role
+    from .targeting import ability_text, clean_ability
 except ImportError:
     from database import is_admin_role
+    from targeting import ability_text, clean_ability
 
 
 ATTRIBUTES = ("vigor", "tecnica", "mente", "nucleo")
@@ -43,8 +45,6 @@ MODES = ("qualitativo", "quantitativo")
 DEFAULT_MOVEMENT = 5      # blocos por turno na batalha
 MAX_MOVEMENT = 30
 MAX_ATTACK_RANGE = 40
-AREA_SHAPES = ("CIRCULO", "CONE")
-MAX_AREA_RADIUS = 10
 NAME_PATTERN = re.compile(r"^[^\s]{1,40}$")
 
 
@@ -83,57 +83,56 @@ def criar_ficha_json(vigor, tecnica, mente, nucleo, dono_id):
 
 
 def clean_attack(spec):
-    """Optional attack shape of a custom die (a weapon, a power):
-    ``{"alcance": blocks forward, "curva": can bend around walls,
-    "lateral": blocks it may drift sideways when it curves}``.
-    Area attacks (emissor powers) add ``"area": "CIRCULO"|"CONE"`` and
-    ``"raio"``: a circle lands on a cell in range (alcance 0 = around the
-    attacker), a cone of ``raio`` blocks opens from the attacker. Every pin
-    inside is hit by one roll.
-    None / empty -> not range-limited."""
-    if not isinstance(spec, dict) or not spec:
-        return None
-    try:
-        reach = int(spec.get("alcance") or 0)
-        side = int(spec.get("lateral") or 0)
-        radius = int(spec.get("raio") or 0)
-    except (TypeError, ValueError):
-        raise ValueError("Attack range, sideways blocks and area radius must be whole numbers.")
-    area = str(spec.get("area") or "").strip().upper()
-    area = {"CIRCLE": "CIRCULO", "CÍRCULO": "CIRCULO", "CIRC": "CIRCULO"}.get(area, area)
-    if area not in AREA_SHAPES:
-        area = None
-    if area == "CONE":
-        return {"alcance": 0, "curva": False, "lateral": 0, "area": "CONE",
-                "raio": max(1, min(MAX_AREA_RADIUS, radius or 3))}
-    if reach < 1 and not area:
-        return None
-    curve = bool(spec.get("curva")) and reach > 0 and not area
-    cleaned = {
-        "alcance": max(0, min(MAX_ATTACK_RANGE, reach)),
-        "curva": curve,
-        "lateral": max(0, min(MAX_ATTACK_RANGE, side)) if curve else 0,
-    }
-    if area:
-        cleaned.update(area="CIRCULO", raio=max(1, min(MAX_AREA_RADIUS, radius or 1)))
-    return cleaned
+    """Optional attack of a custom die (a weapon, a power): an ability for
+    the targeting engine (``targeting.py``): it starts at the attacker's pin
+    and is aimed on the map. Old specs (straight / curving range, circle and
+    cone shapes) are converted. None / empty -> not an attack."""
+    return clean_ability(spec)
+
+
+MAX_FV_COST_TEXT = 20
+
+
+def clean_fv_cost(value):
+    """Optional FORÇA DE VONTADE cost of a custom die: a whole number ('3')
+    or dice ('1d4', '2d3+1'). '' / 0 / None -> '' (free). Raises ValueError."""
+    text = str(value if value is not None else "").strip().lower().replace(" ", "")
+    if text in ("", "0", "-", "—"):
+        return ""
+    if len(text) > MAX_FV_COST_TEXT:
+        raise ValueError("FV cost is too long: write a number like 3 or dice like 1d4.")
+    if text.isdigit():
+        if int(text) > 999:
+            raise ValueError("FV cost must be at most 999.")
+        return str(int(text))
+    if not re.fullmatch(r"(\d*d\d+|\d+)([+-](\d*d\d+|\d+))*", text):
+        raise ValueError("FV cost: write a number (3) or dice (1d4, 2d3+1).")
+    rolar_expr(text, "quantitativo", random.Random(0))  # validates sizes
+    return text
+
+
+def fv_cost_range(cost):
+    """(lowest, highest) an FV cost can come out as."""
+    cost = clean_fv_cost(cost)
+    if not cost:
+        return 0, 0
+    low = high = 0
+    for sign, term in re.findall(r"([+-]?)(\d*d\d+|\d+)", cost):
+        factor = -1 if sign == "-" else 1
+        if "d" in term:
+            count, faces = term.split("d")
+            count = max(1, int(count) if count else 1)
+            values = (count, count * max(1, int(faces)))
+        else:
+            values = (int(term), int(term))
+        low += factor * (values[0] if factor > 0 else values[1])
+        high += factor * (values[1] if factor > 0 else values[0])
+    return max(0, low), max(0, high)
 
 
 def attack_text(spec):
-    """'alcance 6, reto' / 'alcance 4, curva 2 p/ lado' / 'círculo raio 2,
-    alcance 6' / 'cone 4' (or '' for none)."""
-    spec = clean_attack(spec)
-    if not spec:
-        return ""
-    if spec.get("area") == "CONE":
-        return f"área: cone de {spec['raio']} bloco(s)"
-    if spec.get("area") == "CIRCULO":
-        if not spec["alcance"]:
-            return f"área: círculo raio {spec['raio']} em volta de si"
-        return f"área: círculo raio {spec['raio']}, alcance {spec['alcance']}"
-    if spec["curva"]:
-        return f"alcance {spec['alcance']}, curva {spec['lateral']} p/ lado"
-    return f"alcance {spec['alcance']}, reto"
+    """'projétil · alcance 6 · para no 1º' ... ('' for none)."""
+    return ability_text(spec)
 
 
 def movement_of(ficha):
@@ -144,37 +143,107 @@ def movement_of(ficha):
     return max(0, min(MAX_MOVEMENT, value))
 
 
+def _whole(value, default=0, low=None, high=None):
+    """``value`` as a whole number; anything that isn't one -> ``default``."""
+    if isinstance(value, bool):
+        value = default
+    try:
+        number = int(float(value)) if isinstance(value, (int, float, str)) else int(default)
+    except (ValueError, OverflowError):
+        number = int(default)
+    if low is not None:
+        number = max(low, number)
+    if high is not None:
+        number = min(high, number)
+    return number
+
+
+def _section(data, key):
+    """``data[key]`` as a dict (a broken value becomes an empty one)."""
+    if not isinstance(data.get(key), dict):
+        data[key] = {}
+    return data[key]
+
+
+def owner_id(value):
+    """A ficha's ``dono`` as the bot compares it: the Discord id as a number.
+    A fichas.json with "dono": "566..." (in quotes) used to be imported as
+    text, and then the bot told the owner the ficha wasn't theirs."""
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return value
+
+
 def normalize_ficha(ficha):
-    """Fill anything an older bot version may have left out."""
+    """Fill anything an older bot version may have left out. Never raises:
+    a broken value (hand-edited fichas.json, an old format) falls back to a
+    sane default, so one bad ficha can't take the battle screen or the
+    FICHAS page down for everyone."""
     data = copy.deepcopy(ficha) if isinstance(ficha, dict) else {}
-    attrs = data.setdefault("atributos", {})
+    attrs = _section(data, "atributos")
     for attr in ATTRIBUTES:
-        attrs[attr] = int(attrs.get(attr) or 0)
+        attrs[attr] = _whole(attrs.get(attr), 0, 0, 999)
     vida, vontade = calcular_stats(attrs["vigor"], attrs["mente"])
-    data["vida"] = int(data.get("vida") or vida)
-    data["forca_vontade"] = int(data.get("forca_vontade") or vontade)
-    data["vida_atual"] = int(data.get("vida_atual", data["vida"]))
-    data["forca_vontade_atual"] = int(data.get("forca_vontade_atual", data["forca_vontade"]))
-    data.setdefault("principal", False)
-    equipment = data.setdefault("equipamentos", {})
+    data["vida"] = _whole(data.get("vida"), vida, 0, 999999) or vida
+    data["forca_vontade"] = _whole(data.get("forca_vontade"), vontade, 0, 999999) or vontade
+    data["vida_atual"] = _whole(data.get("vida_atual", data["vida"]), data["vida"], 0, 999999)
+    data["forca_vontade_atual"] = _whole(data.get("forca_vontade_atual", data["forca_vontade"]),
+                                         data["forca_vontade"], 0, 999999)
+    data["principal"] = bool(data.get("principal", False)) if isinstance(data.get("principal", False), (bool, int)) \
+        else False
+    data["dono"] = owner_id(data.get("dono"))
+    equipment = _section(data, "equipamentos")
     for slot in EQUIPMENT_SLOTS:
-        equipment.setdefault(slot, None)
+        if not isinstance(equipment.get(slot), str):
+            equipment[slot] = None
     if not isinstance(equipment.get("apetrechos"), list):
         equipment["apetrechos"] = []
-    powers = data.setdefault("poderes", {})
+    equipment["apetrechos"] = [str(item) for item in equipment["apetrechos"] if isinstance(item, (str, int))]
+    powers = _section(data, "poderes")
     for power in POWERS:
-        powers[power] = int(powers.get(power) or 0)
-    dice = data.setdefault("dados", {})
+        powers[power] = _whole(powers.get(power), 0, 0, 999)
+    dice = _section(data, "dados")
     for attr in ATTRIBUTES:
-        entry = dice.setdefault(attr, {})
-        entry.setdefault("expr", f"{attrs[attr] + 1}d20")
+        entry = _section(dice, attr)
+        if not isinstance(entry.get("expr"), str):
+            entry["expr"] = f"{attrs[attr] + 1}d20"
         entry.setdefault("mod", 0)
-        entry.setdefault("modo", "qualitativo")
-    if not isinstance(dice.get("custom"), dict):
-        dice["custom"] = {}
+        if entry.get("modo") not in MODES:
+            entry["modo"] = "qualitativo"
+    custom = {}
+    for name, spec in _section(dice, "custom").items():
+        if isinstance(spec, (str, int)) and not isinstance(spec, bool):
+            spec = {"expr": str(spec)}        # the oldest format: just the roll
+        if not isinstance(spec, dict):
+            continue                          # not a die at all
+        spec = dict(spec)
+        spec["expr"] = str(spec["expr"]) if isinstance(spec.get("expr"), (str, int)) else "1d20"
+        if spec.get("modo") not in MODES:
+            spec["modo"] = "quantitativo"
+        if "ataque" in spec:
+            try:
+                usable = isinstance(spec["ataque"], dict) and clean_ability(spec["ataque"]) is not None
+            except (ValueError, TypeError):
+                usable = False
+            if not usable:
+                spec.pop("ataque")        # unreadable: a plain die, not a crash
+        if "custo_fv" in spec:
+            try:
+                clean_fv_cost(spec["custo_fv"])
+            except (ValueError, TypeError):
+                spec.pop("custo_fv")
+        if "custo_fv" in spec and not isinstance(spec["custo_fv"], (str, int)):
+            spec.pop("custo_fv")
+        custom[str(name)] = spec
+    dice["custom"] = custom
     data["movimento"] = movement_of(data)
-    data.setdefault("extras", {})
+    if not isinstance(data.get("extras"), dict):
+        data["extras"] = {}
     return data
+
+
+DICE_EXPR_RE = re.compile(r"[+-]?(\d*d\d+|\d+)([+-](\d*d\d+|\d+))*")
+DICE_TERM_RE = re.compile(r"([+-]?)(?:(\d*)d(\d+)|(\d+))")
 
 
 def rolar_expr(expr, modo="quantitativo", rng=None):
@@ -185,30 +254,56 @@ def rolar_expr(expr, modo="quantitativo", rng=None):
     adds the flat modifiers; quantitativo sums everything.
     """
     rng = rng or random
-    tokens = re.findall(r"(\d+d\d+|\+?\-?\d+)", str(expr).replace(" ", ""))
+    # 'd20' = 1d20, 'D' works like 'd', and every term keeps its own sign
+    # (the old parser rolled 'd20' as a flat 20, '1D8' as 9 and turned
+    # '1d6-1d4' into 1d6 - 1 + 1d4).
+    text = str(expr).replace(" ", "").lower()
+    if not text or len(text) > 60 or not DICE_EXPR_RE.fullmatch(text):
+        raise ValueError("Write the roll like 2d20, 3d6+2 or 1d4-1.")
     total, details, best = 0, [], []
-    for token in tokens:
-        if "d" in token:
-            mult, faces = token.lower().split("d")
-            mult = max(1, int(mult) if mult else 1)
-            faces = max(1, int(faces))
+    for match in DICE_TERM_RE.finditer(text):
+        sign = -1 if match.group(1) == "-" else 1
+        if match.group(3) is not None:
+            mult = max(1, int(match.group(2) or 1))
+            faces = max(1, int(match.group(3)))
             if mult > 100 or faces > 1000:
                 raise ValueError("That roll is too large.")
             rolls = [rng.randint(1, faces) for _ in range(mult)]
-            details.append(f"{token}: {rolls}")
+            details.append(f"{match.group(0).lstrip('+')}: {rolls}")
             if modo == "quantitativo":
-                total += sum(rolls)
-            else:
+                total += sign * sum(rolls)
+            elif sign > 0:
                 best.append(max(rolls))
+            else:
+                total -= max(rolls)
         else:
-            value = int(token)
+            value = sign * int(match.group(4))
             details.append(str(value))
             total += value
-    if not tokens:
-        raise ValueError("Write the roll like 2d20, 3d6+2 or 1d4-1.")
     if modo == "qualitativo" and best:
         total = max(best) + total
     return details, total
+
+
+def unlink_sheet_pins(con, row):
+    """A ficha is being deleted: its battle pins keep the ficha's CURRENT
+    VIDA (their own hp / max_hp columns are stale while linked)."""
+    data = ficha_data(row["data_json"])
+    con.execute(
+        "UPDATE battle_pins SET sheet_id=NULL, hp=?, max_hp=? WHERE sheet_id=?",
+        (max(0, int(data["vida_atual"])), max(1, int(data["vida"])), int(row["id"])),
+    )
+
+
+def ficha_data(text):
+    """A stored ``data_json`` as a normalized ficha. Never raises: text that
+    isn't readable JSON counts as an empty ficha, so one broken row can't take
+    the battle screen, the FICHAS page or the bot down for everyone."""
+    try:
+        value = json.loads(text) if isinstance(text, str) else text
+    except ValueError:
+        value = {}
+    return normalize_ficha(value)
 
 
 def dice_for(ficha, key):
@@ -263,7 +358,7 @@ class SheetService:
 
     @staticmethod
     def _pack(row, viewer=None):
-        data = normalize_ficha(json.loads(row["data_json"] or "{}"))
+        data = ficha_data(row["data_json"])
         sheet = {
             "id": int(row["id"]), "name": row["name"],
             "owner_discord_id": row["owner_discord_id"], "version": int(row["version"]),
@@ -361,7 +456,7 @@ class SheetService:
             row = self._row(con, sheet_id, lock=True)
             if not self._can_edit(viewer, row):
                 raise PermissionError("You can only edit your own sheets.")
-            data = normalize_ficha(json.loads(row["data_json"]))
+            data = ficha_data(row["data_json"])
             if attributes:
                 for attr, value in attributes.items():
                     if attr not in ATTRIBUTES:
@@ -374,8 +469,6 @@ class SheetService:
                     data["dados"][attr]["mod"] = 0
                 vida, vontade = calcular_stats(data["atributos"]["vigor"], data["atributos"]["mente"])
                 data["vida"], data["forca_vontade"] = vida, vontade
-                data["vida_atual"] = min(data["vida_atual"], vida)
-                data["forca_vontade_atual"] = min(data["forca_vontade_atual"], vontade)
             if powers is not None:
                 values = {power: max(0, int(powers.get(power, 0))) for power in POWERS}
                 if sum(values.values()) > data["atributos"]["nucleo"]:
@@ -406,6 +499,9 @@ class SheetService:
                     attack = clean_attack(spec.get("ataque")) if isinstance(spec, dict) else None
                     if attack:
                         cleaned[dice_name]["ataque"] = attack
+                    cost = clean_fv_cost(spec.get("custo_fv")) if isinstance(spec, dict) else ""
+                    if cost:
+                        cleaned[dice_name]["custo_fv"] = cost
                 data["dados"]["custom"] = cleaned
             if movement is not None:
                 value = int(movement)
@@ -422,19 +518,19 @@ class SheetService:
             self._save(con, row, data, self._label(viewer))
 
     def adjust_stats(self, sheet_id, actor_id, vida=0, vontade=0, absolute=False):
-        """The bot's ±HP / ±FV buttons: VIDA stays within 0..max, FV never
-        goes below 0 (the bot lets it go above max on purpose)."""
+        """The bot's ±HP / ±FV buttons: never below 0, but both may go over
+        the max (sobrevida)."""
         with self.db.connect() as con:
             viewer = self._viewer(con, actor_id)
             row = self._row(con, sheet_id, lock=True)
             if not self._can_edit(viewer, row):
                 raise PermissionError("You can only change your own sheets.")
-            data = normalize_ficha(json.loads(row["data_json"]))
+            data = ficha_data(row["data_json"])
             if absolute:
-                data["vida_atual"] = max(0, min(data["vida"], int(vida)))
+                data["vida_atual"] = max(0, int(vida))
                 data["forca_vontade_atual"] = max(0, int(vontade))
             else:
-                data["vida_atual"] = max(0, min(data["vida"], data["vida_atual"] + int(vida)))
+                data["vida_atual"] = max(0, data["vida_atual"] + int(vida))
                 data["forca_vontade_atual"] = max(0, data["forca_vontade_atual"] + int(vontade))
             self._save(con, row, data, self._label(viewer))
             return data["vida_atual"], data["forca_vontade_atual"]
@@ -450,7 +546,7 @@ class SheetService:
                 "SELECT * FROM character_sheets WHERE owner_discord_id=?", (owner,)
             ).fetchall():
                 other = dict(other)
-                data = normalize_ficha(json.loads(other["data_json"]))
+                data = ficha_data(other["data_json"])
                 wanted = int(other["id"]) == int(sheet_id)
                 if data.get("principal") != wanted:
                     data["principal"] = wanted
@@ -462,7 +558,7 @@ class SheetService:
             row = self._row(con, sheet_id)
             if not self._can_edit(viewer, row):
                 raise PermissionError("You can only delete your own sheets.")
-            con.execute("UPDATE battle_pins SET sheet_id=NULL WHERE sheet_id=?", (int(sheet_id),))
+            unlink_sheet_pins(con, row)
             con.execute("DELETE FROM character_sheets WHERE id=?", (int(sheet_id),))
 
     def roll(self, sheet_id, key, actor_id):
@@ -521,7 +617,7 @@ class SheetService:
             if not is_admin_role(viewer["role"]):
                 raise PermissionError("Only the GM can export every sheet.")
             return {
-                row["name"]: normalize_ficha(json.loads(row["data_json"]))
+                row["name"]: ficha_data(row["data_json"])
                 for row in con.execute("SELECT name, data_json FROM character_sheets ORDER BY id").fetchall()
             }
 

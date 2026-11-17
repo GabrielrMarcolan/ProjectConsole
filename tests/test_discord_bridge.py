@@ -64,6 +64,53 @@ class DiscordBridgeTests(unittest.TestCase):
         self.assertEqual(SheetService(self.db).list_sheets(self.gm)[0]["data"]["vida_atual"], 3)  # file won
         self.assertEqual(self.bridge._push_pending(), 0)                    # nothing pending anymore
 
+    def test_a_slow_command_does_not_undo_changes_made_meanwhile(self):
+        ficha = {"dono": 42, "atributos": {"vigor": 1, "tecnica": 0, "mente": 0, "nucleo": 1},
+                 "vida": 20, "vida_atual": 20, "forca_vontade": 10, "forca_vontade_atual": 10}
+        self.assertTrue(self.bridge.save_fichas({"Kai": ficha, "Mei": dict(ficha, dono=7)}))
+        slow = self.bridge.load_fichas()                # a command reads, then waits on Discord...
+        sheets = SheetService(self.db)
+        kai = next(row for row in sheets.list_sheets(self.gm) if row["name"] == "Kai")
+        sheets.adjust_stats(kai["id"], self.gm, vida=-5)         # ...the app hurts Kai meanwhile
+        self.bridge.load_fichas()                       # ...and a panel refresh reads the new data
+        slow["Mei"]["vida_atual"] = 11                  # the slow command only touches Mei
+        self.assertTrue(self.bridge.save_fichas(slow))
+        now = {row["name"]: row["data"] for row in sheets.list_sheets(self.gm)}
+        self.assertEqual((now["Kai"]["vida_atual"], now["Mei"]["vida_atual"]), (15, 11))   # Kai not undone
+
+    def test_deleting_a_ficha_leaves_its_pins_with_the_current_vida(self):
+        ficha = {"dono": 42, "atributos": {"vigor": 1, "tecnica": 0, "mente": 0, "nucleo": 1},
+                 "vida": 20, "vida_atual": 20, "forca_vontade": 10, "forca_vontade_atual": 10}
+        self.bridge.save_fichas({"Kai": ficha, "Mei": dict(ficha)})
+        sheets = SheetService(self.db)
+        ids = {row["name"]: row["id"] for row in sheets.list_sheets(self.gm)}
+        session = self.battle.create_session("Docas", 8, 8, self.gm)
+        kai = self.battle.add_pin(session, "PLAYER", "Kai", self.gm, sheet_id=ids["Kai"], x=0, y=0)
+        mei = self.battle.add_pin(session, "PLAYER", "Mei", self.gm, sheet_id=ids["Mei"], x=1, y=0)
+        sheets.adjust_stats(ids["Kai"], self.gm, vida=-7)      # changed outside the battle
+        sheets.adjust_stats(ids["Mei"], self.gm, vida=+4)      # sobrevida
+        sheets.delete_sheet(ids["Kai"], self.gm)               # deleted in the app
+        fichas = self.bridge.load_fichas()
+        del fichas["Mei"]                                       # deleted from Discord
+        self.bridge.save_fichas(fichas)
+        pins = {p["id"]: p for p in self.battle.session_state(session, self.gm)["pins"]}
+        self.assertEqual((pins[kai]["hp"], pins[kai]["max_hp"]), (13, 20))
+        self.assertEqual((pins[mei]["hp"], pins[mei]["max_hp"]), (24, 20))
+
+    def test_linking_a_pin_to_a_ficha_keeps_the_fichas_vida(self):
+        ficha = {"dono": 42, "atributos": {"vigor": 1, "tecnica": 0, "mente": 0, "nucleo": 1},
+                 "vida": 20, "vida_atual": 17, "forca_vontade": 10, "forca_vontade_atual": 10}
+        self.bridge.save_fichas({"Kai": ficha})
+        sheet_id = SheetService(self.db).list_sheets(self.gm)[0]["id"]
+        session = self.battle.create_session("Docas", 8, 8, self.gm)
+        pin = self.battle.add_pin(session, "PLAYER", "Kai", self.gm, max_hp=10, x=0, y=0)
+        self.battle.update_pin(pin, self.gm, sheet_id=sheet_id, max_hp=10)     # what the GM panel sends
+        self.assertEqual(SheetService(self.db).list_sheets(self.gm)[0]["data"]["vida_atual"], 17)
+        state = next(p for p in self.battle.session_state(session, self.gm)["pins"] if p["id"] == pin)
+        self.assertEqual((state["hp"], state["max_hp"]), (17, 20))
+        self.battle.update_pin(pin, self.gm, hp=12)                              # GM sets HP on purpose
+        self.assertEqual(SheetService(self.db).list_sheets(self.gm)[0]["data"]["vida_atual"], 12)
+
     def test_failed_database_write_falls_back_without_losing_the_edit(self):
         class Broken:
             def connect(self):
