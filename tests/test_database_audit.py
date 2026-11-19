@@ -235,6 +235,7 @@ class AuditApiTests(unittest.TestCase):
             rank="AGENTE",
             clearance=4,
             actor=self.user_id,
+            credit_grade="AGENTE CHEFE",      # may give grades up to this one
         )
         target_id = self.db.create_user(
             "managed-agent",
@@ -280,6 +281,23 @@ class AuditApiTests(unittest.TestCase):
             row["object_id"] == target_id and row["action"] == "USER_DISABLE"
             for row in self._audit_rows("USER_DISABLE")
         ))
+
+    def test_clearance_four_managers_give_credit_grades_only_up_to_their_own(self):
+        # A clearance-4 manager could raise their OWN credit grade (unlocking
+        # the whole Arsenal) or create higher-grade accounts.
+        manager = self.db.create_user("grade-manager", "Grade Manager", "another-secure-password",
+                                      rank="AGENTE", clearance=4, actor=self.user_id, credit_grade="AGENTE")
+        with self.assertRaisesRegex(PermissionError, "up to your own"):
+            self.db.update_user(manager, "Grade Manager", "AGENTE", "SUPERINTENDENTE", None, 4, manager)
+        with self.assertRaisesRegex(PermissionError, "up to your own"):
+            self.db.create_user("alt", "Alt", "another-secure-password", rank="AGENTE", clearance=2,
+                                actor=manager, credit_grade="ESPECIALISTA")
+        veteran = self.db.create_user("veteran", "Veteran", "another-secure-password", rank="AGENTE",
+                                      clearance=2, actor=self.user_id, credit_grade="ESPECIALISTA")
+        self.db.update_user(veteran, "Veteran Renamed", "AGENTE", "ESPECIALISTA", None, 2, manager)   # unchanged
+        self.db.update_user(veteran, "Veteran Renamed", "AGENTE", "RECRUTA", None, 2, manager)        # lower: ok
+        self.assertEqual(self.db.get_user(veteran)["credit_grade"], "RECRUTA")
+        self.db.update_user(manager, "Grade Manager", "AGENTE", "SUPERINTENDENTE", None, 4, self.user_id)  # the GM may
 
     def test_template_document_numbers_can_be_filtered_and_opened(self):
         doc_id = self.db.create_document(

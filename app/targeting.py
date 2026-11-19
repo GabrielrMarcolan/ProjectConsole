@@ -165,6 +165,12 @@ def clean_ability(spec):
     # Order matters: cleaning an already clean ability must change nothing.
     if kind == "CORRENTE":
         ability["mira"] = "ALVO"
+    if (ability["mira"] == "CELULA" and ability["alcance"] == 0
+            and ability["aoe"] in ("CONE", "PERPENDICULAR")):
+        # Range 0 + "pick a tile" = only your own tile, so a cone / line
+        # across always faced east. From your own tile the mouse gives the
+        # direction instead.
+        ability["mira"] = "DIRECAO"
     if ability["mira"] == "ALVO" and ability["alcance"] < 1:
         ability["alcance"] = 1
     ability["alcance_min"] = min(ability["alcance_min"], ability["alcance"])
@@ -202,6 +208,11 @@ def ability_text(spec):
         parts.append(f"{shape} {ability['raio']}" if ability["aoe"] != "CONE" else f"cone de {ability['raio']}")
     if ability["tipo"] == "CORRENTE":
         parts.append(f"{ability['saltos']} saltos de {ability['distancia_salto']}")
+    if ability["mira"] != PRESETS[ability["tipo"]]["mira"]:
+        # A changed AIM wasn't shown anywhere: the battle panel described
+        # "pick someone" and "mouse direction" attacks the same way.
+        parts.append({"CELULA": "mira num bloco", "DIRECAO": "mira pela direção",
+                      "ALVO": "mira em alguém"}[ability["mira"]])
     if ability["afeta"] != "TODOS":
         parts.append({"INIMIGOS": "só inimigos", "ALIADOS": "só aliados"}[ability["afeta"]])
     if ability["duracao"]:
@@ -211,6 +222,10 @@ def ability_text(spec):
 
 
 # ------------------------------------------------------------------ geometry
+def _blocks(count):
+    return f"{count} block" if int(count) == 1 else f"{count} blocks"
+
+
 def distance(a, b):
     """Blocks between two cells (diagonals alternate 1 / 2)."""
     dx, dy = abs(int(a[0]) - int(b[0])), abs(int(a[1]) - int(b[1]))
@@ -287,8 +302,16 @@ class Board:
         self.walls |= {(int(x), int(y)) for x, y in barriers}
         self.pins = list(pins)
         self.at = {}
+        # Every pin on each tile: two pins can share one (a GM drag, a map
+        # made smaller), and the second used to be impossible to hit.
+        self.stack = {}
         for pin in self.pins:
-            self.at.setdefault((int(pin["grid_x"]), int(pin["grid_y"])), pin)
+            cell = (int(pin["grid_x"]), int(pin["grid_y"]))
+            self.at.setdefault(cell, pin)
+            self.stack.setdefault(cell, []).append(pin)
+
+    def pins_at(self, cell):
+        return self.stack.get(cell, [])
 
     def inside(self, cell):
         return 0 <= cell[0] < self.cols and 0 <= cell[1] < self.rows
@@ -350,7 +373,8 @@ def target_tiles(origin, spec, board, caster=None):
             if ok and ability["trajetoria"] == "RETA" and cell != origin:
                 ok = board.clear_between(origin, cell)
             if ok and ability["mira"] == "ALVO":
-                if not affectable(ability, caster or {"id": None, "kind": "PLAYER"}, board.at.get(cell)):
+                if not any(affectable(ability, caster or {"id": None, "kind": "PLAYER"}, pin)
+                           for pin in board.pins_at(cell)):
                     continue   # nobody to aim at: neither valid nor blocked
             (valid if ok else blocked).add(cell)
     return valid, blocked
@@ -463,9 +487,9 @@ def resolve(origin, spec, aim, board, caster=None, ignore_range=False):
             if ability["mira"] == "ALVO" and distance(origin, aim) <= ability["alcance"] and not board.at.get(aim):
                 result["error"] = "Aim at someone."
             elif distance(origin, aim) > ability["alcance"]:
-                result["error"] = f"Out of range ({ability['alcance']} blocks)."
+                result["error"] = f"Out of range ({_blocks(ability['alcance'])})."
             elif distance(origin, aim) < ability["alcance_min"]:
-                result["error"] = f"Too close (at least {ability['alcance_min']} blocks)."
+                result["error"] = f"Too close (at least {_blocks(ability['alcance_min'])})."
             else:
                 result["error"] = "No line of sight to that tile."
             return result
@@ -486,13 +510,14 @@ def resolve(origin, spec, aim, board, caster=None, ignore_range=False):
         path.append(cell)
         if ability["trajetoria"] != "RETA" or ability["colisao"] == "IGNORA":
             continue
-        pin = board.at.get(cell)
-        if not affectable(ability, caster, pin):
+        here = [pin for pin in board.pins_at(cell) if affectable(ability, caster, pin)]
+        if not here:
             continue
         if ability["colisao"] == "PARA":
             break
-        pierced.append(pin)
+        pierced.extend(here)
         if ability["perfura"] and len(pierced) >= ability["perfura"]:
+            del pierced[ability["perfura"]:]
             break
     impact = path[-1] if path else origin
     if ability["mira"] != "DIRECAO" and ability["trajetoria"] == "ARCO":
@@ -516,7 +541,8 @@ def resolve(origin, spec, aim, board, caster=None, ignore_range=False):
     for pin in pierced:
         hit(pin)
     for cell in sorted(area, key=lambda c: (distance(impact, c), c[1], c[0])):
-        hit(board.at.get(cell))
+        for pin in board.pins_at(cell):
+            hit(pin)
     if ability["tipo"] == "CORRENTE" and hits:
         current = hits[0]
         hits[:] = hits[:1]

@@ -1,407 +1,502 @@
-> **WORK IN PROGRESS — NOT A FINAL RELEASE.** The operations/map, messaging, and desktop UI are actively being developed. Some interactions may be slow or unstable, and features/rules may change. Back up the PostgreSQL database before updating; test new builds with non-production data first.
+# LSH DATA BANK — Guia do Jogador
 
-# LSH DATA BANK
+**Versão 10.13.0** · Este guia é para quem vai **jogar**. Ele explica o que cada parte do app faz e como usar o bot do Discord junto com ele.
+(As instruções técnicas — build, banco de dados, servidor — estão em [README-DEV.md](README-DEV.md).)
 
-## Current build status
+> O app ainda está em desenvolvimento: algumas regras e telas podem mudar. Na dúvida sobre uma regra, **o Mestre (GM) decide**.
 
-**Version: 10.2.20 — WORK IN PROGRESS.** The Windows build launches the PySide6 interface. PostgreSQL authentication and database requests use worker threads. The Qt app includes document/templates and trash, Operations/Admin Map workspace views, operation and squad workflows, messages, resources/arsenal, campaign and mission administration, audit log and Discord webhook settings. Seven built-in palettes and persistent custom themes are available; the tube-TV CRT tint follows the selected theme. The app has an in-window title bar and status bar. Console help is grouped by navigation, archive, and system commands. Operations history opens in a separate dialog, and player operation BP is distinguished from persistent NPC BP reserves. The Overview page includes an unread notification count and recent notification preview. Messenger has a dedicated styled navigation entry, contact list, compact chat header and message area; presence refreshes every five seconds and incoming messages are checked every two seconds. The map has a larger workspace with compact, stable territory tabs, simplified admin editing tools, a live operation BP summary, and an attendee roster showing each invited participant’s BP and online state. Mission completion is admin-only in both the service and map controls. Visual settings now live in a Preferences workspace page and are accessible with the `PREFERENCES` console command. CRT overlays the whole application window and has configurable strength, scanlines, film grain, vignette, and chroma blend, all saved per user. Existing preference files receive safe defaults for the new scanline setting; no database migration is needed. Custom themes can be deleted while built-in themes are protected. Notifications clearly label unread/read status, category, time, title, and message preview. The Resources/Arsenal page includes saving and applying standard loadout presets. `OPEN` console navigation now targets the correct pages, including Messenger, Resources, Notifications, Administration, and Preferences. CRT mode also clips the window to rounded corners; Messenger banner and contact labels use a consistent transparent treatment. Conquest preserves active-operation government intervention intel so the intervention remains visible. Document commands support lookup by ID, title, legacy filename, or template number, filtered listings, typed creation, restore, and template-based structured records. Template creation/editing includes a guided field builder, body fields, sample preview, choice options, defaults, required fields, and indentation. Administrators can import legacy `.txt` archives from the Documents page; already-migrated documents/templates remain in the shared database, subject to access rules. Login remembering uses Windows Credential Manager. The legacy Tk interface and its console easter eggs remain in `app/main.py` and `app/map_view.py` as references.
+---
 
-Mission authoring now has four Portuguese danger levels (BAIXO, MÉDIO, ALTO, ALTÍSSIMO), a reusable Enemy Register with a quantity per selected entry, and optional Discord image/thumbnail URLs. The player webhook uses a CCTV-style embed based on the supplied example; the developer webhook gets a separate status summary. Operation-start announcements use the same canonical operation briefing as the map: one AUTO mission, at most one carried MANUAL mission, and unresolved completed objectives, with messages split into Discord-valid batches and attendees’ combined Resources/Data totals. Operation-start webhook errors are reported in the app status without exposing webhook URLs. Operations and squad chats show presence, conversation type, unread counts, and recent-message times; newly added members start with existing messages read. Administrators can open the operation Mission Bank directly from the admin GUI. The console input focuses when its tab opens, and CRT tracking lines are thinner, dimmer, and animate less often. Operation start disables its button while the dialog is open and while an operation is active. NPCs can be selected as operation leaders, and operation attendance is a plain all-active-users checkbox list plus a leader selector.
+## Sumário
 
-Version 10.2.17 makes the Resources page scrollable, adds persisted scanline-thickness and letter-chroma controls, and sends administrators an inbox notification when a mission is completed. Completed Mission Bank templates are retained as archived references and excluded from future assignments. Migration 16 adds and backfills the archive timestamp. Version 10.2.18 applies the text chroma diagonally using the same red/blue palette as the screen blend and makes scanline thickness control both band width and spacing. Version 10.2.19 derives the fringe from glyph pixels, keeping label backgrounds clear. Version 10.2.20 caches the CRT overlay as one static layer, limits letter-chroma effects to visible page text, and avoids raising/repositioning the overlay on tab changes.
+1. [Instalar e entrar](#1-instalar-e-entrar)
+2. [A tela principal](#2-a-tela-principal)
+3. [Operações e BP](#3-operações-e-bp)
+4. [Mapa de Operações](#4-mapa-de-operações)
+5. [Fichas (personagem)](#5-fichas-personagem)
+6. [Batalha](#6-batalha)
+7. [Pesquisa](#7-pesquisa)
+8. [Recursos, Dados e Arsenal](#8-recursos-dados-e-arsenal)
+9. [Mensagens, grupos e esquadrões](#9-mensagens-grupos-e-esquadrões)
+10. [Notificações](#10-notificações)
+11. [Documentos](#11-documentos)
+12. [Preferências (visual)](#12-preferências-visual)
+13. [Console (comandos digitados)](#13-console-comandos-digitados)
+14. [Bot do Discord](#14-bot-do-discord)
+15. [Dúvidas comuns](#15-dúvidas-comuns)
 
-Migration 11 adds the Enemy Register, structured recon fields, image metadata, NPC operation leaders, and EXTREME relocation risk. Migration 12 adds online presence and unique active mission-template binding; Migration 13 adds configurable minimum Arsenal credit grades; Migration 14 scopes manual mission templates; Migration 15 adds conversation read state; Migration 16 archives completed Mission Bank templates. Legacy duplicate active templates are deactivated. Automatic recon is free; manual and faction-wide recon cost 1 BP per action. Loadouts have no weight, tier-count, or per-item quantity caps; purchases still require enough Resources/Data. The v10.2.17 build passed all 169 tests. Live PostgreSQL migration and real Discord delivery still require deployment verification. See `BugListing.txt` for the short shared checklist of active follow-ups.
+---
 
-## Run from source
+## 1. Instalar e entrar
 
-```bash
-python app/qt_main.py
-```
+1. Rode o **LSH-Setup.exe** que o GM te mandou. Ele instala o app e cria o atalho no Menu Iniciar (e na área de trabalho, se você marcar).
+   Para atualizar, é só rodar o Setup novo por cima — ele substitui a versão antiga.
+2. O banco de dados fica num servidor privado. Você precisa do **Tailscale** instalado, logado e aprovado pelo GM na rede do grupo.
+3. Na primeira vez, clique em **DATABASE CONNECTION SETTINGS** na tela de login e preencha os dados de conexão que o GM te passar.
+   A senha do banco fica guardada no Gerenciador de Credenciais do Windows, não em arquivo.
+4. Entre com o **usuário e senha** que o GM criou para você. Marque a opção de lembrar o login, se quiser.
 
-Install `requirements.txt` first. Production uses PostgreSQL as its only storage backend. Existing local SQLite files are left untouched and are not imported. `app/main.py` remains the legacy Tk interface during the staged PySide6 migration.
+Se aparecer **NO CONTACT**, o app não alcançou o banco: confira se o Tailscale está ligado e digite `DATABASE CONNECT` no console para testar de novo. A mensagem de erro diz em qual etapa falhou (rede, porta, certificado ou login).
 
-## Code layout
+Se o GM desativar a sua conta, o app avisa e encerra a sessão.
 
-- `app/main.py` contains the Tkinter forms, application window, and console commands.
-- `app/database.py` contains database connections and record operations; SQLite is retained only for isolated unit tests.
-- `app/migrations.py` contains the ordered, versioned database schema upgrades.
-- `app/operations.py` contains shared map, mission, territory, and operation-point rules.
-- `app/map_view.py` contains the interactive plot map and mission/operation screens.
-- `app/postgres_connection.py` contains PostgreSQL settings and connectivity checks.
-- `app/setup_wizard.py` collects connection details and stores the password in Windows Credential Manager.
-- `app/qt_main.py`, `app/qt_app.py`, and `app/qt_auth.py` provide the shipped PySide6 interface and asynchronous database/authentication bridge.
-- `tests/` groups regression tests by database, form, and connection behavior.
+---
 
-## Database schema updates
+## 2. A tela principal
 
-The app tracks applied changes in the `schema_migrations` table and applies pending migrations during startup. Pending upgrades and their version records are applied in one transaction; concurrent clients serialize their migration checks. If an upgrade fails, the transaction is rolled back and startup reports which migration failed. An app build also refuses to open a database whose schema version is newer than it supports, rather than attempting a downgrade or silently changing data.
+À esquerda fica o menu de páginas, na ordem do jogo: operação → mapa → batalha → fichas → pesquisa, depois conversa e registros, e PREFERENCES por último. Você só vê as páginas que pode usar:
 
-For a future release, add a new migration function and append it to `MIGRATIONS` in `app/migrations.py` with the next integer version and a unique name. Do not edit or renumber migrations already released: existing databases use the recorded versions to decide what to run. Keep migrations safe to run on real customer data, preserve existing records, and test both a fresh database and an older-schema database. Back up the production database before deploying a release that contains a migration; rollback protects against partial migration writes but does not replace a backup or reverse a migration that has already committed.
-
-Run the regression suite from the project root with:
-
-```powershell
-python -m unittest discover -s tests
-```
-
-## TTRPG operations map
-
-**The operations/map feature is a work in progress; its rules and interface may change between releases.** The Qt app provides separate Operations and Admin Map windows, map image overlays, zoom/pan, territory actions, admin polygon authoring, and administrative territory controls. Operation setup, mission bank, squads, messages, and campaign controls are available from their workspace pages. Only administrators can change plots, mission content, settings, and intervention quantity.
-
-The administrator draws plots over `img\example_map.png`; new plots get sequential number names, and successful conquest renames a plot to its mission title when available. Use the mouse wheel for responsive cursor-centered zoom (including zooming well below the initial fit), drag the map with the left, middle, or right mouse button, mold starter/existing boundaries by dragging vertices, and right-click a boundary to add a vertex. The map uses saved RGB/hex palette colors, with selection highlighted pink; saved colors can be deleted from the palette. Automatic neighbors are inferred from boundaries up to seven image pixels apart; **MANUAL NEIGHBORS** in Admin Map can add or remove explicit adjacency links.
-
-Use **MISSION** or **MISSIONS** in the main console to author global Mission Bank templates; missions are not created for a specific plot. At operation start, an eligible template is assigned to an adjacent plot for free **AUTO** recon. Admins can choose the automatic template and, when a second unbound template and eligible plot exist, a separate manual-recon template; leaving either selector on RANDOM preserves random allocation. Automatic mission allocation happens at operation start and costs no BP; manual recon only investigates an existing mission and never allocates a new template. The mission stays bound there until completed and then conquered/extracted, or until an unresolved mission relocates at a later operation start. Successful relocation moves it to an unoccupied plot, clears stale recon, and requires a new recon; completed missions stay put while awaiting conquest/extraction. Relocation risk advances through **LOW**, **MEDIUM**, **HIGH**, and **EXTREME** if the mission does not relocate. **AUTO** is a free system allocation; **MANUAL RECON** is a player-triggered action that costs 1 BP. Manual mission recon reveals mission intel only. The separate **RECON // GOVERNMENT** and **RECON // ENEMY ORG** actions reveal all plots of that faction for the current operation at one BP per faction action. Faction reveals do not carry into a new operation; administrators can inspect all faction plots on the Admin Map at any time. A reconned mission can be completed after the GM rules on it; only a completed mission can be conquered, and extraction is available only after LSH conquers the plot. Conquest and extraction each cost **1 BP** by default.
-
-Each operation randomly places the configured number of temporary Government interventions (default **5**) on plots that are neither LSH nor Enemy territory. Their locations are hidden from players until Government faction recon; the placements remain fixed for that operation and are selected again when the next operation starts. Administrators can inspect current placements and change the intervention count, point costs, and relocation chances in **POINT SETTINGS**. Neighboring rules constrain recon/conquest to plots adjacent to LSH territory and defense to LSH plots adjacent to Enemy or Government plots; explicit manual links can correct map-boundary inference.
-
-Administrators start an operation with all active players selected by default; uncheck users to mark them absent. The operation leader can be a present player or a registered admin NPC. Non-administrator attendees receive one base point each operation; administrators do not receive player points. The GM can select an NPC in the operations view to spend that NPC's separately managed balance on recon, mission completion, conquest, defense, or extraction. Player BP is operation-scoped: unused player balances expire when the operation closes, and a new operation awards fresh base points rather than carrying old player points forward. NPC balances are GM-managed reserves configured in Admin Map and are not automatically awarded each operation. Players can list operation history, request to join, or leave; administrators review join requests. Users with clearance 4+ can create squads; squad creators choose their operations leader. Admin-created squads cannot include the administrator who created them. Direct messages, user-created groups, and squad chats are available from **MESSAGES / SQUADS** or the console's **MESSAGES** command. The messenger uses a retro contact sidebar, searchable conversation groups, a compact contact header, and left/right chat bubbles while retaining the LSH color scheme. Messages refresh automatically and are retained for 30 days.
-
-Automatic recon allocation at operation start is free. Manual recon costs 1 BP, and faction-wide Government or Enemy reconnaissance costs 1 BP total per faction action (not per plot); defense, conquest, and extraction each cost 1 BP. Mission completion is logged without a BP charge. Default relocation chances are 10% at LOW, 35% at MEDIUM, 75% at HIGH, and 90% at EXTREME. The GM records action success; successful conquest changes the plot owner to LSH. Only one operation can be active at a time; close it before starting the next. Messages are retained for 30 days. This is not yet a final ruleset; verify game outcomes with the GM.
-
-## Resources, Data, Arsenal, and notifications
-
-The Admin Map includes **ECONOMY / ARSENAL**. Administrators can grant or debit operator Resources/Data balances with a reason recorded in the ledger, configure Arsenal items (description, Tier I–V, required credit grade, active status, Resources/Data price, and per-operator quantity), and set the maximum equipped item count for each tier. Operators use **MY RESOURCES / LOADOUT** in the Operations window to view balances, acquire eligible items, and remove them from their current loadout. Acquiring an item charges its configured currencies; removing it does not refund the purchase price. Default global tier caps are I=5, II=4, III=3, IV=2, V=1. Each credit grade also has its own per-tier cap profile, editable under **CONFIGURE CREDIT-GRADE LOADOUT PROFILES**; the effective cap is the lower of the global cap and grade cap. Defaults are RECRUTA (1,0,0,0,0), AGENTE (2,1,0,0,0), AGENTE ESPECIAL (3,2,1,0,0), AGENTE CHEFE (4,3,2,1,0), ESPECIALISTA (5,4,3,2,1), and SUPERINTENDENTE (6,5,4,3,2), for Tiers I–V respectively. Credit grades follow RECRUTA < AGENTE < AGENTE ESPECIAL < AGENTE CHEFE < ESPECIALISTA < SUPERINTENDENTE.
-
-Mission rewards are narrative-only unless they use the structured syntax `RESOURCES=12;DATA=4` (either currency may be omitted). Structured rewards are validated when a mission is saved and, on successful mission completion, granted once to all attendees marked present for that operation. Reward transactions and incoming-message notifications are stored in PostgreSQL. The messenger button shows the unread count; the main console dashboard also has a clickable **NOTIFICATIONS** card that refreshes every 12 seconds. Open **MESSAGES / SQUADS** and choose **NOTIFICATIONS** to review/read notifications. Typing indicators are lightweight and expire automatically after a short inactivity window.
-
-## Mission webhooks and enemy register
-
-`DISCORD WEBHOOK` configures two separate endpoints: the player mission webhook and the developer-update webhook. Operation start sends a CCTV-style mission briefing with `@everyone`, current combined attendee Resources/Data, danger level, enemy register entries, separate recon counts, recommended squad, rewards, relocation risk, and optional image/thumbnail. Completed missions still awaiting conquest/extraction receive a second status embed. The developer endpoint receives a distinct concise status update rather than the player announcement. The webhook JSON is generated in `app/discord_webhooks.py`; verify it against the target Discord channel and replace image URLs with reachable HTTPS URLs.
-
-The global Mission Bank editor includes an **ENEMY REGISTER** manager. Register named armed personnel, vehicles, superhuman entities, equipment, and notes, then select one or more entries while authoring a template. Selected enemy details are snapshotted into the template so editing the register later does not rewrite already-authored templates or missions.
-
-## Console easter eggs
-
-Two undocumented console commands are intentionally omitted from `HELP`: `BADAPPLE` and `RICKROLL`. They play complete frame sequences in the console. The first run downloads the frame source from the linked projects and caches it under `~/.lsh_data_bank/easter_eggs`; after that, playback works offline. Bad Apple downloads every ASCII frame in the source project's `frames-ascii` directory, while Rickroll uses the complete 148-frame sequence from its Python frame data. The first Bad Apple download may take a few minutes because the source stores each frame separately. These easter eggs are visual only and do not play audio. Source projects: [Bad Apple For Terminal](https://github.com/trung-kieen/bad-apple-ascii) and [ASCII Rickroll](https://github.com/johnsoupir/ASCII_Rickroll).
-
-## Windows builds
-
-The distributable files are generated in `dist\`:
-
-- `LSH.exe` is the portable application.
-- `LSH-Setup.exe` installs the application and creates Start Menu and optional desktop shortcuts.
-- Setup retains the stable LSH installer identity and previous install directory, so upgrades uninstall/replace the existing installation instead of registering a second app.
-
-Install the Python dependencies and Inno Setup 6, then double-click `build.bat` (or run it from a terminal). It runs `check_version.py` to verify that `BUILD` in `app/qt_main.py` matches `AppVersion` in `LSH-Installer.iss`, runs the tests, rebuilds `dist\LSH.exe` with PyInstaller, and then compiles `dist\LSH-Setup.exe` with Inno Setup 6. It deletes stale output files first and fails unless both fresh outputs exist. The compiler is searched for in the standard 32-bit, 64-bit, per-user, and `PATH` locations. If the script stops at the Inno Setup check, install Inno Setup 6 from https://jrsoftware.org/isdl.php. This build is still WIP; passing tests does not replace testing the GUI and installer on Windows.
-
-To install Python dependencies first:
-
-```powershell
-python -m pip install -r requirements.txt
-```
-
-Build the application **and installer** from the project root on Windows with:
-
-```bat
-build.bat
-```
-
-Expected fresh outputs are `dist\LSH.exe` and `dist\LSH-Setup.exe`. Do not distribute an old Setup if the build fails. Increment `BUILD` in `app/qt_main.py` and `AppVersion` in `LSH-Installer.iss` together for a release; `check_version.py` enforces the match.
-
-## PostgreSQL connection
-
-On first launch, choose **DATABASE CONNECTION SETTINGS** on the Qt login screen. Enter the PostgreSQL host, port, database, username, and password. The supplied `root.crt` is bundled with the app; the password is saved in Windows Credential Manager and connection details are stored in per-user app data. Remembered operator credentials are also stored in Windows Credential Manager. The Console tab includes seven palettes and the persistent CRT display toggle.
-
-On PowerShell, set the variables for the current process before starting the app:
-
-```powershell
-$env:LSH_DATABASE_URL = "postgresql://USER:PASSWORD@HOST:5432/DATABASE"
-$env:LSH_DATABASE_SSLMODE = "verify-full"
-python app/qt_main.py
-```
-
-If the provider gives you a CA bundle, set `$env:LSH_DATABASE_SSLROOTCERT` to its path before starting the app.
-
-Alternatively, set `LSH_DATABASE_URL` before launch. Optional TLS overrides are `LSH_DATABASE_SSLMODE` (default `verify-full`) and `LSH_DATABASE_SSLROOTCERT` (CA bundle path).
-
-While PostgreSQL is unreachable, the console still opens and displays `NO CONTACT`. Only `DATABASE STATUS`, `DATABASE CONNECT`, and `EXIT` are available; the app does not fall back to SQLite. `DATABASE CONNECT` retries saved settings or opens setup if none are configured. Its network checks distinguish DNS/Tailscale, port/firewall, TLS, login, and PostgreSQL schema-permission failures. Once connected, the app initializes the shared schema as needed and reports database size in the `STORAGE` card. Its percentage is relative to a 1 GiB reference, not a PostgreSQL quota.
-
-The installer includes the Python runtime, PostgreSQL driver, Windows Credential Manager integration, and places a copy of `root.crt` in the current Windows user's LSH data folder. PostgreSQL TLS verification uses the bundled CA from the running app. The installer does not add a certificate authority to the Windows-wide trust store, install/enroll Tailscale, or change Windows Firewall/PostgreSQL server settings. Each client must have Tailscale installed, signed into the authorized tailnet, and approved. If a client can see the host but the app cannot connect, use the following PowerShell diagnostics (not as a routine startup requirement): `tailscale status`, `tailscale ping cloudhost.tail138cf8.ts.net`, and `Test-NetConnection cloudhost.tail138cf8.ts.net -Port 5432`. A successful Tailscale ping does not guarantee PostgreSQL TCP/TLS/authentication will succeed; compare the TCP result and the app error to isolate the layer. The database host administrator must keep PostgreSQL running, permit the client in `pg_hba.conf`/its firewall on TCP 5432, and grant the app role permission to create objects in the target schema. With `verify-full`, connect using the certificate DNS name `cloudhost.tail138cf8.ts.net`, not its `100.x` Tailscale IP.
-
-### Set up a PostgreSQL VM
-
-These steps target a Windows VM and a Windows computer running the app. A Linux VM can also host PostgreSQL, but its firewall and service configuration steps differ.
-
-1. Give the VM a stable private IP address or DNS name, then install a currently supported PostgreSQL release using the official Windows installer. Select **PostgreSQL Server**, **Command Line Tools**, and **pgAdmin 4** if you want its graphical administration tool. Keep port `5432` unless it conflicts with another service. Set a strong, unique password for the `postgres` administrator and store it in a password manager.
-2. **Stack Builder is optional**; it installs add-ons and is not needed to run PostgreSQL or connect this app. Skip it for a basic installation. Install PostGIS only for geospatial features, or ODBC/JDBC drivers only when other software specifically requires them. This Python app does not need a Stack Builder driver.
-3. In pgAdmin, connect as `postgres`, open Query Tool, and create an app login and database. Replace the sample password with a unique one:
-
-   ```sql
-   CREATE ROLE lsh_app LOGIN PASSWORD 'replace-with-a-unique-password';
-   CREATE DATABASE lsh_data_bank OWNER lsh_app;
-   ```
-
-   Do not use the `postgres` administrator login in the app; `lsh_app` should not be a PostgreSQL superuser.
-4. Configure PostgreSQL to listen only on localhost and the VM's private network interface. In `pg_hba.conf`, allow only the app computer's fixed private IP (a `/32` address) to connect to `lsh_data_bank` as `lsh_app`, using `hostssl` and `scram-sha-256`. Enable TLS on the server with a certificate whose DNS name matches the host name the app will use. Restart the PostgreSQL service after changing server configuration.
-5. In the VM firewall and any cloud/network firewall, allow inbound TCP `5432` **only from the app computer's fixed IP**. Do not expose PostgreSQL to the whole internet (`0.0.0.0/0`). Make sure the app computer trusts the certificate's issuing CA; obtain any private CA certificate through a trusted channel.
-
-### Configure the app
-
-Install dependencies once from the project directory:
-
-```powershell
-python -m pip install -r requirements.txt
-```
-
-Build the application **and installer** from the project root on Windows with:
-
-```bat
-build.bat
-```
-
-Expected fresh outputs are `dist\LSH.exe` and `dist\LSH-Setup.exe`. Do not distribute an old Setup if the build fails. Increment `BUILD` in `app/qt_main.py` and `AppVersion` in `LSH-Installer.iss` together for a release; `check_version.py` enforces the match.
-
-For environment-based configuration, set the variables in the same PowerShell window that launches the app. Use the VM DNS name in the URL so it matches the TLS certificate, and URL-encode special characters in the username or password:
-
-```powershell
-$env:LSH_DATABASE_URL = "postgresql://lsh_app:URL_ENCODED_PASSWORD@postgres-vm.example.local:5432/lsh_data_bank"
-$env:LSH_DATABASE_SSLMODE = "verify-full"
-# Only if the server certificate uses a private CA:
-$env:LSH_DATABASE_SSLROOTCERT = "C:\certs\postgres-ca.crt"
-python app/qt_main.py
-```
-
-Omit the `SSLROOTCERT` line if the certificate chains to a CA trusted by Windows. In the app, run `DATABASE STATUS`, then `DATABASE CONNECT`; success reports the database, role, and PostgreSQL version. The URL and password are not displayed. These environment variables last only for that PowerShell window. Do not commit real credentials to the repository.
-
-Existing `lsh_databank.sqlite3` files are intentionally preserved and not migrated. A new PostgreSQL database prompts for the initial administrator. Tailscale must be installed and authorized separately on clients when the server is private behind a tailnet.
-
-## Document creation
-
-- `ADD` opens a selector with built-in document forms and custom templates.
-- Built-in forms prefill the editable body from entered fields; `REFRESH BODY` rebuilds it from the current values.
-- Custom templates use the same editable, refreshable body behavior with their `{key}` placeholders. `{timestamp}` inserts the current date and time.
-- Built-in and custom-template add forms include an editable timestamp. `EDIT <id>` can also change a document's timestamp. Timestamps accept `DD/MM/YYYY HH:MM AM/PM` and are stored in ISO format; the current time is prefilled.
-
-## Custom templates
-
-- `TEMPLATE LIST`
-- `TEMPLATE CREATE` or `TEMPLATE ADD`
-- `TEMPLATE EDIT <name>`
-- `TEMPLATE DELETE <name>`
-- `TEMPLATE ALLFIELDSTEST` prepares a template covering every custom field type, every supported indentation width, and both selected/empty choice defaults; run `ADD TEMPLATE ALLFIELDSTEST` to exercise it.
-- `TEMPLATE ADD` without a name opens the same builder as `TEMPLATE CREATE`.
-
-## Document trash
-
-- `DELETE <id>` moves an administrator-deleted document to trash.
-- `TRASH` lists recoverable documents and `RESTORE <id>` restores one.
-- Deleted documents and their related records are permanently removed after 15 days.
-
-## Operator roles
-
-- `AGENT` is the standard role. `ADMIN` and `MOON` have administrator permissions.
-- All roles are stored on user accounts and included in user-creation and activity audit records.
-- Administrators can create any account; users with clearance level 4 or higher can create `AGENT` accounts up to their own clearance.
-- `USERS` (or `USER LIST`) lists accounts; `USERS ADD`, `USERS EDIT <id>`, and `USERS DELETE <id>` create, edit, or disable accounts. `USER` is an alias for `USERS`.
-- Account management is available to administrators and users with clearance level 4 or higher, limited to non-administrator accounts at or below the actor's clearance. Disabling an account blocks future logins and retains its documents and audit history.
-
-## Listing Documents
-
-- `LIST < /all`> list acessible or all documents in bank.
-
-## Reading Documents
-
-- `OPEN <id/title>` Open document for reading.
-- `READ <id/title>` Open document for reading.
-
-
-The template builder is not restricted to the built-in document categories. Template names are checked only against other saved templates; built-in types like `PERSONNEL` are not treated as template-name conflicts. When creating a new template, no existing template is assumed. Existing templates are stored in the existing SQLite database and are preserved.
-
-Field specification: one field per line:
-
-`key | Label | text | required`
-
-Supported types: `text` (single-line), `multiline` (large text editor), `number`, `document_number`, `choice:Option A,Option B`. Text and large-text fields can opt into 2-, 4-, or 8-space indentation in generated bodies. Choice defaults can be selected from the configured options or left empty. Add `default=value` in the final section to set a default. Use `{key}` placeholders in the document body pattern; `body` itself is reserved for the full body pattern and is not a template field.
-
-Use the Up and Down arrow keys in the command field to browse recent commands. `LOGIN` commands are excluded from history.
-
-`document_number` is a positive number scoped to its template. It must be unique within that template, appears after the template name in document lists, and opens with `OPEN <template name>:<number>` (for example, `OPEN Case File:42`). `LIST <template name>` filters accessible documents for that template.
-
-Long document lines wrap when opened to keep prose and comments within the console reading width.
-
-The `MOON` role remains stored and fully audited. In audit-log output for other roles, MOON actor identities are classified and role labels in details are redacted.
-
-## Notes
-
-- This version removes the native Windows thick-frame resize border and uses the custom LSH resize grip instead, as a different approach to the persistent bright line. The custom grip is at the bottom-right corner.
-- Form action buttons are given reserved space away from the resize grip.
-- Python syntax and archive integrity were checked, but the Windows GUI could not be tested in this environment.
-- SQLite is retained for isolated automated tests; production uses the configured shared PostgreSQL database.
-
-
-## Changes in 10.0.11
-
-- Messenger contacts are only destroyed/recreated when the rendered conversation list changes; the old order destroyed contacts before checking the cached signature, causing them to disappear during periodic refresh.
-- Selecting a map plot now updates the local selection/highlight and action-button state without immediately re-querying operation balances and history. Shared data still refreshes on the normal timer.
-- Enemy plots render red and Government plots purple even when a custom color was saved; fills use a solid blended color instead of stipple dots.
-- Admins can double-right-click a plot in the Admin Map to request deletion. Deletion is confirmed and refused when missions, operation actions, government interventions, or intel reference that plot; operation history is not cascaded away.
-- Plot rename detects case-insensitive name conflicts and reports a clear validation error.
-
-## Active development / known limitations
-
-The map/operation and messenger features remain **work in progress**. See `BugListing.txt` for the current implementation backlog, including remaining Windows-only visual verification of the CRT filter and future user-requested work. Items in that list are requests/known issues, not a claim that each one is already implemented.
-
-
-## v10.0.11 WIP update
-
-- Contact roster support for direct/group/squad conversations; roster access is restricted to channel members.
-- Clicking the active conversation again clears selection. The idle message pane is a live digital clock and hides the composer.
-- Map plot fills now use solid faction colors with no stipple texture or visible outline.
-- Double-click a polygon vertex while editing a boundary to remove it (minimum three vertices retained).
-- Window dragging stability remains a WIP item and requires Windows GUI testing; this build is not declared release-ready.
-- Remaining visual verification and newly agreed follow-up work are tracked in `BugListing.txt`.
-
-
-## v10.0.14 WIP notes
-
-- Native Windows title-bar movement owns the complete drag gesture; no queued Tk geometry or motion callbacks are mixed into the native move loop.
-- Mission Bank fields expanded with relocation risk and inferential report; mission templates are copied into the selected plot at operation start, and templates can be removed from the bank.
-- Migration 7 adds the mission-bank and mission inferential-report fields to existing databases.
-- Group/squad deletion order is foreign-key safe.
-- Latest validation: 82 automated tests pass in the Linux test environment. Windows GUI and installer testing remain outstanding.
-
-## Previous v10.0.13 WIP notes
-- Window dragging now coalesces rapid pointer events to reduce custom-chrome repaint trails; validate on Windows at different display scales.
-- Removed player-triggered AUTO RECON. At operation start, the system still draws a random mission from the mission bank and places it on an eligible neutral plot adjacent to LSH territory when possible.
-- GOVERNMENT and ENEMY faction recon now reveals all plots of the chosen faction for the active operation for one manual-recon BP cost, not only neighboring plots.
-- Group creators and administrators can delete group chats; squad leaders and administrators can delete squads. Members can leave groups/squads. Deleting a channel removes its message history.
-- Admin MISSION BANK remains the mission-command authoring workflow, with briefing, danger, threats, recommended team, recon intel, and rewards. Use it to author entries such as “Resgate: Elfo Negro”.
-- WIP: Windows GUI/drag repaint, full mission-bank workflows, and PostgreSQL multi-client behavior require hands-on testing before release.
-
-
-## v10.0.15 WIP notes
-
-- Native Windows title-bar dragging is now deferred until the initiating Tk mouse binding has unwound. A process-wide guard prevents multiple custom top-level windows from entering overlapping native move loops. Win32 failures are contained rather than escaping the Tk event callback. This is a crash-mitigation change and still requires repeated-drag testing on Windows.
-- The locked main window continues to reject title-bar dragging while startup/loading is in progress.
-- This work-in-progress build still requires hands-on Windows visual verification; see `BugListing.txt`.
-
-
-## v10.0.16 WIP notes
-
-- Removed the synchronous Win32 `ReleaseCapture` / `SendMessage(WM_NCLBUTTONDOWN)` title-bar drag path after reports of process termination when dragging a secondary Messages window. All custom title bars used direct Tk geometry updates in v10.0.16; this prevented the observed crashes but brought back repaint artifacts.
-- Kept the separate Windows frame/taskbar setup unchanged because it also controls taskbar presence and the custom captionless look.
-- Windows GUI behavior cannot be validated in the Linux test environment; rebuild both `LSH.exe` and `LSH-Setup.exe` with `build.bat` before testing.
-
-
-## v10.0.17 drag handling update
-
-Windows custom-titlebar dragging now posts `WM_NCLBUTTONDOWN / HTCAPTION` asynchronously with correctly declared Win32 ctypes signatures. This delegates the move and repaint loop to Windows/DWM rather than repeatedly changing Tk geometry. It intentionally uses `PostMessageW`, not synchronous `SendMessageW`, to avoid entering the native modal move loop from inside a Tk event callback. Non-Windows systems retain the Tk geometry fallback. This change requires stress testing on Windows, especially repeated dragging of the Messages window; automated tests cannot verify DWM repaint behavior or native stability.
-
-
-## v10.0.18 WIP update
-
-- Added migration 8 for Resources/Data balances and ledger, configurable Arsenal items/tier limits, user loadouts, notifications, and typing presence.
-- Added admin economy/Arsenal tools, player balance/loadout view, credit-grade restrictions, currency costs, tier caps, and structured mission reward payouts.
-- Incoming messages create notifications; the messenger has an unread-count indicator, notification inbox, and short-lived typing indicators.
-- Added unchanged-map render caching, a center-map control, and a practical minimum zoom level. The main console now also shows a clickable unread-notification status card.
-- Tailscale DNS-host connection checks now attempt one automatic `tailscale ping` and TCP retry before displaying a network diagnostic.
-- Linux automated tests passed in this workspace. Windows UI behavior, live Tailscale/PostgreSQL retry behavior, fresh/existing DB migration, and installer upgrades still need testing.
-
-
-## v10.0.19 implementation pass
-
-- Login and Preferences remember-login controls now use compact labels, with explanatory text wrapping instead of clipping. The database setup wizard has a **Remember connection parameters on this PC** option; when unchecked, the saved profile and stored DB password are removed and the connection remains available only for the current process.
-- Operations toolbar buttons wrap into a four-column grid, and the right-side operations panel can scroll vertically on smaller displays.
-- Auto, manual, and faction-wide recon all cost exactly **1 BP**. Migration 9 normalizes legacy settings, and the UI no longer exposes recon costs as editable values.
-- Government intervention targets are restricted to neutral plots. The administrator map now retains the true owner separately from player-facing concealed ownership, so Government and Enemy ownership render in purple and red in the admin map even when the player view conceals them.
-- Main console commands `MISSIONS`, `ARSENAL`, and `DISCORD WEBHOOK` open the corresponding admin tools.
-- Optional Discord mission webhooks can be configured using `DISCORD WEBHOOK` or `LSH_DISCORD_WEBHOOK_URL`. Mission creation and resolution events post asynchronously with a generic embed payload; the payload builder is isolated in `app/discord_webhooks.py` and can be replaced when the custom JSON template is supplied.
-- Remaining Windows-only visual, installer, multi-client, and full workflow tests are still required.
-
-
-## v10.0.20 UI and workflow pass
-- Added standalone missions independent of map plots/operations, alongside reusable Mission Bank templates.
-- Added separate Discord webhook configuration for mission/player notifications and developer updates.
-- Added save/apply Standard Loadout preset actions to the operator Arsenal screen.
-- Styled map-window dropdown menus with the LSH palette and removed several success-only popup dialogs in favor of inline state.
-- Added migration 10 for standalone mission records and standard loadout presets.
-
-
-## v10.0.21 mission and operation workflow pass
-- Added migration 11 for enemy registry, structured recon counts, image metadata, NPC leaders, and EXTREME relocation risk. Former standalone mission records are migrated into the global template bank.
-- Added global mission template editing, Enemy Register selection, and separate numeric recon counts.
-- Changed recon behavior so a global template is assigned when a plot is reconned; unresolved missions relocate to an unoccupied plot instead of being deactivated. Completed missions remain bound while awaiting conquest/extraction.
-- Changed operation recon labels to AUTO/MANUAL, added NPC operation leaders, all-users-selected attendance defaults, and squad whitelist/blacklist dialog.
-- Added start-operation duplicate guard and CCTV-style player webhook payloads plus separate developer update payloads.
-- Automated test suite: 109 tests passing; Windows GUI and live PostgreSQL/Discord validation remain outstanding.
-
-
-## v10.0.22 presence, mission binding, and simplified loadouts
-- Added application-wide online presence heartbeats and ONLINE/OFFLINE indicators beside direct-message contacts. Status expires automatically after two minutes without a heartbeat.
-- Added migration 12: each active bank template can be bound to one plot at a time; duplicate legacy copies of the same template are deactivated.
-- Map refresh interval reduced to 3 seconds so accepted join requests and newly revealed Government reconnaissance appear without reopening the map.
-- Plot colors can only be customized for LSH-conquered plots; changing ownership away from LSH clears any custom color. Government, Enemy, and Neutral keep their faction colors.
-- Simplified operation attendance to all active users selected by default with checkboxes and a player/NPC leader selector; removed squad attendance filters from operation setup.
-- Added a side-by-side player webhook JSON preview to the mission authoring window.
-- Removed tier-count, weight, and per-item quantity loadout caps. Item minimum credit grade and purchase costs remain enforced.
-- Automated test suite: 109 tests passing; Windows GUI, PostgreSQL migration, installer upgrade, and real Discord delivery still need hands-on verification.
-
-
-## v10.0.23 webhook, recon quantities, and Arsenal access
-
-- Operation-start webhooks now publish every active plot-bound mission, not only newly allocated or recently reconned missions. Large briefings are split across multiple Discord messages at Discord's 10-embed limit.
-- The ACTIVE CHANNEL badge is hidden while no conversation is selected and the messaging pane shows its clock; it appears only when a conversation is open.
-- Replaced raw JSON mission preview with a Discord-style visual mockup showing message content, embed title/description, footer, and image/thumbnail URL placeholders. Preview refreshes as fields change.
-- Removed standalone vehicle/personnel/superhuman numeric recon fields. Mission authors select Enemy Register entries and set a quantity for each; saved mission snapshots and webhook embeds carry those quantities.
-- Migration 13 adds an admin configuration for minimum credit grade per Arsenal tier. Each item inherits its tier's configured minimum grade; there is no separate item-grade override. No loadout weight/count/quantity limits are introduced.
-- Automated tests, Windows visual checks, PostgreSQL migration, and live Discord delivery must be verified before release.
-
-
-## v10.0.24 follow-up
-
-- Mission authoring now checks administrator permissions at the UI entry point as well as through the service authorization check.
-- Mission preview refresh is debounced until typing pauses; the manual refresh button remains available. Added a line-insertion control for periculosidade, after-mission reports/inference, and rewards, and grouped those outcome fields under an AFTER MISSION heading.
-- Added explicit AUTO RECON and MANUAL RECON actions to the operations map. Manual recon no longer allocates a brand-new bank template; use AUTO RECON to discover/allocate a mission first. Manual mission intel carries into the next operation only when that mission was manually reconned in the immediately preceding closed operation.
-- AUTO recon mission markers and Discord embeds use red; MANUAL recon markers and Discord embeds use blue. The normal operations map no longer requests administrator-only unrevealed plot visibility; Government placements remain visible on the Admin Map.
-- Dialog mouse-wheel handling now scrolls nested scrollable content when the pointer is over labels or other child widgets.
-- Windows UI layout, wheel behavior, migration/live PostgreSQL behavior, and actual Discord delivery still require manual verification.
-
-
-## v10.0.26 full ASCII easter eggs and operation mission controls
-
-- Full ASCII sequences, mission selection on operation start, and operation-scoped faction recon visibility.
-
-
-## v10.0.28 briefing, recon, relocation, and maximize fixes
-
-- Operation briefings no longer expose the separate manual mission before manual recon. The briefing includes the current auto mission, manual-recon intel carried from the immediately preceding closed operation, and completed missions that still need conquest or extraction.
-- Manual recon uses the operation's assigned manual mission (administrator-selected or randomly assigned at operation start), not a requirement that the selected map plot already contain that mission. The selected plot is still the recon action's location and must meet adjacency rules.
-- Successful mission relocation now targets only neutral plots without an active mission that are adjacent to LSH territory. If no eligible destination exists, the mission stays put and its risk escalates rather than being moved to a conquered/unreachable plot.
-- Restored the main window's native Windows thick-frame style so maximized bounds respect the taskbar work area; DWM border styling remains in place. Windows verification is still required.
-- Regression suite: 121 tests passing in the development environment. Windows maximize behavior, live PostgreSQL, and Discord delivery still need manual verification.
-
-
-## v10.0.28 recon and UI follow-up
-
-- Reverted the native thick-frame maximize experiment. The main window returns to the previous custom borderless behavior and may cover the Windows taskbar when maximized; this avoids the white strip introduced by the experiment.
-- Mission webhook preview no longer refreshes automatically while editing or loading templates. Use **REFRESH PREVIEW** to update it manually.
-- A mission that actually relocates during operation start is excluded from auto/manual recon for that operation; it can become eligible again in the following operation. Failed relocation rolls do not incorrectly mark a mission as relocated.
-- A manually reconned mission remains in the operation briefing until it relocates, at which point its recon intel is cleared. The mission is not reassigned as the next operation's automatic fallback while that manual intel remains.
-- Manual recon can only be used once per operation. The map button disables after use and the service rejects duplicate attempts.
-- Regression suite: 122 tests passing in the development environment; Windows UI, live PostgreSQL, and Discord delivery still require manual validation.
-
-
-## v10.0.29 operation map readability and recon availability
-
-- Reworked plot details and mission briefing into clearer cards with shorter, grouped status information. The briefing is driven by operation-scoped AUTO, MANUAL, and unresolved objective records rather than a duplicate list of plot reports.
-- Renamed the OPERATIONS toolbar action to OPERATION HISTORY and replaced the plain message box with a selectable history window and a detail panel.
-- The request-to-join button is disabled for users already assigned to the active operation; the service also rejects join requests from participants.
-- Recon buttons display why an action is unavailable, including no active operation, a missing/invalid selected plot, a consumed manual recon, no unused Mission Bank entry, or no eligible neutral plot. A short recon guide explains costs and what each recon type reveals.
-- Manual recon can allocate an unused Mission Bank template added after the operation began, placing it on an unoccupied neutral plot adjacent to LSH. The selected plot remains only the recon action location.
-- Regression suite: 122 automated tests pass. Windows UI and live database behavior should still be verified before release.
-
-
-## v10.0.30 canonical mission lifecycle
-
-- Operation map markers, briefing text, and operation-start Discord announcements now share the same selection rules: one AUTO, one carried MANUAL, and any completed missions still awaiting conquest/extraction. Unused bank candidates are not drawn as active map missions.
-- Manual recon creates a mission instance from the selected or randomly allocated Mission Bank template, but keeps it hidden until the next operation. It remains the single carried manual mission until relocation succeeds.
-- Successful MANUAL relocation deactivates the mission in place and retires its Mission Bank template; it is not moved to another plot or recreated under the same template. Successful AUTO relocation still moves the mission to an eligible neutral plot. A mission that relocated in the current operation is excluded from recon allocation until a later operation.
-- Completed missions remain in briefing while conquest or extraction is pending. Once both are complete, the active map copy is removed.
-- Added a designed MANUAL RECON SUCCESS dialog showing the selected mission, 1 BP cost, and next-operation timing.
-- Migration 14 adds operation-scoped manual-template selection and deactivates legacy duplicate active manual placements.
-
-## PySide6 desktop interface (10.2.20)
-
-`build.bat` now packages the PySide6 application. The Qt interface uses the existing PostgreSQL database, authentication rules, document access controls, and `OperationService`; remote database work runs outside the UI thread. On a new PC, choose **DATABASE CONNECTION SETTINGS** on the login screen. Database credentials are saved using Windows Credential Manager. If the database has no users, the login view offers the existing initial-admin bootstrap.
-
-The Qt build provides document/template/trash workflows, user administration, operation start/join/close and point summaries, separate Operations/Admin Maps with polygon editing, direct/group/squad messaging, notifications, arsenal and economy, mission-bank/campaign administration, audit log, and webhook settings. The Console tab has the legacy terminal aesthetic, seven selectable palettes, and a persistent CRT tube-TV filter toggle (`CRT ON`, `CRT OFF`, or `CRT TOGGLE`). The CRT effect adds scanlines, curved-glass edging, and a vignette without blocking input. The legacy Tk interface remains in `app/main.py` as a reference; the PostgreSQL schema and existing business rules remain unchanged.
+| Página | Para que serve |
+|---|---|
+| **OVERVIEW** | Resumo: notificações não lidas, estado da operação, console. |
+| **OPERATIONS** | A operação ativa: participar, sair, histórico, esquadrões. |
+| **OPERATIONS MAP** | O mapa de territórios: reconhecimento, conquista, defesa, extração. |
+| **BATTLE** | Só aparece **enquanto o GM roda uma batalha** na sua operação. |
+| **FICHAS** | Suas fichas de personagem (as mesmas do bot do Discord). |
+| **RESEARCH** | Sua árvore de pesquisa pessoal, paga com DADOS. |
+| **MESSENGER** | Mensagens diretas, grupos e chats de esquadrão. |
+| **DOCUMENTS** | Arquivo de documentos do LSH (lore, relatórios, fichas de pessoal...). |
+| **RESOURCES** | Seus Recursos/Dados e o Arsenal (equipamento). |
+| **NOTIFICATIONS** | Avisos do sistema (recompensas, pesquisa pronta, itens quebrados...). |
+| **PREFERENCES** | Tema visual, efeito de TV antiga (CRT) e a ligação com o seu Discord. |
+
+**ADMINISTRATION** aparece para contas com credencial (clearance) 4 ou mais.
+
+Na barra de baixo aparece o que o app está fazendo agora (ex.: `SENDING MESSAGE`). Se um pedido ainda estiver em andamento, o próximo entra na fila e roda logo em seguida — você não precisa clicar de novo.
+
+---
+
+## 3. Operações e BP
+
+Uma **operação** é uma sessão de jogo. Só existe uma ativa por vez, e quem abre e fecha é o GM.
+
+- Quando o GM abre a operação, quem foi marcado como presente recebe **1 BP** (ponto de operação) para gastar no mapa.
+- **O BP vale só para aquela operação.** O que você não gastar some quando a operação fecha.
+- Chegou atrasado? Use **REQUEST TO JOIN** na página OPERATIONS. O GM aprova ou recusa.
+- Precisa sair? Use **LEAVE**. Quem sai de uma operação **não pode voltar** nela.
+- **OPERATION HISTORY** mostra as operações passadas e o que aconteceu em cada uma.
+- A operação pode ter um **líder** (um jogador ou um NPC do GM).
+
+Quando a operação fecha:
+- seus itens com durabilidade se desgastam (veja [Arsenal](#8-recursos-dados-e-arsenal));
+- uma batalha que ainda estiver aberta termina.
+
+---
+
+## 4. Mapa de Operações
+
+O mapa mostra os territórios (lotes). Cada um pertence a alguém:
+
+- **LSH** — nosso território.
+- **NEUTRO** — ninguém controla.
+- **GOVERNO** e **ORGANIZAÇÃO INIMIGA** — escondidos até você fazer reconhecimento.
+
+Como usar o mapa:
+- **Roda do mouse** dá zoom.
+- **Arrastar** move o mapa.
+- **CENTER MAP** recentraliza.
+- **Passar o mouse** num lote mostra o dono e a missão dele.
+- Clique num lote para selecioná-lo. Depois escolha a ação e aperte **PERFORM ACTION**.
+
+### Ações (custam BP)
+
+| Ação | O que faz | Custo |
+|---|---|---|
+| **QUEUE MANUAL RECON** | Investiga uma missão. Ela aparece **na próxima operação**. Só uma vez por operação. | 1 BP |
+| **RECON GOVERNMENT** | Revela **todos** os lotes do Governo nesta operação. | 1 BP |
+| **RECON ENEMY ORG** | Revela **todos** os lotes inimigos nesta operação. | 1 BP |
+| **CONQUER** | Conquista um lote cuja missão foi concluída. Ele passa a ser do LSH. | 1 BP |
+| **DEFEND** | Defende um lote do LSH que faz fronteira com Governo ou Inimigo. | 1 BP |
+| **EXTRACT** | Extrai os recursos de um lote já conquistado. | 1 BP |
+
+Regras importantes:
+- Só dá para agir em lotes **vizinhos do território do LSH**.
+- Só quem está **presente** na operação pode agir.
+- A missão **AUTO** de cada operação é sorteada de graça quando ela abre.
+- **COMPLETE MISSION** é só do GM: ele decide se a missão deu certo.
+- Missões não resolvidas podem **se mover** de lugar no começo da operação seguinte. O risco de isso acontecer sobe a cada vez (BAIXO → MÉDIO → ALTO → EXTREMO).
+- Quando uma missão é concluída, **todos os presentes** recebem a recompensa em Recursos/Dados, se ela tiver uma.
+- O que o reconhecimento de facção revela **não passa** para a próxima operação.
+
+O briefing da operação também é postado no Discord pelo canal de missões.
+
+---
+
+## 5. Fichas (personagem)
+
+Fichas são compartilhadas entre o **app** (página FICHAS) e o **bot do Discord** (`!ficha`). Mudou num lugar, muda no outro.
+
+**Ligue seu Discord ao app** (uma vez só). Isso liga suas fichas, as menções de "sua vez" e o `!iniciativa` à sua conta:
+1. Em **PREFERENCES**, aperte **LINK DISCORD**. O app mostra um código de 6 letras.
+2. No Discord, digite `!vincular CÓDIGO`, em qualquer canal ou numa mensagem direta para o bot.
+   O bot apaga a mensagem do canal, para o código não ficar à vista.
+3. Pronto: em alguns segundos o app mostra "Linked".
+
+O código vale **uma vez só**, por **10 minutos**. Não dá mais para digitar o ID à mão: assim ninguém consegue se passar por outra pessoa e mexer nas fichas dela. **UNLINK** desfaz a ligação. Se a sua conta do Discord já estiver ligada a outra pessoa, peça ao GM para desfazer.
+
+### O que tem numa ficha
+
+- **Atributos:** VIGOR, TÉCNICA, MENTE e NÚCLEO, cada um de 0 até o **limite do GM** (começa em 4).
+  - O GM muda o limite nas configurações da campanha. **Só o GM sobe atributos** (é o "level up"); nenhuma pesquisa dá pontos de atributo.
+  - Uma ficha antiga com um valor acima do limite pode mantê-lo ou baixar, mas não subir mais.
+  - O dado de cada atributo é **(atributo + 1)d20**. Exemplo: VIGOR 3 rola 4d20.
+- **VIDA** máxima = 10 + 10 × VIGOR.
+- **FORÇA DE VONTADE (FV)** máxima = 10 + 10 × MENTE.
+- As pesquisas somam bônus na sua **ficha principal (★)**: VIDA, FV, movimento, pontos de poder e dados dos atributos (ex.: `3d20+2`). A página FICHAS mostra a linha **PESQUISA** e o `!ficha` mostra **🔬 Pesquisa**.
+- VIDA e FV podem passar do máximo (sobrevida); o mínimo é 0.
+- **Poderes:** Emissor, Intensificador, Manipulador e Acumulador. Você distribui **pontos de poder**:
+  - O NÚCLEO dá os pontos, como experiência: **toda vez que ele sobe**, você ganha a diferença.
+  - Baixar o NÚCLEO (pesquisa, GM) **nunca tira** pontos. Subir de novo dá pontos de novo.
+  - No máximo **10 pontos no total** e **3 num mesmo poder** (Expansão de Manifestação dá +1 ponto e deixa 4 num poder).
+- **Equipamentos:** cabeça, torso, pernas, botas, luvas, arma e apetrechos.
+- **Movimento:** blocos por turno na batalha = **3 + (VIGOR + TÉCNICA) ÷ 2**, arredondado para baixo. Com 0 e 0 são 3 blocos; com 4 e 4, 7. Só o GM pode dar bônus.
+- **Dados custom:** rolagens extras como `1d8+2`, `2d6-1d4` ou `d20`.
+  - Pode usar **atributos** na fórmula: `1d2+VIGOR`, `NÚCLEOd4` (NÚCLEO dados de 4 faces), `1d6+MENTE/2` (metade, para baixo), `1d4+TÉCNICA*2`. Também vale abreviado: `VIG`, `TÉC`, `MEN`, `NÚC`. O número é o da ficha de quem rola, na hora da rolagem: com VIGOR 3, `1d2+VIGOR` rola 1d2+3.
+  - Cada uma tem um modo:
+  - **quantitativo** soma tudo;
+  - **qualitativo** fica com o melhor dado e soma os números fixos.
+  - Limites: até 100 dados por parcela, até 1000 faces e números fixos até 100000.
+  - Um dado **negativo** (ex.: `-1d4`) **cura** em vez de dar dano.
+- Um dado custom pode **custar FV** (número fixo, dado ou com atributo, como `1+MENTE/2`), pago quando o dano é rolado.
+- As condições do GM também aceitam atributos no dano e no teste (ex.: `1d20+VIGOR`): vale o atributo de quem está com a condição.
+
+### Ataques (mira na batalha)
+
+Na página FICHAS você pode transformar um dado custom em **ataque**. Clique no botão de ataque do dado e escolha:
+
+- **Tipo:**
+  - **projétil** — acerta o primeiro que estiver no caminho;
+  - **linha** — atravessa;
+  - **cone**;
+  - **área** — lançada por cima;
+  - **corrente** — salta de alvo em alvo;
+  - **colocação** — deixa algo no chão.
+- **Alcance** (mínimo e máximo, em blocos).
+- **Trajetória:**
+  - **reta** — paredes bloqueiam e precisa de linha de visão;
+  - **arco** — passa por cima de paredes e pessoas.
+- **Colisão:** para no primeiro, atravessa (até N alvos) ou ignora.
+- **Área do impacto:** único, círculo, quadrado, cruz, cone, trajeto inteiro ou linha transversal.
+- **Afeta:** todos, só inimigos ou só aliados. Você nunca acerta a si mesmo.
+- **Persistência** (rodadas no mapa):
+  - **ZONA** — dá dano em quem começa o turno dentro;
+  - **ARMADILHA** — dispara no primeiro que pisar nela;
+  - **BARREIRA** — bloqueia como uma parede.
+
+Um dado **sem ataque** pode ser rolado contra qualquer alvo, sem mira.
+
+Todo dado custom se lê **ataque primeiro, depois dano** (a tabela da página FICHAS segue essa ordem):
+- **TIPO**: FÍSICO, ARMA ou PODER. As pesquisas de poder e de armas usam isso (ex.: Compreensão da Manifestação dá +1 no ACERTO dos poderes).
+- **ACERTO**: o dado para acertar (padrão `1d20`). Use o atributo do golpe: soco `1d20+VIGOR`, poder `1d20+NÚCLEO`, arma `1d20+TÉCNICA`. Quem é atacado reage contra ele.
+- **DANO**: o dano do golpe (um dado negativo, como `-1d4`, cura e não tem ACERTO).
+
+Na batalha, a lista de dados mostra cada ataque assim: `soco  🎯 1d20+2 → 💥 1d6+2` (já com os seus atributos e pesquisas). Ao atacar, o app rola **primeiro o ACERTO e depois o DANO**, e mostra os dois nessa ordem (no app, no pedido ao GM e no canal de batalha do Discord). Os botões VIGOR / TÉCNICA / MENTE / NÚCLEO mostram o dado de verdade, com os bônus de pesquisa (ex.: `TÉCNICA (4d20+2)`).
+
+---
+
+## 6. Batalha
+
+A batalha acontece num mapa quadriculado. A página **BATTLE** aparece sozinha quando o GM inicia uma batalha na sua operação. Mesmo minimizado, o app avisa quando chega **a sua vez**.
+
+### Início: iniciativa
+Quando o GM aperta START BATTLE, cada jogador rola **1d20** de iniciativa. Para rolar, aperte **🎲 ROLL INITIATIVE** no app ou digite `!iniciativa` no Discord. A batalha começa quando todos rolarem. O GM pode rolar por quem estiver ausente.
+
+### No seu turno
+- **Mover:** arraste o seu pino. Cada bloco andado sai do seu movimento do turno.
+  - Na diagonal os passos alternam 1 e 2 blocos (1º = 1, 2º = 2, 3º = 1...). Andar na diagonal nunca rende mais que andar reto.
+  - **Água** custa 2 blocos por passo.
+  - **Paredes** e pinos do lado inimigo não deixam passar.
+  - Não dá para passar espremido na diagonal entre duas paredes, nem parar em cima de outro pino.
+- **Rolar atributos:** botões VIGOR / TÉCNICA / MENTE / NÚCLEO.
+- **Atacar:** escolha o dado custom e aperte **🎯 AIM**.
+  - Os blocos válidos ficam marcados no mapa. Aponte o mouse para ver quem seria atingido e clique para atacar.
+  - **Esc** cancela.
+- **Ajustar VIDA/FV:** use os botões −5 / −1 / +1 / +5 da sua ficha. Todo clique conta.
+- **Condições** (atordoado, sangrando...): se a sua tiver teste de resistência, aparece o botão **SAVE** durante o seu turno.
+
+### Fora do seu turno
+Você só age **no seu turno**. Se mover ou agir fora dele, isso vira um **pedido ao GM**, que aceita ou recusa.
+
+### ✨ USAR PERK
+As pesquisas situacionais ("1x por batalha", "como ação", "contra o ambiente"...) você usa pelo botão **✨ USAR PERK** no seu painel da batalha, a qualquer momento da batalha (muitas são reações).
+- Escolha a pesquisa e escreva como/em quem usa (ex.: "rerrolando meu teste de TÉCNICA").
+- Vira um **pedido ao GM**, que aprova ou recusa. Aprovado, aparece no log e no canal de batalha do Discord; o efeito é aplicado pelo GM.
+- As de **1x por batalha** voltam numa batalha nova; **1x por operação** só na próxima operação. As já usadas aparecem apagadas.
+- Só valem as pesquisas da sua **conta ligada ao Discord**, no pino da sua **ficha principal (★)**.
+- No Discord: `!perk` mostra as suas pesquisas desenhadas como a árvore do app (✅ automática, ✨ você usa, 🤝 combinada com o GM, ⬜ pode pesquisar). Na batalha vem um menu ✨: escolha a perk, escreva como/em quem e o pedido vai para o GM. Atalho: `!perk seleção | rerrolando meu teste`.
+
+### Dano
+O dano que **jogadores** rolam fica esperando o GM **ACEITAR** ou **RECUSAR** antes de valer. O GM passa os turnos com NEXT TURN.
+
+### Reações: esquiva, bloqueio, contra-ataque
+Todo ataque rola o **ACERTO** e o **DANO**. Quem é atacado pode **reagir uma vez por rodada** (volta no começo do seu turno):
+
+| Reação | Valor | Deu certo (valor ≥ ACERTO) | Falhou |
+|---|---|---|---|
+| 💨 **ESQUIVA** | 8 + TÉCNICA, **+5 se o teste de VIGOR der 15+** | não leva dano | leva tudo |
+| 🛡️ **BLOQUEIO** | 8 + VIGOR, **+5 se o teste de TÉCNICA der 15+** | dano ÷ 2 − VIGOR (mínimo 0) | dano − (1 + VIGOR ÷ 2) (mínimo 1) |
+| 🔁 **CONTRA-ATAQUE** | 8 + (VIGOR + TÉCNICA) ÷ 2 | leva o golpe **e revida** com um dado seu | só leva o golpe |
+| 😶 nenhuma | — | — | leva tudo (a reação fica guardada) |
+
+- O **teste** é o dado do próprio atributo (o mesmo do botão VIGOR / TÉCNICA da ficha). **Empate é de quem defende.**
+- Quando te atacam, aparece o quadro **⚔ REACT!** no app (com o ACERTO; o dano fica escondido) e uma menção no canal de batalha do Discord. Responda no app ou com `!reagir`.
+- **Atacante escondido**: não dá para reagir.
+- **Flanqueado** (dois inimigos em lados opostos, colados em você): antes de reagir, um teste de TÉCNICA ≥ 10 + a TÉCNICA do melhor flanqueador. Falhou: perde a reação.
+- **Jogador contra jogador** funciona igual. O dano de um jogador continua esperando o GM aceitar, já com a reação aplicada.
+- O GM reage pelos inimigos e aliados (na hora de aceitar o seu ataque). Inimigo **sem ficha** ataca pelo quadro **⚔ NPC ATTACK** do GM: ele digita o ACERTO e o DANO.
+- Se você demorar, o GM pode aceitar sem esperar: conta como **sem reação**.
+- Pesquisas ajudam: Reflexos Aprimorados (+1 ESQUIVA), Aprimoramento Estrutural (+3 BLOQUEIO), Anatomia Sobre-Humana (+1 BLOQUEIO e o bloqueio que falha reduz 1 a mais), Expressão Adaptativa (+2 nas duas), Consciência Multidirecional (flanqueado não perde a reação).
+- Pesquisas de reação:
+  - **Processamento Acelerado**: uma **2ª reação** na mesma rodada, que custa **2 FV**.
+  - **Consciência Total**: você reage até a atacantes **escondidos**.
+  - **Reação Instintiva** (1x por batalha): marque ⚡ no quadro REACT! (ou `!reagir esquiva instintiva`). A esquiva ou o bloqueio **dá certo sem rolar**; a esquiva te leva 1 bloco para longe do atacante, o bloqueio empurra o atacante 1 bloco (quem tem Densidade Corporal não é empurrado).
+  - **Cálculo Instantâneo** (1x por batalha): marque 🧮 (ou `!reagir bloqueio calculo`) e a reação ganha **+3**.
+
+### Regras automáticas
+- **FV regenera** no começo de cada turno seu: 1d2 + metade do NÚCLEO (arredondado para baixo), até o máximo. O GM pode desligar isso.
+- **Condições** contam uma rodada por vez e somem sozinhas. Algumas dão dano ou curam no começo do seu turno.
+- A **VIDA dos inimigos** fica escondida. Você só vê INTACTO, FERIDO ou DERROTADO.
+- Partes do mapa podem estar cobertas por **névoa**, até o GM revelar.
+- Pinos ligados a uma ficha usam a VIDA da ficha. Dano no app aparece no `!stats` do Discord, e vice-versa.
+- Rolagens e eventos importantes são postados no canal de batalha do Discord. No fim da batalha sai um resumo: dano causado e quem caiu.
+
+---
+
+## 7. Pesquisa
+
+Página **RESEARCH**. Cada jogador tem a **própria árvore**, paga com **DADOS**.
+
+- **5 árvores:**
+  - Bioengenharia Experimental;
+  - Evolução e Manifestação de Poderes;
+  - Biologia Sobre-Humana;
+  - Neurobiologia e Consciência;
+  - Engenharia Celular.
+- Cada árvore tem: raiz (nível I) → 2 ramos (II) → 4 especializações (III) → 8 finais (IV).
+- Para pesquisar um item, você precisa ter pesquisado o item **anterior** a ele.
+- **Toda pesquisa fica pronta na hora.** Não precisa esperar operações.
+- **Custo padrão:** I = 1 DADO, II = 2 DADOS, III = 3 DADOS, IV = 4 DADOS.
+- **As finais (IV) também custam 1 ponto de atributo** da sua **ficha principal (★)**, que desce 1. Cada final mostra qual: ex.: `4 DATA + 1 VIG`.
+  - Bioengenharia e Biologia: VIGOR. Poderes: NÚCLEO. Neurobiologia: TÉCNICA ou MENTE. Engenharia Celular: MENTE.
+  - Por quê: quem já está no limite não pode subir o atributo; a final transforma o próximo ponto que o GM der num bônus permanente. O GM pode subir o atributo de novo depois.
+  - Sem Discord ligado ou sem ficha, ou com o atributo em 0, a final não pode ser pesquisada.
+  - Pagar NÚCLEO não tira pontos de poder; recuperar esse ponto de NÚCLEO dá pontos de novo.
+- O GM pode mudar os custos (DADOS e atributo) de cada pesquisa.
+- Quando termina, chega uma notificação. Cada pesquisa diz, no detalhe, como funciona:
+  - **AUTOMATIC**: o app aplica sozinho na sua ficha principal (★): VIDA, FV, movimento, pontos de poder, bônus e dados extras nos testes dos atributos, iniciativa, FV por turno, cura no fim da batalha, bônus contra condições. O ponto de poder de Estabilidade Mutacional / Expansão de Manifestação entra na hora.
+  - **AUTOMATIC IN BATTLE (COMING)**: efeitos de batalha (esquiva, bloqueio, dano de poder, redução de dano...) que chegam com as reações. Até lá, o GM aplica.
+  - **ASK THE GM WHEN YOU USE IT**: situacionais ("1x por batalha", "como ação"): na batalha você pede ao GM.
+  - **DECIDED WITH THE GM**: você combina com o GM uma vez.
+  - Os bônus seguem a sua **conta ligada ao Discord** e ficam na ficha principal: trocar a ★ leva os bônus junto.
+  - **Aprimoramento Hereditário** pergunta qual atributo ganha o dado extra nos testes.
+
+### Como ler a tela
+
+- No topo: seus **DADOS** e seu **posto no laboratório**, um título que sobe conforme você pesquisa. Ele é só visual, não dá bônus.
+- Logo abaixo, uma **aba por árvore**, com o progresso (ex.: `3/15`). Ela mostra quantas pesquisas estão **prontas** (`2 READY`) e ganha uma **estrela** quando você completa a árvore.
+- A árvore vai da esquerda (raiz) para a direita (finais). Cada hexágono mostra o estado:
+  - **aceso com ✓**: pesquisado;
+  - **pulsando**, com "dados" correndo pela linha até ele: **pronto**;
+  - **preço em vermelho**: faltam DADOS (`NOT ENOUGH`) ou o ponto de atributo (`NO VIG`);
+  - **cadeado**: falta pesquisar o anterior.
+- Clique num hexágono para ver o bônus, o que falta (✓/✕) e o que ele **desbloqueia**. Para pesquisar, dê **duplo clique** num pronto ou use o botão **UNLOCK NOW**; o app confirma o preço antes. As setas do teclado andam pela árvore.
+- Quando uma pesquisa termina, ela "explode" na tela e as que ela libera brilham.
+
+---
+
+## 8. Recursos, Dados e Arsenal
+
+Página **RESOURCES**. Você tem dois saldos:
+
+- **RECURSOS** e **DADOS** — vêm de recompensas de missão e de ajustes do GM. O extrato registra cada entrada e saída.
+
+### Arsenal
+- Itens têm **nível (I–V)**, categoria (UTILIDADES, COMBATE, CONTROLE) e preço em Recursos e/ou Dados.
+- Cada nível exige uma **graduação de crédito** mínima:
+  RECRUTA < AGENTE < AGENTE ESPECIAL < AGENTE CHEFE < ESPECIALISTA < SUPERINTENDENTE.
+- Sua graduação também limita **quantos itens de cada nível** você pode carregar.
+- **ACQUIRE** compra o item. **Remover** um item do equipamento **não devolve** o preço.
+- **Durabilidade:** alguns itens duram N operações. Cada operação de que você participa gasta 1. No zero, uma cópia quebra e você recebe uma notificação.
+- **Equipamento padrão:**
+  - **SAVE** guarda o equipamento atual como padrão.
+  - **APPLY** recompra o que estiver faltando do padrão, cobrando normalmente.
+  - Itens que o GM desativou, ou que a sua graduação não permite mais, ficam de fora.
+
+---
+
+## 9. Mensagens, grupos e esquadrões
+
+Página **MESSENGER**:
+
+- **NEW MESSAGE:** conversa direta com outro operador.
+- **NEW GROUP:** grupo com várias pessoas.
+  - Quem criou pode apagar o grupo.
+  - Qualquer membro pode sair com **LEAVE GROUP / SQUAD**.
+  - Um grupo vazio é apagado sozinho.
+- **Anexos:** **ATTACH**, até **4 arquivos** por mensagem e até **8 MB** cada.
+  - Imagens aparecem na conversa.
+  - Programas (`.exe`, `.bat`...) **não abrem direto**: o app oferece salvar.
+- **Reações:** botão **☺+** numa mensagem: 👍 ❤️ 😂 😮 😢 🔥 🎲 💀
+- O app mostra **quem está digitando**, quem está **online** e quantas mensagens você ainda não leu.
+- Mensagens com mais de **30 dias** são apagadas automaticamente.
+
+### Esquadrões (SQUADS)
+- Quem tem credencial **4 ou mais** pode criar um esquadrão e escolher o líder.
+- Cada esquadrão tem o próprio chat.
+- Outros jogadores pedem para entrar com **REQUEST TO JOIN**. Quem criou o esquadrão revisa os pedidos em **REVIEW MY REQUESTS**.
+- Se o líder sair, o membro mais antigo vira líder. Se o último sair, o esquadrão é apagado.
+
+---
+
+## 10. Notificações
+
+A página **NOTIFICATIONS** guarda avisos como:
+- recompensa de missão recebida;
+- saldo ajustado pelo GM;
+- pesquisa concluída;
+- itens que se desgastaram;
+- mensagens novas.
+
+- Os avisos aparecem em cartões, agrupados por dia (**TODAY**, **YESTERDAY**, **THIS WEEK**, **EARLIER**), cada um com um ícone e uma cor por tipo (mensagem, pesquisa, batalha, missão, recursos, arsenal, esquadrão).
+- Os **não lidos** ficam destacados, com uma barra colorida e um ponto. **UNREAD** mostra só eles.
+- Clique num aviso para ler o texto inteiro. Ao abrir um aviso não lido, ele vira lido.
+- O botão colorido embaixo do texto leva direto à página certa (ex.: **OPEN MESSAGES**, **OPEN RESEARCH**).
+- **MARK ALL READ** marca todos como lidos.
+
+---
+
+## 11. Documentos
+
+O arquivo do LSH. Cada documento tem uma **credencial (1–5)** e uma **divisão** (CONQUISTA, PESQUISA, RECONHECIMENTO ou geral). Você só vê o que a sua credencial e a sua divisão permitem.
+
+- **SEARCH** busca por texto.
+- Dê dois cliques num documento para abrir.
+- **NEW DOCUMENT** cria um documento. **NEW FROM TEMPLATE** cria a partir de um modelo pronto.
+- Para **editar** ou **apagar** um documento, você precisa ter a credencial dele e ser da divisão dele (ou ele ser geral).
+- Documentos apagados vão para a lixeira. Só o GM restaura. Depois de 15 dias a lixeira apaga de vez.
+- Criar e gerenciar **modelos** exige credencial **4+**.
+
+---
+
+## 12. Preferências (visual)
+
+- **Tema visual:** 7 paletas prontas. Você também pode criar e apagar temas seus.
+- **Efeito de TV antiga (CRT):** liga/desliga e ajusta:
+  - força do efeito;
+  - linhas de varredura e a espessura delas;
+  - granulação;
+  - vinheta;
+  - cor nas letras;
+  - curvatura da tela;
+  - som de ligar e zumbido.
+- **Roda do mouse no mapa de batalha:** escolha se ela dá zoom ou rola o mapa.
+- **Discord:** **LINK DISCORD** liga sua conta do Discord (veja a [seção 5](#5-fichas-personagem)).
+
+Tudo fica salvo no seu PC.
+
+---
+
+## 13. Console (comandos digitados)
+
+O console fica na aba principal. Digite `HELP` para ver a lista completa. As setas ↑ e ↓ trazem os comandos anteriores. Os mais úteis:
+
+| Comando | O que faz |
+|---|---|
+| `OPEN <página>` | Abre uma página: MAP, DOCUMENTS, OPERATIONS, MESSAGES, RESOURCES, NOTIFICATIONS, PREFERENCES, BATTLE, FICHAS, RESEARCH |
+| `LIST` / `SEARCH <texto>` | Lista ou busca documentos. |
+| `READ <id ou título>` | Lê um documento. Também aceita `READ Modelo:42`. |
+| `ADD` | Cria um documento. |
+| `EDIT <id>` / `DELETE <id>` | Edita ou apaga um documento. |
+| `WHOAMI` | Mostra seu nome, papel, credencial e divisão. |
+| `STATUS` / `VERSION` | Estado da conexão e versão do app. |
+| `THEME <nome>` / `CRT ON` / `CRT OFF` | Muda o visual. |
+| `DATABASE CONNECT` | Testa a conexão com o banco. |
+| `CLEAR` / `LOGOUT` / `EXIT` | Limpa o console, sai da conta, fecha o app. |
+
+---
+
+## 14. Bot do Discord
+
+Digite `!comandos` no Discord para ver a lista. Os principais:
+
+### Fichas
+| Comando | O que faz |
+|---|---|
+| `!ficha` | Mostra sua ficha principal. |
+| `!ficha criar <nome> <vigor> <tecnica> <mente> <nucleo>` | Cria uma ficha. Atributos de 0 até o limite do GM (4 no começo). |
+| `!ficha set <nome>` | Define a ficha principal. |
+| `!ficha editar <nome> <atributo> <valor>` | Muda um atributo. Só o dono ou um admin. |
+| `!ficha deletar <nome>` | Apaga a ficha. Só o dono ou um admin. |
+| `!ficha <nome>` / `!fichas [@usuário]` | Mostra uma ficha ou lista fichas. |
+| `!poder <nome> <emissor> <intensificador> <manipulador> <acumulador>` | Distribui os pontos de poder (até 10, no máximo 3 em cada). |
+| `!equipamentos <nome> <slot> <item>` | Equipa um item. Use `remover` para tirar. |
+| `!stats [nome]` | Painel com botões de VIDA/FV e rolagens. Atualiza sozinho quando a ficha muda no app. |
+| `!movimento [nome] [blocos]` | Vê o movimento. Só o GM muda (vira um bônus em cima de 3 + (VIGOR + TÉCNICA) ÷ 2). |
+
+Nomes de ficha que só diferem em maiúsculas/minúsculas contam como **o mesmo nome**.
+
+### Dados
+| Comando | O que faz |
+|---|---|
+| `!dados` / `!dados ver <ficha>` | Mostra os dados da ficha. |
+| `!dados add <ficha> <nome> <rolagem>` | Cria um dado custom (ex.: `2d6+1`, `1d2+VIGOR`). |
+| `!dados remove <ficha> <nome>` | Remove um dado custom. |
+| `!dados modo <ficha> <dado> <quantitativo\|qualitativo>` | Troca o modo de rolagem. |
+| `!dados roll [ficha] <atributo\|dado>` | Rola um dado. Um dado de ataque rola o ACERTO primeiro e depois o DANO. |
+| `!dados ataque <ficha> <dado> <alcance\|off>` | Põe ou tira o alcance de ataque. Os ataques completos (área, cone, corrente...) são configurados na página FICHAS do app. |
+| `!dados acerto <ficha> <dado> <fórmula>` | O dado para ACERTAR esse ataque (padrão `1d20`; ex.: `1d20+VIGOR`). |
+| `!dados tipo <ficha> <dado> <fisico\|arma\|poder>` | O tipo do ataque (as pesquisas de poder e de armas usam). |
+
+### Batalha
+| Comando | O que faz |
+|---|---|
+| `!batalha` | Mostra a batalha atual: ordem, de quem é a vez e o estado de cada um. |
+| `!iniciativa` | Rola a sua iniciativa quando o GM inicia a batalha. |
+| `!perk` | Suas pesquisas como a árvore do app. Na batalha, um menu ✨ pede ao GM para usar uma perk situacional. |
+| `!perk <nome> \| <como/em quem>` | Atalho: pede a perk direto (ex.: `!perk seleção \| rerrolando meu teste de MENTE`). |
+| `!reagir <esquiva\|bloqueio\|nada>` | Reage ao ataque que está esperando a sua reação. |
+| `!reagir contra <seu dado>` | Contra-ataca: leva o golpe e, se der certo, revida com esse dado. |
+| `!reagir <reação> instintiva` / `calculo` | Usa Reação Instintiva (sem rolar) ou Cálculo Instantâneo (+3) nessa reação. |
+| `!vincular <código>` | Liga a sua conta do app ao seu Discord. O código sai de PREFERENCES > LINK DISCORD. |
+
+### Soundboard (música)
+| Comando | O que faz |
+|---|---|
+| `!sb` | Abre o painel. As suas coleções são só suas. |
+| `!sb criar <nome>` / `!sb deletar <nome>` | Cria ou apaga uma coleção. |
+| `!sb addmusica <coleção> <título> \| <link ou busca>` | Adiciona uma música. |
+| `!sb removermusica <coleção> <título>` | Remove uma música. |
+| `!sb help` | Explica tudo, inclusive as transições entre coleções. |
+
+### Outros
+`!ping` testa o bot. `!limpar` apaga as mensagens do bot no canal (precisa de permissão).
+
+---
+
+## 15. Dúvidas comuns
+
+**A página BATTLE sumiu.**
+Ela só aparece enquanto o GM roda uma batalha na operação em que você está.
+
+**Tentei mover e não aconteceu nada.**
+Não era o seu turno: o movimento virou um pedido ao GM. Espere ele aceitar.
+
+**Meu dano não entrou.**
+Dano de jogador espera o GM aceitar.
+
+**Não consigo fazer uma ação no mapa.**
+Veja se:
+- você está presente na operação;
+- ainda tem BP;
+- o lote faz fronteira com o território do LSH.
+
+O botão explica o motivo quando não dá.
+
+**Minha ficha do Discord não aparece no app.**
+Ligue o seu Discord em PREFERENCES > LINK DISCORD e digite `!vincular CÓDIGO` no Discord (seção 5).
+
+**Terminei uma pesquisa e nada mudou na ficha.**
+Os bônus automáticos vão para a sua **ficha principal (★)** e só se a sua conta estiver **ligada ao Discord**. Veja se a ★ está na ficha certa. Bônus de batalha e os situacionais ainda são aplicados pelo GM.
+
+**Apareceu "ALREADY RUNNING".**
+Você clicou duas vezes na mesma coisa. O app ignorou a repetição para não fazer a ação duas vezes.

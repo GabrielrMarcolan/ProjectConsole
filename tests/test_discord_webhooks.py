@@ -128,6 +128,67 @@ class DiscordWebhookTests(unittest.TestCase):
         self.assertEqual(reported, ["HTTP 401"])
         self.assertNotIn("private-token", repr(reported))
 
+    def test_rate_limited_posts_wait_and_retry_instead_of_dropping_events(self):
+        # 10 battle events at once: Discord answered the 6th with HTTP 429
+        # and every event after it was lost.
+        from app import discord_webhooks as hooks
+
+        class Response:
+            def __init__(self, headers):
+                self.headers, self.status = headers, 204
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        limited = HTTPError("https://discord.com/api/webhooks/x", 429, "Too Many Requests",
+                            {"Retry-After": "1.5"}, None)
+        answers = [limited, Response({"X-RateLimit-Remaining": "0", "X-RateLimit-Reset-After": "0.8"})]
+
+        def fake_urlopen(_request, timeout=None):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        with patch("app.discord_webhooks.urlopen", side_effect=fake_urlopen), \
+                patch("app.discord_webhooks.time.sleep") as sleep:
+            self.assertEqual(hooks._post("https://discord.com/api/webhooks/x", {"content": "hi"}), 204)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1.5, 0.8])
+
+        refused = HTTPError("u", 400, "Bad Request", {}, None)
+        gone = HTTPError("u", 404, "Not Found", {}, None)
+        posted, reported = [], []
+
+        def fake_post(_url, payload):
+            posted.append(payload["content"])
+            if payload["content"] == "bad":
+                raise refused
+            if payload["content"] == "gone":
+                raise gone
+            return 204
+
+        with patch("app.discord_webhooks._post", side_effect=fake_post):
+            hooks._safe_post_batch("u", [{"content": c} for c in ("a", "bad", "b", "gone", "c")],
+                                   reported.append)
+        self.assertEqual(posted, ["a", "bad", "b", "gone"])   # a refused message doesn't stop the rest
+        self.assertEqual(reported, ["HTTP 400", "HTTP 404"])
+        refused.close()
+        gone.close()
+
+    def test_queued_messages_are_posted_in_order_by_one_sender(self):
+        from app import discord_webhooks as hooks
+        seen = []
+        with patch("app.discord_webhooks._safe_post_batch",
+                   side_effect=lambda url, payloads, _err: seen.extend((url, p["n"]) for p in payloads)):
+            hooks._enqueue("battle", [{"n": 1}, {"n": 2}])
+            hooks._enqueue("missions", [{"n": 3}])
+            hooks._enqueue("battle", [{"n": 4}])
+            hooks._OUTBOX.join()
+        self.assertEqual(seen, [("battle", 1), ("battle", 2), ("missions", 3), ("battle", 4)])
+
 
 if __name__ == "__main__":
     unittest.main()

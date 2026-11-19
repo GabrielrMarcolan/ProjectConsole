@@ -285,6 +285,44 @@ class PostgreSQLConnectionTests(unittest.TestCase):
         self.assertIn("lsh%40app:secret-value@", dsn)
         self.assertEqual(stored["database"], "shared")
 
+    def test_unticking_remember_forgets_the_previous_account_on_a_shared_pc(self):
+        # Alice was remembered; Bob logged in on the same PC unticked. Deleting
+        # Bob's (never stored) password failed and skipped Alice's: her
+        # password stayed in Credential Manager.
+        import postgres_connection
+
+        class KeyringError(Exception):
+            pass
+
+        class PasswordDeleteError(KeyringError):
+            pass
+
+        credentials = {}
+
+        def delete_password(service, username):
+            if (service, username) not in credentials:
+                raise PasswordDeleteError("not found")
+            del credentials[(service, username)]
+
+        fake_keyring = SimpleNamespace(
+            set_password=lambda service, username, password: credentials.__setitem__((service, username), password),
+            get_password=lambda service, username: credentials.get((service, username)),
+            delete_password=delete_password,
+            errors=SimpleNamespace(KeyringError=KeyringError, PasswordDeleteError=PasswordDeleteError),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                patch("postgres_connection._preferences_path", return_value=Path(directory) / "prefs.json"),
+                patch.dict(sys.modules, {"keyring": fake_keyring}),
+            ):
+                postgres_connection.save_remembered_login("Alice", "alice-password-1", True)
+                self.assertEqual(postgres_connection.remembered_login(), ("Alice", "alice-password-1"))
+                postgres_connection.save_remembered_login("alice", "alice-password-1", True)   # other case
+                self.assertEqual(postgres_connection.remembered_login(), ("alice", "alice-password-1"))
+                postgres_connection.save_remembered_login("bob", "bob-password-12", False)
+                self.assertIsNone(postgres_connection.remembered_login())
+        self.assertEqual(credentials, {})          # nothing of Alice's is left behind
+
     def test_root_certificate_is_copied_but_connection_uses_bundled_file(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

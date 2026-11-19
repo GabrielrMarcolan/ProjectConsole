@@ -76,6 +76,13 @@ class DatabaseMigrationTests(unittest.TestCase):
                 (24, "diagonal_movement_fv_regen_and_soundboard"),
                 (25, "battle_targeting_effects"),
                 (26, "battle_out_of_turn_requests"),
+                (27, "discord_link_codes"),
+                (28, "attribute_limit"),
+                (29, "instant_research_and_perks"),
+                (30, "automatic_perks"),
+                (31, "reactions"),
+                (32, "battle_layouts"),
+                (33, "battle_flags"),
             ],
         )
         self.assertIn("custom_color", plot_columns)

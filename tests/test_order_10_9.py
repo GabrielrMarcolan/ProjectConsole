@@ -31,7 +31,7 @@ class FvAndAreaRuleTests(unittest.TestCase):
         self.gm = self.db.create_user("gm", "GM", "secure-password-123", rank="AGENTE", role="ADMIN", clearance=5)
         self.raiva = self.db.create_user("raiva", "Raiva", "secure-password-456", rank="AGENTE")
         self.sheets = SheetService(self.db, rng=_Rng(1))
-        self.sheets.set_discord_id(self.raiva, "566326788955832331", self.raiva)
+        self.sheets.set_discord_id(self.raiva, "566326788955832331", self.gm)
         self.sheets.import_fichas({
             "Raiva": {"dono": 566326788955832331, "principal": True,
                       "atributos": {"vigor": 5, "tecnica": 2, "mente": 4, "nucleo": 5},
@@ -282,6 +282,46 @@ class WheelTests(unittest.TestCase):
         self.assertGreater(h.value(), start_h)              # shift+wheel scrolls sideways
         self._wheel(board.viewport(), dy=120, modifiers=Qt.KeyboardModifier.ControlModifier)
         self.assertGreater(board.transform().m11(), zoom)   # ctrl+wheel zooms in
+        board.close()
+
+    def test_aiming_shows_what_stays_on_the_map(self):
+        from app.qt_session import BattleBoard, EFFECT_COLORS
+        from app.targeting import ability_text
+        board = BattleBoard()
+        board.set_state({"session": {"grid_cols": 8, "grid_rows": 6}, "pins": [
+            {"id": 1, "name": "Eu", "kind": "PLAYER", "grid_x": 0, "grid_y": 0},
+            {"id": 2, "name": "Thug", "kind": "ENEMY", "grid_x": 3, "grid_y": 0}]}, 1)
+
+        def colours():
+            return {item.brush().color().name() for item in board._preview_items if hasattr(item, "brush")}
+
+        # A trap: its tile shows in the trap colour, and nothing looks "hit".
+        board.set_attack(1, {"tipo": "COLOCACAO", "alcance": 4, "efeito": "ARMADILHA", "duracao": 3})
+        board._aim_at((2, 0))
+        self.assertIn(EFFECT_COLORS["ARMADILHA"], colours())
+        self.assertNotIn("#ff4d4d", colours())
+        # A zone that also hits now: both the hit tiles and the zone show.
+        board.set_attack(1, {"tipo": "AREA", "alcance": 6, "raio": 1, "duracao": 2, "efeito": "ZONA"})
+        board._aim_at((3, 0))
+        self.assertIn(EFFECT_COLORS["ZONA"], colours())
+        # A changed AIM is part of the summary.
+        self.assertIn("mira em alguém", ability_text({"tipo": "PROJETIL", "mira": "ALVO", "alcance": 5}))
+        self.assertNotIn("mira", ability_text({"tipo": "PROJETIL", "alcance": 5}))
+        from app.targeting import Board as _B, resolve as _resolve
+        close = _resolve((2, 2), {"tipo": "PROJETIL", "alcance": 5}, (2, 2), _B(6, 6))
+        self.assertEqual(close["error"], "Too close (at least 1 block).")          # not "1 blocks"
+        # A range-0 cone set to "pick a tile" used to face east only.
+        from app.targeting import Board as EngineBoard, resolve as engine_resolve
+        west = engine_resolve((4, 4), {"tipo": "CONE", "mira": "CELULA", "alcance": 0, "raio": 2}, (3, 4),
+                              EngineBoard(9, 9))
+        self.assertTrue(west["ok"])
+        self.assertTrue(all(x < 4 for x, _y in west["area"]))
+        from app.qt_targeting import AttackDialog
+        dialog = AttackDialog(None, {"tipo": "AREA", "alcance": 3})
+        dialog.aoe.setCurrentIndex(dialog.aoe.findData("CONE"))
+        dialog.range_spin.setValue(0)
+        self.assertEqual(dialog.aim.currentData(), "DIRECAO")      # shows what will be saved
+        dialog.close()
         board.close()
 
     def test_board_wheel_classic_zoom_preference(self):

@@ -133,6 +133,74 @@ class BattleServiceTests(unittest.TestCase):
         self.assertEqual(state["session"]["battle_round"], 1)
         self.assertIn("Thug acts at 15", " ".join(state["session"]["log"]))
 
+    def test_initiative_rolls_hold_the_battle_on_postgresql(self):
+        # The last two players rolling at the same moment each saw the other
+        # still waiting: nobody started round 1. Rolls now lock the battle row
+        # (PostgreSQL) before reading who is still waiting.
+        statements = []
+
+        class _Recording:
+            def __init__(self, con):
+                self.con = con
+
+            def execute(self, sql, params=()):
+                statements.append(sql)
+                return self.con.execute(sql.replace(" FOR UPDATE", ""), params)
+
+            def __getattr__(self, name):
+                return getattr(self.con, name)
+
+        real = self.db
+
+        class _Postgres:
+            is_postgres = True
+
+            def connect(self):
+                statements.append("-- connect")
+                outer = real.connect()
+
+                class _Context:
+                    def __enter__(self):
+                        return _Recording(outer.__enter__())
+
+                    def __exit__(self, *exc):
+                        return outer.__exit__(*exc)
+                return _Context()
+
+        self.open_operation([self.vex])
+        vex = self.battle.add_pin(self.session, "PLAYER", "Vex", self.gm, user_id=self.vex)
+        self.battle.add_pin(self.session, "PLAYER", "Rook", self.gm, user_id=self.rook)
+        self.battle.start_battle(self.session, self.gm)
+        locked = BattleService(_Postgres(), rng=_Dice(12, 7))
+        locked.roll_initiative(vex, self.vex)
+        lock = "SELECT id FROM battle_sessions WHERE id=? FOR UPDATE"
+        self.assertIn(lock, statements)
+        reads_after_lock = statements[statements.index(lock) + 1:]
+        self.assertTrue(any("FROM battle_pins" in sql for sql in reads_after_lock))   # re-read under the lock
+        statements.clear()
+        locked.roll_missing(self.session, self.gm)
+        self.assertEqual(statements.count(lock), 1)
+        self.assertEqual(self.battle.session_state(self.session, self.gm)["session"]["battle_round"], 1)
+        # HP is read and written back under the same lock, in one transaction
+        # (an enemy's hit and the player's own change at once kept only one).
+        statements.clear()
+        before = next(p for p in self.battle.session_state(self.session, self.gm)["pins"] if p["id"] == vex)["hp"]
+        locked.adjust_hp(vex, -3, self.gm)
+        self.assertEqual(statements.count(lock), 1)
+        after = next(p for p in self.battle.session_state(self.session, self.gm)["pins"] if p["id"] == vex)["hp"]
+        self.assertEqual(after, before - 3)
+        # Conditions too: read, change and write in ONE transaction under the
+        # lock (ADD read in one and wrote in another, so a NEXT TURN tick
+        # in between was lost).
+        statements.clear()
+        locked.add_condition(vex, "ATORDOADO", 2, self.gm)
+        self.assertEqual(statements.count("-- connect"), 1)
+        self.assertLess(statements.index(lock), next(i for i, sql in enumerate(statements)
+                                                     if sql.startswith("UPDATE battle_pins SET conditions_json")))
+        statements.clear()
+        locked.remove_condition(vex, "ATORDOADO", self.gm)
+        self.assertEqual(statements.count("-- connect"), 1)
+
     def test_gm_can_roll_for_missing_players(self):
         self.open_operation([self.vex])
         self.battle.add_pin(self.session, "PLAYER", "Vex", self.gm, user_id=self.vex)
@@ -142,6 +210,13 @@ class BattleServiceTests(unittest.TestCase):
         state = self.battle.session_state(self.session, self.gm)
         self.assertEqual(state["session"]["phase"], "BATTLE")
         self.assertEqual(len(state["order"]), 2)
+
+    def test_hp_never_goes_below_zero(self):
+        thug = self.battle.add_pin(self.session, "ENEMY", "Thug", self.gm, max_hp=20)
+        self.battle.update_pin(thug, self.gm, hp=-12)                 # the GM's HP box allowed -999
+        self.battle.adjust_hp(thug, -50, self.gm)
+        pin = next(p for p in self.battle.session_state(self.session, self.gm)["pins"] if p["id"] == thug)
+        self.assertEqual((pin["hp"], pin["state"]), (0, "DEFEATED"))
 
     def test_turns_skip_defeated_and_advance_rounds(self):
         self.open_operation()
@@ -204,6 +279,21 @@ class BattleServiceTests(unittest.TestCase):
         moved = next(p for p in state["pins"] if p["id"] == pin)
         self.assertEqual((moved["grid_x"], moved["grid_y"]), (5, 4))
 
+    def test_resize_never_stacks_pins_or_puts_them_on_walls(self):
+        # Shrinking clamped every pin to the edge: two pins past it (or one
+        # next to a pin already on the edge) ended up on the same cell.
+        edge = self.battle.add_pin(self.session, "ALLY", "Edge", self.gm, x=3, y=2)
+        far = [self.battle.add_pin(self.session, "ENEMY", f"Far{i}", self.gm, x=8 + i, y=2) for i in range(3)]
+        self.battle.set_tile(self.session, 3, 1, "WALL", self.gm)
+        self.battle.resize_session(self.session, 4, 4, self.gm)
+        pins = {p["id"]: (p["grid_x"], p["grid_y"]) for p in self.battle.session_state(self.session, self.gm)["pins"]}
+        self.assertEqual(pins[edge], (3, 2))                       # already inside: stays
+        cells = [pins[pin] for pin in far]
+        self.assertEqual(len(set(cells) | {(3, 2)}), 4)           # nobody shares a cell
+        self.assertNotIn((3, 1), cells)                            # nor stands on the wall
+        self.assertTrue(all(0 <= x < 4 and 0 <= y < 4 for x, y in cells))
+        self.assertIn((3, 3), cells)                               # the nearest free cells
+
     def test_initiative_tie_breaks_players_first(self):
         pins = [
             {"id": 1, "kind": "ENEMY", "initiative": 10, "roll": 10},
@@ -230,11 +320,12 @@ class FichaBattleIntegrationTests(unittest.TestCase):
         self.gm = self.db.create_user("gm", "GM", "secure-password-123", rank="AGENTE", role="ADMIN", clearance=5)
         self.raiva = self.db.create_user("raiva", "Raiva", "secure-password-456", rank="AGENTE")
         self.sheets = SheetService(self.db, rng=_Dice(3, 15, 9, 1, 2))
-        self.sheets.set_discord_id(self.raiva, "566326788955832331", self.raiva)
+        self.sheets.set_discord_id(self.raiva, "566326788955832331", self.gm)
         self.sheets.import_fichas({
             "Raiva": {"dono": 566326788955832331, "principal": True,
                       "atributos": {"vigor": 5, "tecnica": 2, "mente": 4, "nucleo": 5},
                       "vida": 60, "vida_atual": 38, "forca_vontade": 50, "forca_vontade_atual": 50,
+                      "movimento_bonus": -1,   # 3 + (5 + 2) // 2 - 1 = 5 blocks
                       "dados": {"custom": {"fogo": {"expr": "2d3", "modo": "quantitativo"}}}},
             "Npc": {"dono": None, "atributos": {"vigor": 0, "tecnica": 0, "mente": 0, "nucleo": 0}},
         }, self.gm)
@@ -258,8 +349,10 @@ class FichaBattleIntegrationTests(unittest.TestCase):
         data = self.sheets.get_sheet(self.sheet_id, self.raiva)["data"]
         self.assertEqual((data["vida"], data["vida_atual"]), (30, 38))  # 10 + 10*2; current kept (sobrevida)
         self.assertEqual(data["dados"]["vigor"]["expr"], "3d20")
-        with self.assertRaisesRegex(ValueError, "NÚCLEO"):
+        with self.assertRaisesRegex(ValueError, "At most 3 points in one power"):
             self.sheets.update_sheet(self.sheet_id, self.raiva, powers={"emissor": 4, "acumulador": 2})
+        with self.assertRaisesRegex(ValueError, "Only 5 pontos de poder"):
+            self.sheets.update_sheet(self.sheet_id, self.raiva, powers={"emissor": 3, "acumulador": 3})
         with self.assertRaises(ValueError):
             self.sheets.update_sheet(self.sheet_id, self.raiva, equipment={"apetrechos": ["a", "b", "c"]})
         roll = self.sheets.roll(self.sheet_id, "vigor", self.raiva)  # 3d20 qualitativo: best of 3, 15, 9
@@ -417,6 +510,7 @@ class BattleUpgradeTests(FichaBattleIntegrationTests):
 
     def test_damage_comes_only_from_custom_dice(self):
         pin, enemy = self.live()
+        self.battle.rng.values = [10, 3, 2]                   # an attack: ACERTO 10 first, then 2d3
         with self.assertRaisesRegex(ValueError, "custom dice"):
             self.battle.damage_roll(pin, "vigor", enemy, self.raiva)
         roll = self.battle.damage_roll(pin, "fogo", enemy, self.raiva)  # 2d3 -> 3 + 2

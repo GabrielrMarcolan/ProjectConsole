@@ -172,7 +172,7 @@ class EngineBattleTests(unittest.TestCase):
         self.gm = self.db.create_user("gm", "GM", "secure-password-123", rank="AGENTE", role="ADMIN", clearance=5)
         self.raiva = self.db.create_user("raiva", "Raiva", "secure-password-456", rank="AGENTE")
         self.sheets = SheetService(self.db)
-        self.sheets.set_discord_id(self.raiva, "566326788955832331", self.raiva)
+        self.sheets.set_discord_id(self.raiva, "566326788955832331", self.gm)
         self.sheets.import_fichas({
             "Raiva": {"dono": 566326788955832331, "principal": True,
                       "atributos": {"vigor": 5, "tecnica": 2, "mente": 4, "nucleo": 5},
@@ -215,7 +215,7 @@ class EngineBattleTests(unittest.TestCase):
         return next(p for p in state["pins"] if p["id"] == pin_id)["hp"]
 
     def test_projectile_hits_the_first_pin_on_the_line(self):
-        pin, (thug, brute) = self.live(4, 2)
+        pin, (thug, brute) = self.live(10, 4, 10, 2)             # every hit: ACERTO first, then DANO
         roll = self.battle.damage_roll(pin, "flecha", None, self.gm, aim=(7, 0))
         self.assertEqual(roll["targets"], ["Thug"])
         self.assertEqual((self.hp(thug), self.hp(brute)), (6, 10))
@@ -227,7 +227,7 @@ class EngineBattleTests(unittest.TestCase):
         self.assertTrue(roll["pending"])
 
     def test_poison_zone_hurts_who_starts_a_turn_inside_then_fades(self):
-        pin, (thug, brute) = self.live(2, 3)
+        pin, (thug, brute) = self.live(10, 2, 3)              # ACERTO 10, DANO 2, the zone's tick 3
         roll = self.battle.damage_roll(pin, "veneno", None, self.gm, aim=(4, 0))
         self.assertEqual(sorted(roll["targets"]), ["Brute", "Thug"])
         self.assertEqual(roll["effect"]["kind"], "ZONA")
@@ -250,8 +250,44 @@ class EngineBattleTests(unittest.TestCase):
         self.battle.end_battle(self.session, self.gm)
         self.assertEqual(self.battle.session_state(self.session, self.gm)["session"]["effects"], [])
 
+    def test_two_pins_on_one_tile_are_both_hit_and_new_stacking_is_refused(self):
+        pin, (thug, brute) = self.live(2, 3)
+        with self.assertRaisesRegex(ValueError, "Another pin"):
+            self.battle.move_pin(brute, 3, 0, self.gm)          # onto the Thug
+        with self.db.connect() as con:   # stacked anyway (older data): the Brute on the Thug (3,0)
+            con.execute("UPDATE battle_pins SET grid_x=3, grid_y=0 WHERE id=?", (brute,))
+        roll = self.battle.damage_roll(pin, "veneno", None, self.gm, aim=(3, 0))
+        self.assertEqual(sorted(roll["targets"]), ["Brute", "Thug"])   # the 2nd used to be immune
+
+    def test_gm_can_accept_a_request_as_healing(self):
+        pin, (thug, brute) = self.live(10, 4)                    # ACERTO 10, then DANO 4
+        self.adjust = self.battle.adjust_hp(thug, -6, self.gm)           # Thug at 4
+        roll = self.battle.damage_roll(pin, "flecha", None, self.raiva, aim=(3, 0))
+        self.battle.resolve_damage_request(roll["request_id"], True, self.gm, amount=-3)
+        self.assertEqual(self.hp(thug), 7)                               # negative = heals (was clamped to 0)
+        self.battle.end_battle(self.session, self.gm)
+        end = [e for e in self.battle.claim_events(self.gm, limit=100) if e["kind"] == "END"][-1]
+        raiva = next(row for row in end["payload"]["report"]["damage"] if row["name"] == "Raiva")
+        self.assertEqual(raiva["total"], 0)                              # healing isn't "-3 damage dealt"
+        from app.discord_webhooks import build_battle_payload
+        heal = build_battle_payload({"kind": "DAMAGE", "payload": {"name": "Raiva", "target": "Ana",
+                                                                   "label": "cura", "total": -4}})
+        self.assertIn("+4 de VIDA", heal["embeds"][0]["description"])
+
+    def test_deleting_the_pin_whose_turn_it_is_passes_the_turn_on(self):
+        pin, (thug, brute) = self.live()
+        order = [p["id"] for p in self.battle.session_state(self.session, self.gm)["pins"]]
+        self.battle.next_turn(self.session, self.gm)
+        current = self.battle.session_state(self.session, self.gm)["session"]["turn_pin_id"]
+        state = self.battle.session_state(self.session, self.gm)
+        ids = [p["id"] for p in sorted(state["pins"], key=lambda p: state["order"].index(p["id"]))]             if state.get("order") else order
+        following = ids[(ids.index(current) + 1) % len(ids)]
+        self.battle.delete_pin(current, self.gm)
+        after = self.battle.session_state(self.session, self.gm)["session"]
+        self.assertEqual(after["turn_pin_id"], following)        # not "nobody", not back to the top
+
     def test_out_of_turn_actions_wait_for_the_gm(self):
-        pin, (thug, brute) = self.live(4, 2, 3, 6)
+        pin, (thug, brute) = self.live(10, 4, 10, 2, 10, 3, 6)   # each try: ACERTO, then DANO
         self.battle.next_turn(self.session, self.gm)          # the Thug's turn: Raiva is out of turn
         tried = self.battle.damage_roll(pin, "flecha", None, self.raiva, aim=(3, 0))
         self.assertTrue(tried["pending"] and tried["out_of_turn"])
@@ -276,7 +312,7 @@ class EngineBattleTests(unittest.TestCase):
         self.assertIn("total", self.battle.roll_for_pin(pin, "vigor", self.raiva))
 
     def test_a_downed_player_cant_attack_or_move(self):
-        pin, (thug, brute) = self.live(4)
+        pin, (thug, brute) = self.live(10, 4)
         self.sheets.adjust_stats(self.sheet_id, self.gm, vida=0, vontade=50, absolute=True)
         with self.assertRaisesRegex(PermissionError, "down"):
             self.battle.damage_roll(pin, "flecha", None, self.raiva, aim=(3, 0))
@@ -304,7 +340,7 @@ class EngineBattleTests(unittest.TestCase):
         self.battle.move_pin(thug, 4, 1, self.gm)
 
     def test_deleting_a_pin_or_session_drops_its_pending_requests(self):
-        pin, (thug, brute) = self.live(4, 2, 3, 3)
+        pin, (thug, brute) = self.live(10, 4, 10, 2, 10, 3)      # ACERTO, then DANO, each
         self.battle.damage_roll(pin, "flecha", None, self.raiva, aim=(3, 0))
         self.battle.damage_roll(pin, "flecha", None, self.raiva, aim=(3, 0))
         self.assertEqual(len(self.battle.pending_requests(self.gm)), 2)

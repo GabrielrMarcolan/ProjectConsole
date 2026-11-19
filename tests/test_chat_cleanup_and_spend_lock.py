@@ -75,6 +75,35 @@ class JoinRequestTests(unittest.TestCase):
         with self.db.connect() as con:
             return con.execute(sql, args).fetchone()
 
+    def test_names_have_a_sensible_length(self):
+        # A pasted wall of text was accepted as a group name (every member's list).
+        with self.assertRaisesRegex(ValueError, "at most 60"):
+            self.ops.create_group_chat("x" * 61, self.b, [self.c])
+        with self.assertRaisesRegex(ValueError, "at most 60"):
+            self.ops.create_squad("y" * 61, self.a, [self.b], self.b)
+        self.ops.create_group_chat("z" * 60, self.b, [self.c])
+
+    def test_balance_adjustments_are_capped_like_rewards(self):
+        # 1,000,000,000 twice overflowed the balance column on PostgreSQL.
+        with self.assertRaisesRegex(ValueError, "at most 1,000,000"):
+            self.ops.adjust_economy(self.b, "DATA", 1_000_000_000, "oops", self.gm)
+        self.assertEqual(self.ops.adjust_economy(self.b, "DATA", 1_000_000, "big grant", self.gm), 1_000_000)
+
+    def test_a_disabled_creator_doesnt_leave_join_requests_stuck(self):
+        # Only the creator could review: with the creator disabled, nobody could.
+        squad = self.ops.create_squad("Bravo", self.a, [self.b], self.b)     # A creates, B leads
+        self.ops.request_squad_join(squad, self.c, "let me in")
+        self.db.deactivate_user(self.a, self.gm)
+        request = self.ops.pending_squad_requests(self.b)[0]["id"]            # the leader sees it
+        self.assertEqual([r["id"] for r in self.ops.pending_squad_requests(self.gm)], [request])   # and the GM
+        outsider = self.db.create_user("ddd", "D", "secure-password-111", rank="AGENTE")
+        self.assertEqual(self.ops.pending_squad_requests(outsider), [])
+        with self.assertRaises(PermissionError):
+            self.ops.respond_squad_join(request, outsider, True)
+        self.ops.respond_squad_join(request, self.b, True)
+        self.assertIsNotNone(self._one("SELECT 1 FROM operation_squad_members WHERE squad_id=? AND user_id=?",
+                                       squad, self.c))
+
     def test_a_disabled_account_isnt_added_to_a_squad(self):
         squad = self.ops.create_squad("Alfa", self.a, [self.b], self.b)
         self.ops.request_squad_join(squad, self.c, "let me in")
@@ -93,6 +122,17 @@ class JoinRequestTests(unittest.TestCase):
                         (operation, self.c))
         self.ops.respond_operation_request(request, self.gm, True)   # used to: UNIQUE constraint failed
         self.assertIsNone(self._one("SELECT balance FROM operation_points WHERE user_id=?", self.c))
+
+    def test_approving_a_request_after_the_operation_closed_gives_nothing(self):
+        operation = self.ops.start_operation("Op", [self.b], self.gm)
+        self.ops.request_to_join_operation(operation, self.c, "pls")
+        request = self.ops.pending_operation_requests(self.gm)[0]["id"]
+        self.ops.close_operation(self.gm)
+        with self.assertRaisesRegex(ValueError, "already closed"):
+            self.ops.respond_operation_request(request, self.gm, True)
+        self.assertIsNone(self._one("SELECT balance FROM operation_points WHERE user_id=?", self.c))
+        self.assertIsNone(self._one("SELECT 1 FROM operation_attendees WHERE user_id=?", self.c))
+        self.ops.respond_operation_request(request, self.gm, False)   # rejecting still works
 
     def test_leaving_an_operation_is_final_for_everyone(self):
         operation = self.ops.start_operation("Op", [self.b], self.gm)
@@ -118,21 +158,18 @@ class SpendLockTests(unittest.TestCase):
         with mock.patch.object(self.db, "lock_user_economy", wraps=self.db.lock_user_economy) as lock:
             self.research.start_research(self.player, "neu")
             self.research.start_research(self.player, "neu_interface")
-            self.research.cancel_research(self.player)
+            self.research.start_research(self.player, "neu_expansao")
             item = self.ops.save_arsenal_item("Faca", "", 1, "RECRUTA", True, 0, 1, 1, self.gm)
             self.ops.acquire_arsenal_item(self.player, item)
         users = [call.args[1] for call in lock.call_args_list]
         self.assertEqual(len(users), 4)
         self.assertTrue(all(int(user) == self.player for user in users))
 
-    def test_cancel_refunds_once(self):
+    def test_research_is_paid_once(self):
         self.research.start_research(self.player, "neu")
-        self.research.start_research(self.player, "neu_interface")
-        before = self.research.research_state(self.player)["data"]
-        refund = self.research.cancel_research(self.player)
-        with self.assertRaisesRegex(ValueError, "No research is running"):
-            self.research.cancel_research(self.player)
-        self.assertEqual(self.research.research_state(self.player)["data"], before + refund)
+        with self.assertRaisesRegex(ValueError, "RESEARCHED"):
+            self.research.start_research(self.player, "neu")
+        self.assertEqual(self.research.research_state(self.player)["data"], 9)
 
 
 if __name__ == "__main__":

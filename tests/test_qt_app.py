@@ -24,6 +24,7 @@ from qt_app import (
     DEFAULT_TEMPLATE_BODY_PATTERN,
     MainWindow,
     THEMES,
+    render_template_body,
 )
 
 
@@ -43,6 +44,27 @@ class _Auth:
         pass
 
 
+class TemplateBodyTests(unittest.TestCase):
+    def test_only_field_placeholders_are_filled(self):
+        # str.format refused '{Status: OK}' and crashed on '{title.x}'
+        # (the form closed and what the player typed was lost).
+        body = render_template_body("{title} | {Status: OK} | {{x}} | {title.x} | {n}",
+                                    {"title": "Relatorio", "n": 7})
+        self.assertEqual(body, "Relatorio | {Status: OK} | {x} | {title.x} | 7")
+        with self.assertRaises(KeyError):
+            render_template_body("{missing}", {"title": "x"})
+
+
+class GradeChoiceTests(unittest.TestCase):
+    def test_managers_are_offered_grades_up_to_their_own(self):
+        manager = SimpleNamespace(user={"role": "AGENT", "credit_grade": "AGENTE"})
+        self.assertEqual(MainWindow._grades_you_can_give(manager), ["RECRUTA", "AGENTE"])
+        self.assertEqual(MainWindow._grades_you_can_give(manager, keep="ESPECIALISTA"),
+                         ["RECRUTA", "AGENTE", "ESPECIALISTA"])          # an agent's current grade stays
+        gm = SimpleNamespace(user={"role": "ADMIN", "credit_grade": "RECRUTA"})
+        self.assertEqual(len(MainWindow._grades_you_can_give(gm)), 6)
+
+
 class QtAppTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -53,7 +75,7 @@ class QtAppTests(unittest.TestCase):
         window = MainWindow(auth)
         try:
             self.assertEqual(window.workspace_tabs.count(), 2)
-            self.assertEqual(window.pages.count(), 13)  # ... FICHAS, RESEARCH, SOUNDBOARD
+            self.assertEqual(window.pages.count(), 14)  # ... FICHAS, RESEARCH, SOUNDBOARD, MAP EDITOR
             self.assertEqual(window.page_names[9], "SESSION")
             self.assertEqual(window.page_names[10], "FICHAS")
             self.assertEqual(window.workspace_tabs.tabText(1), "CONSOLE")
@@ -274,6 +296,45 @@ class QtAppTests(unittest.TestCase):
             self.assertIn("CLASSIFIED: USER_UPDATE", output)
             self.assertNotIn("classified-user", output)
             self.assertNotIn("role=MOON", output)
+        finally:
+            window.close()
+
+    def test_audit_log_hides_documents_the_viewer_cant_open(self):
+        # Clearance 3 opens the audit log: it showed the titles of clearance-5
+        # documents (and of other divisions), which READ won't even confirm exist.
+        import tempfile
+        from app.database import LSHDatabase
+        with tempfile.TemporaryDirectory() as folder:
+            auth = _Auth()
+            auth._db = LSHDatabase(Path(folder) / "audit.sqlite3")
+            auth._user = {"id": 2, "role": "AGENT", "clearance": 3, "division": "PESQUISA",
+                          "display_name": "Pesquisadora"}
+            window = MainWindow(auth)
+            try:
+                def entry(doc_id, title, clearance, division):
+                    return {"username": "gm", "role": "ADMIN", "actor_id": 1, "action": "DOCUMENT_CREATE",
+                            "object_type": "document", "object_id": doc_id, "details": f"title={title}",
+                            "created_at": "2026-01-01", "doc_clearance": clearance, "doc_division": division}
+
+                output = window._format_audit_log([
+                    entry(9, "Projeto Omega", 5, "GENERAL"), entry(10, "Relatorio aberto", 2, "GENERAL"),
+                    entry(11, "Plano da Conquista", 1, "CONQUISTA"), entry(12, "Apagado de vez", None, None),
+                ])
+                self.assertIn("Relatorio aberto", output)
+                for hidden in ("Projeto Omega", "#9", "Plano da Conquista", "Apagado de vez"):
+                    self.assertNotIn(hidden, output)
+                self.assertEqual(output.count("details classified"), 3)
+                window.user = {**window.user, "role": "ADMIN"}            # the GM sees everything
+                self.assertIn("Projeto Omega", window._format_audit_log([entry(9, "Projeto Omega", 5, "GENERAL")]))
+            finally:
+                window.close()
+
+    def test_notifications_show_other_players_text_as_typed(self):
+        # A chat message '<h1>oi</h1>' reached the notification panel as a heading.
+        window = MainWindow(_Auth())
+        try:
+            for label in (window.notification_title, window.notification_body):
+                self.assertEqual(label.textFormat(), Qt.TextFormat.PlainText)
         finally:
             window.close()
 
@@ -600,7 +661,8 @@ class QtAppTests(unittest.TestCase):
             )
             self.assertEqual(window._rows["loadout"], 12)
             self.assertTrue(window.release_item_button.isEnabled())
-            with patch.object(window.operations, "release_arsenal_item") as release:
+            with patch.object(window.operations, "release_arsenal_item") as release, \
+                    patch("qt_app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
                 window.release_item_button.click()
                 window.auth.requests[-1][0]()
                 release.assert_called_once_with(1, 12)
@@ -608,8 +670,10 @@ class QtAppTests(unittest.TestCase):
             self.assertFalse(window.release_item_button.isEnabled())
             item_widget = window.loadout_list.itemWidget(window.loadout_list.item(0))
             remove_button = item_widget.findChild(QPushButton)
-            with patch.object(window.operations, "release_arsenal_item") as release:
+            with patch.object(window.operations, "release_arsenal_item") as release, \
+                    patch("qt_app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes) as ask:
                 remove_button.click()
+                self.assertNotIn("this item", ask.call_args[0][2])   # named, though no row is selected
                 window.auth.requests[-1][0]()
                 release.assert_called_once_with(1, 12)
         finally:
@@ -631,7 +695,7 @@ class QtAppTests(unittest.TestCase):
             self.application.processEvents()
             button = next(
                 widget for widget in window.findChildren(QPushButton)
-                if widget.text() == "MARK SELECTED READ"
+                if widget.text() == "MARK READ"
             )
             window.crt_text_chroma_slider.setValue(0)
             window.crt_text_chroma_slider.setValue(55)
@@ -786,8 +850,9 @@ class QtAppTests(unittest.TestCase):
             ))
             self.assertIn("1 UNREAD", window.overview_notifications_button.text())
             self.assertIn("New message", window.overview_notifications.item(0).text())
-            self.assertIn("NEW  |  MESSAGE", window.notification_list.item(0).text())
-            self.assertIn("Hello", window.notification_list.item(0).toolTip())
+            self.assertEqual(window.notification_list.item(0).data(Qt.ItemDataRole.UserRole + 1), "EARLIER")  # day header
+            self.assertIn("NEW  |  MESSAGE", window.notification_list.item(1).text())
+            self.assertIn("Hello", window.notification_list.item(1).toolTip())
             self.assertIn("NEW — UNREAD", window.notification_category.text())
             self.assertEqual(
                 window.notification_list.currentItem().data(Qt.ItemDataRole.UserRole)["id"],
@@ -824,6 +889,12 @@ class QtAppTests(unittest.TestCase):
             }))
             self.assertIn("🟢", window.conversation_list.item(0).text())
             self.assertIn("3 NEW", window.conversation_list.item(0).text())
+            # The newest unread time is shown like LAST MESSAGE, not as raw ISO text.
+            text = window._conversation_item_text(
+                {"id": 104, "conversation_type": "DM", "dm_name": "Bob", "dm_user_id": 9},
+                {104: {"unread_count": 1, "latest_unread_at": "2026-11-18T06:12:00-03:00"}})
+            self.assertNotIn("T06:12", text)
+            self.assertIn(window._message_time("2026-11-18T06:12:00-03:00"), text)
             self.assertIn("👥", window.conversation_list.item(1).text())
             self.assertIn("🛡", window.conversation_list.item(2).text())
             self.assertIn("1 NEW", window.conversation_list.item(2).text())
@@ -875,6 +946,23 @@ class QtAppTests(unittest.TestCase):
                 window.delete_selected_theme()
             show_info.assert_called_once()
             ask_delete.assert_not_called()
+        finally:
+            window.close()
+
+    def test_removing_a_loadout_item_asks_first(self):
+        # A double-click on the loadout threw a paid item away (no refund).
+        window = MainWindow(_Auth())
+        try:
+            window._rows["loadout"] = 7
+            before = len(window.auth.requests)
+            with patch("qt_app.QMessageBox.question", return_value=QMessageBox.StandardButton.No) as ask:
+                window.release_item()
+            ask.assert_called_once()
+            self.assertIn("NOT given back", ask.call_args[0][2])
+            self.assertEqual(len(window.auth.requests), before)
+            with patch("qt_app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+                window.release_item()
+            self.assertEqual(len(window.auth.requests), before + 1)
         finally:
             window.close()
 

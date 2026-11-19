@@ -85,6 +85,17 @@ def normalize_document_timestamp(value):
     return parsed.isoformat(timespec="seconds")
 
 
+def _check_grade_limit(credit_grade, own_grade):
+    """Clearance-4 managers give credit grades only up to their own, like
+    clearance: they could raise their own grade (which unlocks the whole
+    Arsenal) or make higher-grade accounts."""
+    grades = list(CREDIT_GRADES)
+    own = str(own_grade or grades[0]).upper()
+    own_index = grades.index(own) if own in grades else 0
+    if credit_grade in grades and grades.index(credit_grade) > own_index:
+        raise PermissionError(f"You may give credit grades only up to your own ({grades[own_index]}).")
+
+
 def hash_password(password: str, salt: bytes | None = None) -> tuple[bytes, bytes]:
     if len(password) < 10:
         raise ValueError("Password must contain at least 10 characters.")
@@ -283,8 +294,11 @@ class LSHDatabase:
                     con.rollback()
                 except Exception:
                     pass
+                # sqlstate is None for errors the client raises itself (a
+                # dropped connection): '.startswith' on it replaced the real
+                # error with an AttributeError and skipped the callback.
                 if (self.connection_state_callback and (
-                    getattr(exc, "sqlstate", "").startswith("08")
+                    str(getattr(exc, "sqlstate", "") or "").startswith("08")
                     or type(exc).__name__ in {"OperationalError", "InterfaceError"}
                 )):
                     self.connection_state_callback(False)
@@ -356,7 +370,7 @@ class LSHDatabase:
         with self.connect() as con:
             if actor is not None:
                 creator = con.execute(
-                    "SELECT clearance, role, active FROM users WHERE id=?",
+                    "SELECT clearance, role, active, credit_grade FROM users WHERE id=?",
                     (actor,),
                 ).fetchone()
                 if not creator or not creator["active"]:
@@ -372,6 +386,15 @@ class LSHDatabase:
                             "Clearance-level account creators may only create AGENT accounts "
                             "at or below their own clearance."
                         )
+                    _check_grade_limit(credit_grade, creator["credit_grade"])
+            taken = next((row for row in con.execute("SELECT username, active FROM users").fetchall()
+                          if str(row["username"]).casefold() == username.casefold()), None)
+            if taken:
+                # Was a raw database error ("UNIQUE constraint failed...").
+                raise ValueError(
+                    f"The username '{taken['username']}' is already taken"
+                    + (" (by a disabled account)." if not taken["active"] else ".")
+                )
             cur = con.execute(
                 """INSERT INTO users(username,display_name,password_salt,password_hash,
                    rank,credit_grade,division,clearance,role,created_at,created_by)
@@ -399,19 +422,19 @@ class LSHDatabase:
         with self.connect() as con:
             return con.execute(
                 """SELECT id,username,display_name,rank,credit_grade,division,
-                          clearance,role,active
+                          clearance,role,active,discord_id
                    FROM users WHERE id=?""",
                 (user_id,),
             ).fetchone()
 
     def _authorize_user_management(self, con, actor_id, target_id):
         actor = con.execute(
-            "SELECT clearance, role, active FROM users WHERE id=?", (actor_id,)
+            "SELECT clearance, role, active, credit_grade FROM users WHERE id=?", (actor_id,)
         ).fetchone()
         if not actor or not actor["active"]:
             raise PermissionError("An active authenticated user is required.")
         target = con.execute(
-            "SELECT id, username, clearance, role FROM users WHERE id=?", (target_id,)
+            "SELECT id, username, clearance, role, credit_grade FROM users WHERE id=?", (target_id,)
         ).fetchone()
         if not target:
             raise ValueError("User not found.")
@@ -452,6 +475,8 @@ class LSHDatabase:
                     raise PermissionError(
                         "You may only manage AGENT accounts up to your own clearance level."
                     )
+                if credit_grade != target["credit_grade"]:      # (an unchanged grade may stay)
+                    _check_grade_limit(credit_grade, actor["credit_grade"])
             if is_admin_role(target["role"]) and not is_admin_role(new_role):
                 remaining_admins = con.execute(
                     """SELECT COUNT(*) FROM users
@@ -590,12 +615,20 @@ class LSHDatabase:
             raise ValueError("Body pattern is required.")
         # Check if actor has sufficient clearance to create/edit templates (L4+ required)
         with self.connect() as con:
-            actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1", (actor_id,)).fetchone()
+            actor = con.execute("SELECT id, clearance, role FROM users WHERE id=? AND active=1",
+                                (actor_id,)).fetchone()
             if not actor:
                 raise PermissionError("An active authenticated user is required to create/edit templates.")
-            if int(actor["clearance"]) < 4:
+            if int(actor["clearance"]) < 4 and not is_admin_role(actor["role"]):   # admins may, like everywhere
                 raise PermissionError(
                     f"You can create/edit templates only with clearance level 4 or higher (your clearance: L{int(actor['clearance'])}).")
+            clash = next((row["name"] for row in con.execute("SELECT name FROM document_templates").fetchall()
+                          if str(row["name"]).casefold() == name.casefold() and str(row["name"]) != name), None)
+            if clash:
+                # The live (PostgreSQL) database finds templates ignoring case:
+                # 'case file' next to 'Case File' made every lookup pick one of
+                # the two at random.
+                raise ValueError(f"A template called '{clash}' already exists (names ignore upper/lower case).")
             con.execute("""INSERT INTO document_templates(name,doc_type,fields_json,body_pattern,created_by,updated_at)
                 VALUES(?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET doc_type=excluded.doc_type,
                 fields_json=excluded.fields_json,body_pattern=excluded.body_pattern,updated_at=excluded.updated_at""",
@@ -629,10 +662,11 @@ class LSHDatabase:
     def delete_template(self, name, actor_id):
         with self.connect() as con:
             # Same rule as saving one: L4+ only.
-            actor = con.execute("SELECT id, clearance FROM users WHERE id=? AND active=1", (actor_id,)).fetchone()
+            actor = con.execute("SELECT id, clearance, role FROM users WHERE id=? AND active=1",
+                                (actor_id,)).fetchone()
             if not actor:
                 raise PermissionError("An active authenticated user is required to delete templates.")
-            if int(actor["clearance"]) < 4:
+            if int(actor["clearance"]) < 4 and not is_admin_role(actor["role"]):
                 raise PermissionError(
                     f"You can delete templates only with clearance level 4 or higher (your clearance: L{int(actor['clearance'])}).")
             row = con.execute("SELECT id FROM document_templates WHERE name=?", (name,)).fetchone()
@@ -727,7 +761,9 @@ class LSHDatabase:
         sql = """SELECT id,title,doc_type,template_name,template_number,division,clearance,updated_at,
                         legacy_name
                  FROM documents WHERE deleted_at IS NULL AND clearance<=?"""
-        params = [int(user["clearance"])]
+        # Admins may open every document (can_access_document): an admin
+        # below L5 used to not even see the higher ones listed.
+        params = [max(CLEARANCES) if is_admin_role(user["role"]) else int(user["clearance"])]
         if not is_admin_role(user["role"]):
             if user.get("division"):
                 sql += " AND (division=? OR division='GENERAL')"
@@ -784,12 +820,20 @@ class LSHDatabase:
             raise PermissionError(f"You can only {verb} documents of your own division or GENERAL ones.")
         return actor
 
-    def edit_document(self, doc_id, title, body, clearance, actor_id, created_at=None):
+    def edit_document(self, doc_id, title, body, clearance, actor_id, created_at=None, expected_updated_at=None):
+        """Returns the display name of someone who saved this document after
+        the editor opened it (``expected_updated_at``), else None. The save
+        still happens (refusing would throw away what was typed); the other
+        version stays in the document's history."""
         with self.connect() as con:
             doc = con.execute("SELECT * FROM documents WHERE id=? AND deleted_at IS NULL", (doc_id,)).fetchone()
             if not doc:
                 raise ValueError("Document not found.")
             self._document_actor(con, actor_id, doc, "edit", new_clearance=clearance)
+            overwritten = None
+            if expected_updated_at is not None and str(doc["updated_at"] or "") != str(expected_updated_at or ""):
+                who = con.execute("SELECT display_name FROM users WHERE id=?", (doc["updated_by"],)).fetchone()                     if doc["updated_by"] is not None else None
+                overwritten = str(who["display_name"]) if who else "someone"
             created_at = normalize_document_timestamp(created_at or doc["created_at"])
             con.execute("INSERT INTO document_versions(document_id,title,body,changed_by,changed_at) VALUES(?,?,?,?,?)",
                         (doc_id, doc["title"], doc["body"], actor_id, now_iso()))
@@ -802,6 +846,7 @@ class LSHDatabase:
 
             self.audit(con, actor_id, "DOCUMENT_EDIT", "document", doc_id,
                        f"title={title.strip()}; clearance={clearance}; created_at={created_at}")
+            return overwritten
 
     def delete_document(self, doc_id, actor_id):
         with self.connect() as con:
@@ -909,9 +954,15 @@ class LSHDatabase:
                     clearance, credits, connection=con,
                 )
         con = connection
+        # No code = NULL: a 2nd PERSONNEL document left without one used to
+        # fail on the unique code ("UNIQUE constraint failed").
+        code = str(code or "").strip() or None
+        if code and con.execute("SELECT 1 FROM personnel WHERE LOWER(personnel_code)=LOWER(?)",
+                                (code,)).fetchone():
+            raise ValueError(f"Personnel code {code} is already used by another document.")
         con.execute("""INSERT INTO personnel(document_id,personnel_code,full_name,division,rank,ability,
                        requisition_credits) VALUES(?,?,?,?,?,?,?)""",
-                    (document_id, code.strip(), name.strip(), division, rank, ability.strip(), int(credits)))
+                    (document_id, code, name.strip(), division, rank, ability.strip(), int(credits)))
         self.audit(con, actor_id, "PERSONNEL_CREATE", "document", document_id, f"code={code}; name={name}")
 
     def add_experiment(self, document_id, project_name, report_number, subject,

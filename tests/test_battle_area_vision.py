@@ -65,7 +65,7 @@ class AreaAndVisionBattleTests(unittest.TestCase):
         self.gm = self.db.create_user("gm", "GM", "secure-password-123", rank="AGENTE", role="ADMIN", clearance=5)
         self.raiva = self.db.create_user("raiva", "Raiva", "secure-password-456", rank="AGENTE")
         self.sheets = SheetService(self.db)
-        self.sheets.set_discord_id(self.raiva, "566326788955832331", self.raiva)
+        self.sheets.set_discord_id(self.raiva, "566326788955832331", self.gm)
         self.sheets.import_fichas({
             "Raiva": {"dono": 566326788955832331, "principal": True,
                       "atributos": {"vigor": 5, "tecnica": 2, "mente": 4, "nucleo": 5},
@@ -99,7 +99,7 @@ class AreaAndVisionBattleTests(unittest.TestCase):
         return next(p for p in state["pins"] if p["id"] == pin_id)["hp"]
 
     def test_player_area_attack_sends_one_request_per_pin_hit(self):
-        pin, (thug, brute, far) = self.live(4)
+        pin, (thug, brute, far) = self.live(10, 4)               # one ACERTO, then one DANO, for everyone
         roll = self.battle.damage_roll(pin, "explosao", None, self.raiva, aim=(2, 1))
         self.assertTrue(roll["pending"])
         self.assertEqual(sorted(roll["targets"]), ["Brute", "Thug"])   # not Raiva, not Far
@@ -113,7 +113,7 @@ class AreaAndVisionBattleTests(unittest.TestCase):
             self.battle.damage_roll(pin, "explosao", None, self.raiva, aim=(0, 4))
 
     def test_gm_cone_applies_at_once_and_the_report_counts_it(self):
-        pin, (thug, brute, far) = self.live(6, 5)
+        pin, (thug, brute, far) = self.live(10, 6, 10, 5)     # ACERTO, then DANO, each cone
         roll = self.battle.damage_roll(pin, "sopro", None, self.gm, aim=(5, 0))
         self.assertFalse(roll["pending"])
         self.assertEqual(sorted(roll["targets"]), ["Brute", "Thug"])

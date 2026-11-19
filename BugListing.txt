@@ -1,5 +1,5 @@
 LSH DATA BANK — BUG LISTING / PROGRESS
-Current build: 10.11.1 — STABLE   (Qt / PySide6 version: app\qt_app.py)
+Current build: 10.13.0 — READY (every 10.13 item below is done; dist\LSH.exe + dist\LSH-Setup.exe built)
 Old reference build: Tkinter version in app\main.py (has the feature set to match)
 
 HOW TO READ THIS
@@ -9,7 +9,293 @@ HOW TO READ THIS
   Each item: what's wrong -> where -> what I'd do.
 
 ====================================================================
-DONE IN 10.11.1  (order.txt: SOUNDBOARD easier to read)
+10.13 REWORK  (order.txt + the 75 notes of the Research Perk Review)
+Full design, formulas and all 75 new perk texts: REWORK-10.13.md
+Say "continue" and I do the next [ ] items, top to bottom.
+====================================================================
+
+WHERE I CHANGED YOUR IDEAS (veto any of these and I'll redo it):
+  - Reactions (YOUR 2nd version, numbers balanced): every attack has an
+    ACERTO formula (1d20+VIGOR punch, 1d20+NÚCLEO power...) and a DANO one.
+    ESQUIVA = 8 + TÉCNICA (+5 if a VIGOR test ≥ 15); BLOQUEIO = 8 + VIGOR
+    (+5 if a TÉCNICA test ≥ 15); CONTRA = 8 + (VIGOR + TÉCNICA) / 2. The
+    defender wins when its value ≥ the ACERTO. Equal attributes: dodge/block
+    work 48-61% of the time, counters land 40%. Full table in REWORK-10.13.md.
+  - ONE reaction per round per pin, or every attack becomes a 3-roll
+    exchange and battles crawl.
+  - Counter = you still take the hit, then strike back (a gamble, not a
+    free attack).
+  - Research: only tier IV pays an attribute point (tiers I-III just DATA).
+    No perk gives attribute points or raises a limit (your note: that is
+    the GM's level-up), so every capstone pays its point.
+  - Engenharia Celular is now the SUPPORT tree (heal / save allies,
+    poison enemies), since you said it was too close to the others.
+
+[x] 1. ATTRIBUTE LIMIT (GM setting, default 4)
+    - Campaign administration > "Fichas: highest value of every attribute"
+      (1 to 20). New database setting attribute_max (migration 28).
+    - App (FICHAS page, new ficha) and bot (!ficha criar / editar) refuse a
+      value above it. A ficha from before (VIGOR 5) may keep it or lower it,
+      not raise it. No research raises it (only the GM levels up).
+[x] 2. MOVIMENTO = 3 + (VIGOR + TÉCNICA) / 2   (0/0 = 3 blocks, 4/4 = 7)
+    - No longer typed in: the FICHAS page shows "= 6 blocos por turno
+      (3 + (VIGOR + TÉCNICA) / 2)". Only the GM can add a bonus (FICHAS
+      page, !movimento <ficha> <blocos>, or the battle's MOVE PER TURN,
+      which now stores the difference as the bonus).
+    - Old fichas with "movimento: 5" typed in now follow the formula.
+    - Pins without a ficha (enemies, NPCs) still default to 5 blocks.
+[x] 3. PONTOS DE PODER ACCUMULATE (like experience)
+    - EVERY rise of NÚCLEO earns the difference (fixed after your note:
+      lowering it and raising it again earns again); going down (research,
+      GM) never takes points away. Max 10 in total, 3 in one power. The bot
+      says "✨ +2 ponto(s) de poder" when NÚCLEO goes up. Old fichas keep
+      what they had.
+[x] 4. RESEARCH WITHOUT OPERATION TIMING (migration 29)
+    - Every research is instant: no lab, no waiting, no "one at a time".
+      CANCEL is gone (nothing runs any more). A project still in the lab
+      when the new app first opens is finished at once (it was paid for)
+      and its owner gets a "Research complete" notification.
+    - Tier IV also costs 1 point of its attribute from the main ficha (★):
+      the node shows "4 DATA + 1 VIG", the details list "1 VIGOR from your
+      main ficha Raiva (it has 2; it goes down by 1)", and the confirmation
+      shows 2 → 1. No Discord / no ficha / attribute at 0 = it can't start
+      ("NO VIG" in red). Bio + Biologia = VIGOR, Poderes = NÚCLEO,
+      Neuro = TÉCNICA (reflexes branch) or MENTE (mind branch), Celular =
+      MENTE. All 40 capstones pay their point.
+    - GM EDIT: "Time" is replaced by "Also costs: none / +1 VIGOR / ...".
+[x] 5. THE 75 NEW PERK TEXTS (REWORK-10.13.md) are the defaults now.
+    - The live database gets them too, but ONLY on nodes the GM never
+      edited (the 10.12 texts are frozen in app/research_texts_1012.py to
+      compare); a node the GM rewrote keeps the GM's text.
+    - Keys are the same, so everything already researched stays researched.
+[x] ADDENDUM: ATTRIBUTES INSIDE ANY DICE FORMULA
+    - "1d2+VIGOR", "NÚCLEOd4" (NÚCLEO dice), "1d6+MENTE/2" (half, rounded
+      down), "1d4+TÉCNICA*2"; short names VIG / TÉC / MEN / NÚC; any case,
+      with or without accents. Unknown words ("1d2+FORCA") are refused.
+    - Works in: custom dice (FICHAS page and !dados add / roll), FV costs
+      ("1+MENTE/2"), and the GM's conditions (damage dice and save dice like
+      "1d20+VIGOR", using the attributes of whoever has the condition).
+    - The number is the roller's attribute AT ROLL TIME, so raising VIGOR
+      raises the die. The bot shows "(1d2+vigor = 1d2+3)" when it rolls.
+[x] 6. AUTOMATIC PERKS (app/perks.py: what each of the 75 does)
+    [x] Research goes onto the player's MAIN ficha (★) by itself (migration
+        30), and follows them: changing the ★, deleting a ficha, the Discord
+        link, !ficha set / criar on the bot. Research done before 10.13
+        shows up on the fichas when the new app first opens (its one-time
+        +1s are NOT given again: the GM gave them by hand back then).
+    [x] VIDA / FV max, MOVIMENTO, pontos de poder caps.
+    [x] REWORKED (your note: +attribute perks are the GM's level-up):
+        - Fortalecimento Muscular: each VIGOR point = 13 max VIDA (not 10).
+        - Estabilidade Mutacional: pontos de poder max 12, +1 ponto now.
+        - Aprimoramento Hereditário: pick an attribute, its tests roll one
+          more d20 ((attribute + 2)d20); VIDA / FV / MOVIMENTO unchanged.
+        No perk gives attribute points or raises a limit any more (the
+        per-character limit code is gone too). All three cost 1 VIGOR now.
+    [x] One-time gains on unlock: +1 ponto de poder (Estabilidade
+        Mutacional, Expansão de Manifestação). GM GRANT gives them too.
+        Aprimoramento Hereditário asks which attribute (player and GM).
+    [x] Roll bonuses inside the attribute dice ("3d20+2"), app and bot:
+        Interface Neural, Expansão Cognitiva, Expressão Genética (highest).
+    [x] Battle: initiative +2 (Reflexos), +1 FV each turn (Metabolismo),
+        healing when the GM ends the battle (Recuperação / Eficiência), +N on
+        saves against conditions (Tolerância, Procedimentos, Anticorpos).
+    [x] FICHAS page: "PESQUISA (ficha principal): +10 VIDA · ..."; !ficha:
+        "🔬 Pesquisa"; the research details say AUTOMATIC / AUTOMATIC IN
+        BATTLE (COMING) / ASK THE GM WHEN YOU USE IT / DECIDED WITH THE GM.
+    [x] Step 8 applied: dodge/block bonuses, power / ranged ACERTO bonus,
+        flanked keeps the reaction.
+    [x] The rest (done with step 11):
+        - Powers: +1 / +2 damage, +1d4 + NÚCLEO on one target, + half NÚCLEO
+          and +1 radius in an area, -1 / -2 FV cost (min 1), +2 range.
+        - Weapons +1 damage; ranged attacks +1 / +2 range (Preciso, Olhos de
+          Águia). The battle screen shows the longer range.
+        - Hits taken: FÍSICO / ARMA damage -1 / -2 (min 1); the 1st hit of
+          each battle -5 (Reforço Ósseo); Cicatrização Profunda: falling to
+          0 leaves 1 + VIGOR, once per battle (the GM's -1/-5/-10 buttons
+          count; a typed HP doesn't).
+        - Resposta Instantânea: acts first in round 1, then everyone in the
+          usual order with no double turn; round 2 is the normal order.
+        - Percepção Ampliada: sees 3 cells farther through the fog.
+        - Aura de Regeneração: allies next to you heal 1 at their turn start;
+          Anticorpos: allies next to you get +3 against conditions; Cura
+          Dirigida: your healing on allies +2; Resistência a Procedimentos:
+          bad conditions last 1 round less (min 1).
+        - Changed to ASK THE GM (they need tracking of who poisoned whom):
+          Órgãos Adaptados, Contágio, Necrose. Olhos de Águia's "see behind
+          cover" part is a GM note too (its +2 range is automatic).
+        Every perk is now either AUTOMATIC or asked / decided with the GM:
+        nothing says "COMING" any more.
+    - REVOKE takes the perks off the ficha; a ponto de poder a perk gave
+      stays (lower it by hand if it should go too).
+[x] 7. "✨ USAR PERK" in battle (order.txt: subjective perks = a request)
+    - The player's battle panel has ✨ USAR PERK while a battle runs: a list
+      of their situational perks (with "1x por batalha: available / USED"),
+      a "how / on whom" note, ASK THE GM.
+    - The GM sees it in the requests panel ("✨ PERK — wants to use Seleção
+      Genética: ... “rerolling my VIGOR test”"), ACCEPT / DENY. Approved:
+      log line + "✨ Kai usou Seleção Genética" in the Discord battle channel.
+      The GM applies what it does (heals, rerolls...) by hand for now.
+    - Limits are checked: 1x por batalha resets with a new battle, 1x por
+      operação (Reconstrução) with the next operation; two requests for the
+      same 1x perk: only the first approval counts.
+    - Allowed any time in the battle (many are reactions). Only perks the
+      player researched, only on the main ficha's pin. 23 perks qualify
+      (the PEDIDO ones + Aprimoramento Estrutural's situational part).
+[x] 7b. !perk on Discord, drawn like the skill tree (your note)
+    - !perk: an embed with one field per tree, drawn as a tree
+      (├ └ │): ✅ automatic, ✨ you use it (ask the GM), 🤝 decided with the
+      GM, ⬜ can research next; deeper locked nodes stay hidden (like the
+      tree's fog). Each tree shows "4/15"; the picked attribute shows
+      ("Aprimoramento Hereditário (MENTE)").
+    - In a battle: "⚔️ Docas como Kai" + a ✨ menu of the perks still free
+      (used ones show "1x por batalha: usada" in the tree) -> a box "Como /
+      em quem?" -> the same request as the app's ✨ USAR PERK. Only who
+      typed !perk can use the menu.
+    - Shortcut: !perk <name> | <note> (accents optional, part of the name ok).
+    - The app's ✨ USAR PERK dialog is grouped the same way now: one branch
+      per tree in its color, in tree order, with the TIER of each perk.
+    - Fixed on the way: "1x por batalha" could stay USED in a new battle
+      started in the same second (requests now remember their battle).
+[x] 8. ACERTO + DANO on every attack, and REACTIONS (your design)
+    - Every custom die has ACERTO (default 1d20, attributes allowed:
+      1d20+VIGOR) and a TYPE (FÍSICO / ARMA / PODER). FICHAS page: new
+      ACERTO and TYPE columns (DICE is now DANO). Bot: !dados acerto <ficha>
+      <dado> <fórmula>, !dados tipo <ficha> <dado> <fisico|arma|poder>;
+      !dados shows "DANO 1d6 · ACERTO 1d20+VIGOR · PODER".
+    - An attack rolls DANO then ACERTO. The one hit picks ONE reaction per
+      round (it comes back at the start of its own turn):
+        ESQUIVA  8 + TÉC (+5 if a VIGOR test >= 15): no damage
+        BLOQUEIO 8 + VIG (+5 if a TÉC test >= 15): dmg/2 - VIG (min 0);
+                 fails: dmg - (1 + VIG/2) (min 1)
+        CONTRA   8 + (VIG + TÉC)/2: takes the hit; works: strikes back with
+                 one of its custom dice
+        NENHUMA  full damage, the reaction stays unused
+      Ties go to the defender. Healing is never reacted to.
+    - Who answers: a player for their own pin (app: a "⚔ REACT!" box with the
+      ACERTO and 4 buttons + the strike-back die; Discord: a ping in the
+      battle channel and !reagir esquiva|bloqueio|contra <dado>|nada). The
+      damage stays secret until they react. The GM answers for enemies /
+      allies: a REACTION picker on the request row when accepting a player's
+      hit (NPC without ficha: types the strike-back damage).
+    - The GM's own attack on a player waits for their reaction, then lands by
+      itself ("YOUR ATTACK" row: ACCEPT = no reaction, CANCEL). A player's
+      attack still waits for the GM's ACCEPT, with the reaction already
+      applied to the amount (an amount the GM types still wins).
+    - Hidden attacker: no reaction. Flanked (two enemies on opposite sides):
+      TÉCNICA test >= 10 + the best flanker's TÉCNICA or the reaction is lost.
+      Player vs player works the same.
+    - Enemies without a ficha: PIN tab > "⚔ NPC ATTACK": name, ACERTO, DANO,
+      target.
+    - Discord: "⚔️ Thug ataca Kai com Garra — ACERTO 13 · reaja: !reagir..."
+      (with the mention), then "🛡️ Kai — BLOQUEIO 15 contra ACERTO 13: deu
+      certo · dano 9 → 2" (+ "🔁 revida com soco: 3").
+    - Research applied now: ESQUIVA / BLOQUEIO bonuses, the failed-block
+      bonus, +ACERTO for powers (Compreensão / Precisão) and ranged attacks
+      (Controle Preciso), Consciência Multidirecional (flanked keeps it).
+      Perk texts "na DT" -> "no ACERTO" (migration 31; only where the GM
+      never edited them).
+[x] 9. Perks that use reactions
+    - Processamento Acelerado: a 2nd reaction in the same round, paid with
+      2 FV (no FV: no 2nd reaction). The REACT! box says "2nd reaction this
+      round: costs 2 FV".
+    - Consciência Total: reacts to hidden attackers too.
+    - Reação Instintiva (1x por batalha): tick ⚡ in the REACT! box (or
+      !reagir esquiva instintiva): ESQUIVA / BLOQUEIO works without any roll
+      (no flank test either). The dodge steps 1 block away from the
+      attacker; the block pushes the attacker 1 block (not when a wall, a
+      barrier or a pin is there; Densidade Corporal is never pushed).
+    - Cálculo Instantâneo (1x por batalha): tick 🧮 (or !reagir bloqueio
+      calculo): +3 on that reaction.
+    - Both count as a used perk (like an approved ✨ USAR PERK), so the
+      1x limit is shared; the research page says "TICK IT WHEN YOU REACT".
+      Discord: "⚡ Kai — ESQUIVA sem rolar (Reação Instintiva)",
+      "· ✨ Cálculo Instantâneo · ✨ 2ª reação (−2 FV)".
+    - Done in step 8: Consciência Multidirecional, Expressão Adaptativa.
+[x] 10. MAP EDITOR tab (GM only; order.txt: "like a design editor app")
+    - New page MAP EDITOR (players never see it). Layout like a design app:
+      TOOLS on the left, the canvas in the middle (same look as the battle
+      board), PROPERTIES / LAYERS / LIBRARY on the right, a toolbar on top
+      and a status line (cell under the mouse, tool hint, counts, last edit).
+    - Tools (with shortcuts): SELECT (V: click a pin, drag it, Delete
+      removes it), BRUSH (B, 1-5 cells), ERASE (E), RECTANGLE (R), ROOM (O:
+      walls around, floor inside), LINE (L), FILL (F: the connected area),
+      PICK (I: eyedropper), PIN (P: ENEMY / ALLY / PLAYER SPAWN, auto-named
+      "Enemy 1"...), FOG (G: left reveals, right covers), PAN (H; the middle
+      button pans with any tool). Wheel zooms, FIT, − / +.
+    - Terrain swatches WALL / COVER / WATER / HAZARD. A wall never covers a
+      pin; a pin can't go on a wall or on another pin.
+    - PROPERTIES: the selected pin (name, kind, max HP, turn value, movement,
+      linked ficha, hidden) or the map (name, description, GM notes).
+    - LAYERS: show / hide the picture, terrain, fog, pins and grid; choose /
+      remove the background picture + its opacity; fog on at the start +
+      REVEAL ALL / COVER ALL.
+    - UNDO / REDO (Ctrl+Z / Ctrl+Y, last 100 steps, the button says what it
+      undoes); Ctrl+S saves, Ctrl+N new; "●" next to the name = unsaved.
+    - LIBRARY: saved layouts with search, OPEN, DUPLICATE, DELETE. Two GMs
+      saving the same layout: the second is told to reopen (no silent
+      overwrite). New table battle_layouts (migration 32).
+    - ▶ LOAD INTO BATTLE: as a NEW battle (the open operation's players come
+      in on the spawn points with their main ficha; spare spawns are
+      dropped, extra players go to a free cell), as a new battle without
+      players, or onto a battle still in SETUP (its map is replaced, its pins
+      stay). Opens the BATTLE page on it. A running battle is refused.
+    - IMPORT FROM BATTLE: any battle map becomes a layout (players' pins
+      become spawn points; enemies keep their ficha).
+[x] 10b. Side menu reordered (order.txt: "reorganize the tabs orders, to
+      make it more optimal"): OVERVIEW, OPERATIONS, OPERATIONS MAP (ADMIN MAP),
+      BATTLE (SESSION), FICHAS, RESEARCH, MESSENGER, DOCUMENTS, RESOURCES,
+      NOTIFICATIONS, then the GM tools (MAP EDITOR, SOUNDBOARD,
+      ADMINISTRATION) and PREFERENCES last. The play loop comes first.
+    - Pages keep their numbers inside the app (every "open BATTLE" link,
+      notification button and console shortcut works as before); only the
+      menu position changed (NAV_ORDER in qt_app.py: change it there).
+[x] 11. Every perk checked in play, and marked on the Research Perk Review
+      page (tested = works, with a note of what was checked).
+    - tests/perk_checks_1013.py researches each of the 75 perks on a test
+      character and checks it does what it says: the same dice with and
+      without the perk (damage, initiative, FV...), the ficha numbers, the
+      reactions, the fog, the turn order; ask-the-GM perks go through ✨
+      USAR PERK and the GM's approval, and their 1x limits are tried twice.
+      It runs with the tests (test_perk_verification_1013.py): 75 / 75 work.
+    - Found and fixed on the way: Cicatrização Profunda didn't trigger from
+      the GM's HP buttons.
+[x] 11b. ATTACK FIRST, THEN DAMAGE (your note) + the battle screen refreshed
+    - Every attack rolls its ACERTO first and its DANO after (the GM's own
+      attacks too, and attacks nobody can react to; healing dice have no
+      ACERTO). The order shows everywhere: the roll result ("🎯 ACERTO 16
+      (1d20+2: [14], 2)" then "💥 DANO soco ..."), the GM's request rows,
+      the player's own pending line, the log, the Discord battle channel
+      ("🎯 ACERTO 16 → 💥 Kai acertou Thug ...") and the bot's !dados roll.
+    - Battle dice picker: "soco  🎯 1d20+2 → 💥 1d6+2" (attributes and
+      research already in; "raio ⌖ 🎯 1d20+3 → 💥 2d4 (2 FV)"; healing
+      "cura 💚 -1d4"); the tooltip says what it does.
+    - The VIGOR / TÉCNICA / MENTE / NÚCLEO buttons in battle show the real
+      roll with research ("TÉCNICA (4d20+2)"); they showed "(3d20)" before.
+    - FICHAS table reads attack first: NAME, TYPE, ACERTO, DANO, MODE,
+      ATTACK, FV COST. Bot: "ACERTO 1d20+vigor → DANO 1d6 (quantitativo)".
+    - "1d20+2+1" shows as "1d20+3".
+[x] 12. Final pass
+    - Tests: 518 OK (all 75 perks included).
+    - Fuzzers: fichas, battle, reactions (PvP, perks), map editor, plus the
+      older ones (API, attacks, messages, operation sequences, soundboard,
+      targeting, sheet edits, hooks, engine, ficha data). New 10.13
+      problems found and fixed:
+        - A ficha with junk inside "poderes" crashed while counting its
+          power points (one broken ficha could take the battle / FICHAS /
+          bot down). The bot counted junk entries as spent points.
+      The rest match their old runs (junk-typed calls the app never makes).
+    - README (PT-BR): every player-facing 10.13 change.
+    - Build: version check OK (10.13.0), PyInstaller -> dist\LSH.exe,
+      Inno Setup -> dist\LSH-Setup.exe. New modules bundled (reactions,
+      layouts, qt_layout, perks, research_texts_1012).
+    - Still yours to do (not code): the Discord bot token in
+      discord-bot\.env was exposed earlier; make a new one in the Discord
+      Developer Portal (Bot > Reset Token), put it in .env, and keep .env out
+      of anything you share or upload.
+
+====================================================================
+DONE IN 10.11.1 + 10.12.0  (order.txt: SOUNDBOARD easier to read; 10.12.0: Discord link
+codes, RESEARCH skill tree, bug sweeps)
 ====================================================================
 
 [x] SOUNDBOARD PAGE REDONE TO READ AT A GLANCE
@@ -338,7 +624,494 @@ DONE IN 10.11.1  (order.txt: SOUNDBOARD easier to read)
     - Hovering a zone / trap / barrier: a die named with tags changed the
       tooltip's look. Shown as plain text now.
 
-HOW I CHECKED (10.11.1): 396 tests. Also checked, no bug: the battle
+[x] BUG: "!dados ataque ... curva 2" PROMISED SOMETHING THE APP NEVER DID
+    - The bot answered "alcance 6, curva 2 p/ lado", but the battle has no
+      sideways limit: a curved shot is played as a shot lobbed OVER walls
+      and people. The bot now saves it that way and says "por cima"; the
+      [lateral] number is gone from the help. Area attacks (circle / cone)
+      set in the app keep their shape when the range is changed by the bot.
+
+[x] BUG: BOT COMMANDS IN A DM CRASHED INSTEAD OF SAYING "NO PERMISSION"
+    - Editing / deleting someone else's ficha or soundboard collection from
+      a direct message to the bot gave an error (no server permissions in a
+      DM). It now just refuses.
+
+[x] README.md REWRITTEN AS A PLAYER GUIDE (PT-BR)
+    - Every feature explained for players (app pages, map, battle, fichas,
+      research, arsenal, messenger, bot commands, FAQ). The old technical
+      README is kept as README-DEV.md. Console HELP now lists BATTLE too.
+
+[x] BUG: AIMING ON THE BATTLE MAP DIDN'T SHOW THE ATTACK'S LASTING EFFECT
+    - The FICHAS practice map showed where a zone / trap / barrier would
+      stay (LASTS > 0); the battle map didn't, and a PLACEMENT (which deals
+      no damage when cast) was painted red as if it hit. The battle map now
+      shows the lasting tiles in the effect's colour, like the practice map.
+
+[x] BUG: A CHANGED "AIM" WASN'T SHOWN IN THE ATTACK SUMMARY
+    - "mira em alguém" / "mira pela direção" now appear in the dice list and
+      the battle panel when the aim differs from the type's default.
+
+[x] BUG: A RANGE-0 CONE / LINE ACROSS SET TO "PICK A TILE" ONLY FACED EAST
+    - It could only be aimed at your own tile, so its direction was always
+      to the right. With range 0 it now aims by the mouse direction (the
+      editor's AIM box switches to show it).
+
+    Checked, no bug: every attack setting reaches the battle (server and
+    player preview agree on hits / errors over thousands of random attacks
+    and maps), out-of-turn attacks keep their zone / trap / barrier.
+
+[x] BUG: TWO PINS ON ONE TILE: THE SECOND COULD NOT BE HIT
+    - The GM could drag a pin onto another, a player's out-of-turn move onto
+      someone could be accepted, and making the map smaller pulls pins onto
+      the edge. Attacks then only "saw" one pin per tile: the other was
+      immune to every attack. Now every pin on the tile is hit, and moving
+      onto another pin (GM drag / accepted request) is refused.
+
+[x] BUG: DELETING THE PIN WHOSE TURN IT WAS BROKE THE TURN ORDER
+    - The battle was left with nobody's turn, and NEXT TURN then restarted
+      from the top of the order: one pin played twice and another was
+      skipped. The turn now passes straight to the next pin in order (a new
+      round if it wraps).
+
+    Checked, no bug: thousands of random GM / player battle actions in a row
+    (moves, every attack type, conditions, saves, fog, resize, requests,
+    deletes) - no crash, no pin off the map.
+
+[x] BUG: A REFUSED PIN MOVE LEFT THE PIN DRAWN IN THE WRONG PLACE
+    - When the server said no (too far, a barrier, another pin there), the
+      error showed but the pin stayed where it was dropped: nothing changed
+      on the server, so the automatic check never redrew it. Same for a
+      refused brush stroke (walls, water, fog). The board now reloads at once.
+
+[x] SMALL: ROLL MISSING SAID "rolled initiative: None" for an enemy with a
+    preset turn value. It now shows its initiative.
+
+    Checked, no bug: thousands of random operation actions in a row (start /
+    close, recon, faction recon, complete, conquer, defend, extract, join /
+    leave / review, balance adjustments, research) - never two active
+    operations, never a negative BP / balance, the ledger always matches the
+    balances. Conditions, saves, FV regen and !batalha's public view also
+    reviewed.
+
+[x] BUG: THE GM'S PIN EDITOR LOST EDITS AND COULD UNDO DAMAGE
+    - The battle screen refreshes every few seconds when something changes.
+      While the GM was typing in the pin editor (HP, max HP, turn value,
+      move, ficha, hidden), a player's move or roll put the server values
+      back: the edit was lost.
+    - SAVE PIN sent every field: ticking only HIDDEN also wrote back the HP
+      shown when the fields were filled, undoing damage taken since.
+    - Now a field the GM is editing is left alone by the refresh, and SAVE
+      PIN sends only what the GM changed.
+
+    Checked, no bug: the FICHAS page keeps unsaved edits during its refresh
+    (and warns when the ficha changed elsewhere); RESEARCH keeps the selected
+    node.
+
+[x] BUG: GM REQUEST LIST (ACCEPT / DENY) LOST EDITS AND BLOCKED HEALING
+    - An amount the GM typed in a request was reset when another request
+      arrived (the list is rebuilt).
+    - ACCEPT ALL ignored amounts the GM had changed (used each roll as is).
+    - A healing die (e.g. -1d6 on an "allies only" attack) rolls a negative
+      amount: the box clamped it to 0, so ACCEPT healed nothing (ACCEPT ALL
+      did heal - inconsistent). Negative amounts are allowed now (= heal; the
+      log says "healed").
+
+[x] BUG: MAP WINDOW SIDE PANEL SHOWED THE PLOT AS IT WAS BEFORE AN ACTION
+    - After SET OWNER / CONQUER / ... the panel kept the old owner and
+      mission until the plot was clicked again. It updates now.
+
+[x] BUG: TWO PEOPLE EDITING ONE DOCUMENT: THE FIRST SAVE VANISHED SILENTLY
+    - The second save replaced the first without a word. It still saves
+      (refusing would throw away what was typed), but now says who saved in
+      between and that their version is in the document's VERSION HISTORY.
+
+    Checked, no bug: the bot <-> app ficha sync only writes the fichas a
+    command changed; the player's dice / aim survive the battle refresh;
+    arsenal durability edits apply sensibly to items already held.
+
+[x] SMALL: EDIT / DELETE <id> OF A DOCUMENT THAT DOESN'T EXIST SAID "ACCESS
+    DENIED". It now says "not found or access denied", like READ (one
+    message for both, so players can't probe which hidden ids exist).
+
+    Checked, no bug: hundreds of random console commands as GM and player
+    (no crash); thousands of random messenger actions (DMs, groups, squads,
+    files, reactions, read / leave / delete, join requests) - nobody sees a
+    chat they're not in, no orphan messages, squad leader always a member,
+    squad and squad-chat members always match; the bot's commands after this
+    session's changes; the main OPERATIONS MAP keeps the selected plot.
+
+[x] BUG: TWO TEMPLATES WHOSE NAMES DIFFER ONLY IN CASE
+    - On the live database template lookups ignore case: 'case file' saved
+      next to 'Case File' made the template and its documents (READ Case
+      File:42) come from either one at random. Such a name is refused now.
+
+[x] BUG: ADMINS BELOW L4 / L5 WERE LOCKED OUT OF SOME DOCUMENT TOOLS
+    - Templates (MANAGE TEMPLATES, TEMPLATE CREATE / EDIT / DELETE) checked
+      only the clearance, not the admin role.
+    - The document list hid documents above the admin's clearance although
+      an admin may open any of them.
+
+[x] BUG: MOVING A MAIN FICHA TO ANOTHER OWNER GAVE THEM TWO MAIN FICHAS
+    - (GM changing a ficha's Discord owner.) The ficha kept its star, so the
+      new owner had two and !ficha showed a random one. It is the new
+      owner's main ficha now only if they had none.
+
+[x] FIXED: ANY PLAYER COULD CLAIM SOMEONE ELSE'S DISCORD (AND THEIR FICHAS)
+    - Players typed their Discord ID in PREFERENCES, so anyone could type
+      another player's (not linked yet) and edit / roll their fichas.
+    - Now: PREFERENCES > LINK DISCORD shows a one-use code (10 minutes); the
+      player types  !vincular CODE  on Discord (channel or DM; the bot deletes
+      the message in a channel). The bot knows who really typed it and links
+      that Discord account. Players can't type an ID any more (UNLINK still
+      works); the GM still can (PREFERENCES and LINK DISCORD OWNERS).
+    - A Discord account already linked to someone else is refused (the GM
+      undoes it). Already-made links stay as they are: the GM can check them
+      in LINK DISCORD OWNERS.
+    - NEW DATABASE CHANGE: migration 27 (discord_link_codes). Open the new
+      build on the host first, then restart the bot (it needs the new table
+      for !vincular).
+
+    Checked, no bug: thousands of random ficha actions (create, main, delete,
+    VIDA / FV, attributes, owner changes, dice, movement) - names unique,
+    one main ficha per owner, owner column always matches the ficha.
+
+[x] BUG: THE BOT DELETED ROLL RESULTS IN OTHER CHANNELS (AND KEPT ONLY 2)
+    - The "keep the last 3 bot messages" cleanup (!stats panel rolls, music
+      messages) was one list for every channel and server: a roll in one
+      channel deleted a result in another. It also deleted as soon as the
+      3rd arrived, so only 2 stayed. Now per channel, and 3 stay.
+
+[x] BUG: /stop LEFT THE SOUNDBOARD THINKING IT WAS STILL PLAYING
+    - /stop cut the voice directly; the soundboard's "song ended" handler
+      could then try to start its next track on a disconnected bot. /stop
+      now stops through the soundboard (its session is cleared first).
+
+[x] BUG: VOICE / SOUNDBOARD COMMANDS IN A DM CRASHED
+    - /play /skip /pause /resume /stop, !sb (and its subcommands),
+      !somteste, !musicabatalha and !limpar used the server and answered
+      "Algo deu errado" in a direct message. They now say to use them in a
+      server channel.
+
+[x] BUG: HEALING SHOWED AS NEGATIVE DAMAGE
+    - A healing die (negative amount) was posted on Discord as "acertou Ana
+      com cura: -4 de dano", logged in the app as "-4 damage", and the END
+      BATTLE report subtracted it from the healer's "damage dealt". Now
+      Discord says "curou Ana: +4 de VIDA" (green), the log says "4 healed",
+      and healing doesn't lower the damage total.
+
+    Checked, no bug: login / logout / remembered login, the database
+    connection setup, the END BATTLE report counting (events are kept after
+    being posted).
+
+[x] BUG: A 2ND PERSONNEL DOCUMENT WITHOUT A PERSONNEL CODE COULD NOT BE SAVED
+    - A blank code was stored as "" and the code must be unique, so the 2nd
+      one failed with a database error. Blank now means "no code" (any number
+      allowed); a real duplicate code gets a clear message.
+
+[x] BUG: TAKEN NAMES GAVE A RAW DATABASE ERROR
+    - A username (any upper/lower case), a squad name or a plot name already
+      in use showed "UNIQUE constraint failed..." (on the live database a
+      longer psycopg message). Now: "The username 'ana' is already taken"
+      (or "...by a disabled account"), "A squad / plot named X already
+      exists".
+
+    Checked, no bug: plot boundary validation (crossing lines, repeated /
+    collinear points, tiny areas are refused), admin map UNDO keeps the real
+    owner, conquest renames avoid duplicate plot names.
+
+[x] BUG: ACTING ON SOMETHING DELETED MEANWHILE GAVE A RAW DATABASE ERROR
+    - REQUEST TO JOIN a squad deleted while the squad list was open, and
+      MANUAL NEIGHBORS with a plot deleted while the dialog was open, showed
+      "FOREIGN KEY constraint failed". Now: "That squad no longer exists" /
+      "One of those plots no longer exists. Refresh the map."
+
+    Checked, no bug: every public service call (operations, battle, fichas,
+    research, soundboard, documents) fed odd but possible values (ids that
+    don't exist, negatives, blank / odd text): everything else answers with
+    a readable message.
+
+[x] BUG: THE PLAYER SCREEN (TV) SHOWED ENEMY TRAPS
+    - The GM's PLAYER SCREEN hid hidden pins and enemy HP but not the
+      lasting effects: enemy traps, effects of hidden pins and effects
+      inside the fog were all on the TV. They are now filtered exactly like
+      a player's own screen (the GM's pending requests and every pin's dice
+      are left out too).
+
+[x] SMALL: "Too close (at least 1 blocks)" -> "1 block".
+
+    Checked, no bug: a live battle driven through the real screens as GM and
+    player (initiative, moves, attacks with aim, healing die, VIDA / FV
+    buttons, NEXT TURN, ACCEPT / DENY, quick HP, SAVE PIN), ~1,750 requests:
+    no crash, every refusal readable.
+
+[x] BUG: PLAYERS COULD SEE THE REAL OWNER OF HIDDEN PLOTS
+    - Players' map data still carried each plot's real owner and the
+      Government intervention marker. The OPERATIONS MAP window's side panel
+      used it: clicking a plot shown as NEUTRAL said "OWNER: GOVERNMENT" (or
+      ENEMY) before any recon. Players now only get what they may see; the
+      GM's admin map is unchanged.
+
+    Checked, no bug: a player's battle data only has their own requests.
+
+[x] BUG: TWO PLAYERS PRESSING MANUAL RECON TOGETHER BOTH GOT ONE
+    - "Once per operation" was checked without holding anything: on the live
+      database two players at the same moment both passed, both paid 1 BP
+      and two manual recons were recorded. The operation is now held while
+      checking, so the second one is refused.
+
+[x] BUG: REPEATING A FACTION RECON CHARGED 1 BP FOR NOTHING
+    - RECON GOVERNMENT / ENEMY ORG when every plot of that faction is
+      already revealed this operation is now refused (no charge). It still
+      works when the GM has given that faction new plots meanwhile.
+
+    Checked, no bug: BP spending is atomic; a 2nd simultaneous EXTRACT /
+    CONQUER is refused and its BP given back.
+
+[x] BUG: SWAPPING TWO PLAYERS IN LINK DISCORD OWNERS UNLINKED ONE
+    - Changing A->Bob and B->Ana in the same save cleared one of them (the
+      unlink of one row ran after the link of the other). Unlinks now run
+      first; picking one account for two Discord users is refused.
+
+[x] BUG: A DISABLED ACCOUNT KEPT ITS DISCORD ACCOUNT FOREVER
+    - A player whose old account was disabled couldn't link the same
+      Discord to the new one (!vincular and the GM both got "already
+      linked"). A disabled account now gives the Discord ID up, and the
+      owners dialog no longer shows disabled accounts as linked.
+
+[x] BUG: APPROVING A JOIN REQUEST AFTER THE OPERATION CLOSED GAVE A FREE BP
+    - With the requests list still open after the close, APPROVE put the
+      player in the closed operation and gave 1 BP that carried into the
+      next one. Now refused ("That operation has already closed."); REJECT
+      still works.
+
+[x] BUG: ONE CLICK THREW A PAID ARSENAL ITEM AWAY
+    - REMOVE (or a double-click on the loadout, or the row's own button)
+      deleted the item at once, and the price is not given back. It now
+      asks first and says there is no refund.
+
+    Checked, no bug: research (start / cancel refund / advance at close /
+    GM grant and revoke), the soundboard (renamed and missing battle
+    collections), document trash and purge, squads, notifications, and
+    every SQL the PostgreSQL translator rewrites.
+
+[x] BUG: BIG BATTLE TURNS LOST THEIR DISCORD MESSAGES
+    - The GM's app posts up to 10 battle events at once; Discord lets a
+      webhook post about 5 messages every 2 seconds. An area attack that
+      hit several pins went over it: the 6th message got "HTTP 429" and
+      every event after it was never posted. Now the app waits when
+      Discord says to, and retries.
+    - Every Discord post now goes through one sender, in order: two
+      batches no longer interleave in the channel. A single message
+      Discord refuses no longer stops the rest of its batch.
+
+    Checked, no bug: mission completion can't pay its rewards twice,
+    conquest renames handle a taken name, chat files and reactions are
+    for members only, login doesn't expose the password hash, and the
+    bot's dice limits (100 dice, 1000 faces) hold.
+
+[x] BUG: A DIE WITH A HUGE NUMBER BROKE THE ATTACK ON THE LIVE DATABASE
+    - '1d4+99999999999' (or a heal '-99999999999') was accepted: the total
+      didn't fit the battle's HP / roll numbers on PostgreSQL and the
+      attack failed with a database error. Plain numbers in a roll now go
+      up to 100000, in the app and in !dados add.
+
+[x] BUG: !dados add REFUSED HEALING DICE
+    - '!dados add Raiva cura -1d4' said "write the roll like 2d6", though
+      the app plays a negative die as healing. The bot accepts it now; the
+      README explains healing dice.
+
+    Re-ran every fuzzer with new seeds (battle, attacks, targeting engine,
+    operations, fichas, messenger, soundboard, webhooks, API): nothing
+    new. (Their setup needed the GM to link Discord now.) Checked, no bug:
+    migration 27 on PostgreSQL, two PCs migrating at once (locked), the
+    soundboard when the bot is offline, ficha saves from the app and the
+    bot don't overwrite each other.
+
+[x] BUG: MESSENGER SHOWED THE NEWEST UNREAD TIME AS RAW TEXT
+    - A contact with unread messages showed "3 NEW // 2026-11-18T06:12:00-
+      03:00" (the sender's own clock) instead of "09:12" like LAST MESSAGE.
+      Now it is shown in your own time.
+    - Both times picked the "latest" message by comparing local times as
+      text: in a Brazil-Florida chat an older message could win. They use
+      the newest message now. Reactions are stamped in UTC, so a new one
+      always counts as new.
+    - The GM's AUDIT LOG had the same problem (entries from PCs in other
+      time zones out of order): it lists the newest entry first now.
+
+[x] BUG: THE LAST TWO INITIATIVE ROLLS AT ONCE LEFT THE BATTLE WAITING
+    - On the live database, two players rolling at the same moment each
+      saw the other still waiting, so nobody started round 1 (only ROLL
+      MISSING got it going). Rolls, ROLL MISSING and moves now go one at a
+      time per battle, like NEXT TURN already did. Moves had the same race:
+      two pins could end up on the same free cell.
+    - Same for VIDA / FV / conditions: an enemy's hit and the player's own
+      -1 VIDA at the same moment kept only one of them (each read the old
+      value). Every change to a pin now holds its battle while it reads
+      and writes; the GM's quick +/- HP no longer reads in one step and
+      writes in another.
+
+[x] BUG: SHRINKING A BATTLE MAP STACKED PINS ON THE EDGE
+    - Pins past the new edge were all clamped to it: two of them (or one
+      and a pin already there) shared a cell, or stood on a wall. They now
+      go to the nearest free cell.
+
+[x] BUG: A MOON OPERATOR JOINING LATE GOT NO BP
+    - START OPERATION gives MOON 1 BP like any player (on purpose); an
+      approved join request gave it none, which also gave it away. Same
+      rule now: only ADMIN plays without BP.
+
+[x] BUG: "REMEMBER ME" LEFT THE PREVIOUS ACCOUNT'S PASSWORD ON A SHARED PC
+    - Alice remembered; Bob logged in on the same PC without ticking it:
+      the app stopped remembering Alice but her password stayed in Windows
+      Credential Manager (deleting Bob's, which didn't exist, failed and
+      skipped hers). Both are removed now.
+
+[x] NEW: RESEARCH IS A SKILL TREE (asked for)
+    - One tree at a time (tabs with progress, READY count, a star when
+      complete), nodes lit / pulsing / in the lab / locked, data flowing
+      into what you can start, a burst when a research finishes. Double-
+      click a glowing node to start it. Header: DATA, the lab, a cosmetic
+      lab rank. Details: perk, requirements (with why not), what it unlocks.
+
+[x] BUG: THE OPEN RESEARCH PAGE NEVER UPDATED BY ITSELF
+    - When the GM closed an operation and a research finished, the page
+      kept showing it running (and its children locked) until REFRESH. A
+      new notification now reloads it while it is on screen (and the burst
+      plays).
+
+[x] BUG: GM-EDITED RESEARCH NAMES AND !sb COLLECTION NAMES SHOWN AS HTML
+    - A name like "<b>x</b>" was drawn as formatting in the research
+      tooltip / details and the soundboard title. Shown as typed now.
+
+    Re-ran the UI smoke tests (every page as GM and player, a live battle,
+    the map, the console) and the bot smoke test: no new problems.
+
+[x] BUG: A CLEARANCE-4 MANAGER COULD RAISE THEIR OWN CREDIT GRADE
+    - Account managers (clearance 4) are limited to their own clearance, but
+      not for credit grade: they could edit their own account to
+      SUPERINTENDENTE (the whole Arsenal) or create higher-grade accounts.
+      They now give grades only up to their own (the GM still gives any);
+      an agent's current higher grade can stay unchanged. The account
+      dialogs only offer the grades you may give.
+
+[x] BUG: A PAID MANUAL RECON FOUND NOTHING IF ITS TEMPLATE WAS DELETED
+    - Manual recon (1 BP) creates its mission at the next operation from the
+      template stored on the operation. If the GM deleted that template in
+      between, nothing was created. It now uses another free template, like
+      when no template was stored.
+
+[x] BUG: SOME TEMPLATE BODIES BROKE DOCUMENT CREATION
+    - Bodies were filled with Python's str.format: literal text like
+      "{Status: OK}" made every document of that template fail, and
+      "{title.x}" crashed the form (closing it and losing what the player
+      typed). Only {field} placeholders are filled now; other braces stay
+      as written ({{ and }} still mean one brace).
+
+    Re-ran the operations fuzzer (2 new seeds): 0 problems.
+
+[x] BUG: THE AUDIT LOG SHOWED TITLES OF DOCUMENTS YOU CAN'T OPEN
+    - Clearance 3 opens the AUDIT LOG; it listed "DOCUMENT_CREATE /
+      DOCUMENT_EDIT ... title=..." for clearance-5 documents and for other
+      divisions' documents, though READ won't even confirm they exist.
+      Those entries now show "document #- // details classified" unless you
+      could open the document (the GM still sees everything).
+
+[x] BUG (old Tk interface only): A DROPPED CONNECTION SHOWED AN ATTRIBUTEERROR
+    - The database error handler did None.startswith(...) on errors the
+      client raises itself (sqlstate None), hiding the real "connection
+      lost" error. The Qt app never reached that line; fixed anyway.
+
+    Checked, no bug: battle map images are scaled and re-encoded before
+    upload, map editing (plots, colours, delete), group / squad chat leave
+    and delete, MOON in the operations log (shown like any player, as in
+    the roster).
+
+[x] BUG: DELETING YOUR MAIN FICHA LEFT YOU WITHOUT ONE
+    - In the app and with !ficha deletar: the owner's other fichas kept no
+      star, so !ficha / !stats / !dados without a name answered "Você não
+      tem ficha principal definida". The owner's oldest other ficha becomes
+      the main one now (like when a ficha changes owner).
+
+[x] BUG: ★ PRINCIPAL ON A FICHA WITHOUT AN OWNER DID NOTHING
+    - "Main" is per Discord owner; on the GM's own unowned fichas the button
+      silently did nothing. It now says the ficha has no Discord owner.
+
+    Checked, no bug: !equipamentos matches the app (60 characters, at most
+    2 apetrechos), !ficha criar makes your first ficha the main one, ficha
+    import / export. Fichas fuzzer (new seed): 0 problems.
+
+[x] BUG: ADDING / REMOVING A CONDITION COULD STILL LOSE A CHANGE
+    - They read the pin's conditions in one database step and wrote them in
+      another, so the battle lock added earlier didn't cover them: a
+      condition added while NEXT TURN ticked conditions down (or from two
+      GM screens) could be lost. Now one step, under the lock.
+
+    Checked, no bug: deleting / editing a condition type (pins keep their
+    copy), every other battle change reads and writes in one step. Battle
+    fuzzer (new seed): 0 problems.
+
+[x] BUG: A SQUAD'S JOIN REQUESTS GOT STUCK WHEN ITS CREATOR LEFT
+    - Only the squad's creator could review join requests: with the creator
+      disabled (or no longer leading), nobody could ever answer them. The
+      squad's current leader and the GM can review them too now.
+
+[x] BUG: A CHAT MESSAGE COULD SHOW AS FORMATTING IN NOTIFICATIONS
+    - Notification bodies quote other players' messages: '<h1>oi</h1>'
+      was drawn as a big heading in the NOTIFICATIONS panel. Shown as typed
+      now. Swept every other label fed with variable text: the rest only
+      show GM / account text or are already plain.
+
+    Checked, no bug: custom themes (built-in names protected, deleting the
+    one in use falls back to Classic Green), join request lists (plain,
+    unique ids).
+
+[x] NEW: NOTIFICATIONS REDESIGNED (asked for: "too difficult to read")
+    - Cards grouped by day, an icon and colour per kind, bold unread ones
+      with a stripe and a dot, short times, ALL / UNREAD filters, the
+      message in a readable box, a button to the right page. Opening an
+      unread one marks it read. The Overview preview uses the same cards.
+
+[x] BUG: THE OPEN NOTIFICATION KEPT THE OLD THEME'S COLOURS
+    - Changing the theme repainted the cards but not the details box until
+      another notification was picked. It follows the theme now.
+
+[?] IDEA: a disabled account can't be re-enabled from the app (only a
+    new account). Tell me if you want a RE-ENABLE button.
+
+[x] BUG: INPUT LIMITS THAT DIDN'T MATCH THE RULES
+    - Operation settings: "FV regained each turn" is on/off (0 or 1) but
+      its box went to 1000, so 2 gave an error. Now 0-1.
+    - GM balance adjustment allowed +-1,000,000,000: twice that overflowed
+      the balance on the live database (raw "integer out of range").
+      Capped at 1,000,000 a time, like mission rewards.
+    - The pin editor's HP went down to -999 and was stored (an unlinked
+      enemy showed -12/20); every other HP change stops at 0. Now 0 too.
+
+[x] BUG: NO LENGTH LIMIT ON NAMES PLAYERS TYPE
+    - A pasted wall of text was accepted as a group chat name (shown in
+      every member's contact list and chat header), and as a squad name,
+      operation name, plot name, enemy name or join-request message. Limits
+      now: group / squad 60, plot 100, enemy 80, operation 120, request 500
+      (fichas were already 40, pins 40, messages 4000).
+
+[x] BUG: RECON ON A PLOT WHOSE MISSION JUST RELOCATED THERE CRASHED
+    - A mission that relocated to a plot this operation stays hidden from
+      recon until the next one; recon then tried to create a 2nd mission on
+      the same plot and the player got a raw "UNIQUE constraint failed"
+      error. It now says it found nothing new there this operation. (Found
+      by the operations fuzzer: it only happens when the relocation dice
+      land on that plot.)
+
+[x] BUG: +1 VIDA ON THE FICHAS PAGE THREW AWAY UNSAVED EDITS
+    - The VIDA / FV buttons save at once and reload the page; the reload
+      refilled the whole editor, so attribute / dice / equipment changes
+      not saved yet were silently lost. Unsaved edits on that ficha now
+      stay; only the VIDA / FV bars update.
+
+    Wide fuzz (operations x24, battle / fichas / messenger x8, new seeds):
+    0 problems. API fuzz: only made-up ids (no such user / document).
+
+HOW I CHECKED (10.12.0): 462 tests (10.13: 518 incl. all 75 perks + fuzzers fichas x13, battle x18, reactions x11, map editor x7, the older 11 once; bot smoke; build). Also checked, no bug: the battle
 session (a late result for another battle is ignored), the map details
 panel and documents (other people's text is escaped / plain), the standard
 loadout (re-equipping buys through the normal checks), the bot's
@@ -365,7 +1138,8 @@ broken values + 3,000 broken conditions: no crash (was 19 kinds). Engine fuzz: 1
 random abilities, every tile: a blue tile is never refused, nothing hits
 the caster or a defeated pin, nothing lands outside the map or on a wall.
 
-No database change in 10.11.1.
+DATABASE NOTE (10.12.0): adds migration 27 (discord_link_codes). Older apps refuse
+a database at 27, so every PC needs 10.12.0.
 
 
 DATABASE NOTE (10.11.0): adds migration 26 (player requests get a kind:
@@ -957,8 +1731,11 @@ attack area, "4 of 5 blocks left", conditions editor, fichas columns. Ran
 the new bot commands offline on a copy of the bot folder.
 
 NOT DONE / FOR YOU
-[ ] Close LSH.exe, run build.bat (10.11.1), install LSH-Setup.exe on every PC;
-    open it on the host first (migration 26), THEN restart the bot.
+[ ] Close LSH.exe, run build.bat (10.12.0), install LSH-Setup.exe on every PC;
+    open it on the host first (migrations 26 and 27), THEN restart the bot.
+[ ] Discord linking: each player presses PREFERENCES > LINK DISCORD and
+    types !vincular CODE on Discord. Check the existing links once in
+    FICHAS > LINK DISCORD OWNERS (links made before this stay).
 [ ] Open each ficha's attacks (FICHAS > ATTACK) and check the converted
     ones, then try a battle: aim, cast, a zone, a trap and a barrier.
 [ ] Try the SOUNDBOARD page with the bot running: PLAY, STOP, then start

@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 import os
+import queue
 import threading
+import time
 from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
@@ -199,11 +201,51 @@ def build_payload(event, mission):
     return build_payloads(event, mission)[0]
 
 
+RATE_LIMIT_RETRIES = 3
+RATE_LIMIT_MAX_WAIT = 30.0
+
+
+def _seconds(value, default=1.0):
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return default
+    return seconds if seconds == seconds else default   # NaN
+
+
+def _retry_after(error):
+    """How long Discord asked us to wait after an HTTP 429."""
+    headers = getattr(error, "headers", None) or {}
+    wait = _seconds(headers.get("Retry-After"), None) if hasattr(headers, "get") else None
+    if wait is None:
+        try:
+            wait = _seconds(json.loads(error.read().decode("utf-8") or "{}").get("retry_after"), 1.0)
+        except (OSError, ValueError, AttributeError, TypeError):
+            wait = 1.0
+    return min(max(wait, 0.5), RATE_LIMIT_MAX_WAIT)
+
+
 def _post(url, payload):
+    """Discord lets a webhook post about 5 messages every 2 seconds. A batch
+    of battle events (an area attack hitting several pins) went over it: the
+    6th message got HTTP 429 and every event after it was lost. Now we wait
+    when Discord says the bucket is empty, and retry after a 429."""
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    request = Request(url, data=body, headers={"Content-Type": "application/json", "User-Agent": "LSH-Data-Bank/10"}, method="POST")
-    with urlopen(request, timeout=8) as response:
-        return response.status
+    for attempt in range(RATE_LIMIT_RETRIES + 1):
+        request = Request(url, data=body, headers={"Content-Type": "application/json", "User-Agent": "LSH-Data-Bank/10"}, method="POST")
+        try:
+            with urlopen(request, timeout=8) as response:
+                headers = getattr(response, "headers", None) or {}
+                if hasattr(headers, "get") and str(headers.get("X-RateLimit-Remaining", "")).strip() == "0":
+                    time.sleep(min(max(_seconds(headers.get("X-RateLimit-Reset-After"), 1.0), 0.0),
+                                   RATE_LIMIT_MAX_WAIT))
+                return response.status
+        except HTTPError as error:
+            if error.code != 429 or attempt == RATE_LIMIT_RETRIES:
+                raise
+            wait = _retry_after(error)
+            error.close()
+            time.sleep(wait)
 
 
 def build_developer_payload(event, mission):
@@ -227,23 +269,43 @@ def build_developer_payload(event, mission):
                         "description": description[:4000], "color": 0x54DDF5}]}
 
 
+_OUTBOX = queue.Queue()
+_WORKER = None
+_WORKER_LOCK = threading.Lock()
+
+
+def _enqueue(url, payloads, on_error=None):
+    """Post ``payloads`` to ``url`` in the background, after everything queued
+    before them (one sender, so messages keep their order)."""
+    global _WORKER
+    _OUTBOX.put((url, list(payloads), on_error))
+    with _WORKER_LOCK:
+        if _WORKER is None or not _WORKER.is_alive():
+            _WORKER = threading.Thread(target=_drain_outbox, daemon=True, name="LSH-Discord-Webhooks")
+            _WORKER.start()
+
+
+def _drain_outbox():
+    while True:
+        url, payloads, on_error = _OUTBOX.get()
+        try:
+            _safe_post_batch(url, payloads, on_error)
+        except Exception:   # never let one bad message stop every later post
+            pass
+        finally:
+            _OUTBOX.task_done()
+
+
 def send_webhook(event, mission, url=None, channel="missions", on_error=None):
     explicit_url = bool(url)
     url = (url or get_webhook_url(channel)).strip()
     if not url: return False
     payloads = [build_developer_payload(event, mission)] if channel == "developer" else build_payloads(event, mission)
-    threading.Thread(
-        target=_safe_post_batch, args=(url, payloads, on_error),
-        daemon=True, name="LSH-Discord-Webhook-Batch",
-    ).start()
+    _enqueue(url, payloads, on_error)
     if not explicit_url and channel == "missions":
         dev_url = get_webhook_url("developer")
         if dev_url and dev_url != url:
-            dev_payload = build_developer_payload(event, mission)
-            threading.Thread(
-                target=_safe_post, args=(dev_url, dev_payload, on_error),
-                daemon=True, name="LSH-Discord-Dev-Webhook",
-            ).start()
+            _enqueue(dev_url, [build_developer_payload(event, mission)], on_error)
     return True
 
 
@@ -251,12 +313,6 @@ def _report_webhook_error(on_error, error):
     if on_error:
         status = getattr(error, "code", None)
         on_error(f"HTTP {status}" if status else type(error).__name__)
-
-
-def _safe_post(url, payload, on_error=None):
-    try: _post(url, _clamp(payload))
-    except (URLError, HTTPError, OSError, ValueError) as error:
-        _report_webhook_error(on_error, error)
 
 
 def _clamp(payload):
@@ -276,11 +332,17 @@ def _clamp(payload):
 
 
 def _safe_post_batch(url, payloads, on_error=None):
-    """Post chunks sequentially so mission announcements stay in order."""
+    """Post chunks sequentially so mission announcements stay in order. A
+    message Discord refuses (HTTP 400) is skipped and the rest still go; a
+    webhook that is gone or a network failure stops the batch."""
     for payload in payloads:
         try:
             _post(url, _clamp(payload))
-        except (URLError, HTTPError, OSError, ValueError) as error:
+        except HTTPError as error:
+            _report_webhook_error(on_error, error)
+            if error.code != 400:
+                return
+        except (URLError, OSError, ValueError) as error:
             _report_webhook_error(on_error, error)
             return
 
@@ -330,10 +392,7 @@ def send_capture(plot_name, captured, on_error=None, plot_id=None):
     url = get_webhook_url("missions")
     if not url or not capture_posts_enabled():
         return False
-    threading.Thread(
-        target=_safe_post, args=(url, build_capture_payload(plot_name, captured, plot_id), on_error),
-        daemon=True, name="LSH-Discord-Capture",
-    ).start()
+    _enqueue(url, [build_capture_payload(plot_name, captured, plot_id)], on_error)
     return True
 
 
@@ -396,10 +455,23 @@ def build_battle_payload(event):
     elif kind == "DAMAGE":
         details = ", ".join(str(item) for item in data.get("details") or [])
         state = {"HURT": " · ferido", "DEFEATED": " · 💀 derrotado"}.get(str(data.get("state") or ""), "")
-        embed = {"description": (f"💥 **{data.get('name')}** acertou **{data.get('target')}** com "
-                                 f"**{data.get('label')}** ({data.get('expr')}): {details} → "
-                                 f"**{data.get('total')} de dano**{state}")[:4000],
-                 "color": 0xD03A3A}
+        try:
+            total = int(data.get("total") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        if total < 0:
+            # A healing die (negative amount): it used to say "-4 de dano".
+            embed = {"description": (f"💚 **{data.get('name')}** curou **{data.get('target')}** com "
+                                     f"**{data.get('label')}** ({data.get('expr')}): {details} → "
+                                     f"**+{-total} de VIDA**{state}")[:4000],
+                     "color": 0x45DB88}
+        else:
+            # Attack first, then damage.
+            hit = f"🎯 ACERTO **{data.get('acerto')}** → " if data.get("acerto") not in (None, "") else ""
+            embed = {"description": (f"{hit}💥 **{data.get('name')}** acertou **{data.get('target')}** com "
+                                     f"**{data.get('label')}** ({data.get('expr')}): {details} → "
+                                     f"**{data.get('total')} de dano**{state}")[:4000],
+                     "color": 0xD03A3A}
     elif kind == "DEFEATED":
         embed = {"description": f"💀 **{data.get('name')}** foi derrotado(a)!", "color": 0x6F7D74}
     elif kind == "CONDITION":
@@ -420,6 +492,51 @@ def build_battle_payload(event):
                                  f"({data.get('label')}): {details} → **{data.get('total')}** / {data.get('cd')} "
                                  f"· {verdict}")[:4000],
                  "color": 0x45DB88 if data.get("passed") else 0x95A5A6}
+    elif kind == "PERK":
+        note = f"\n_{data.get('note')}_" if data.get("note") else ""
+        embed = {"description": (f"✨ **{data.get('name')}** usou **{data.get('perk')}** (aprovado pelo mestre)"
+                                 f"\n{data.get('effect') or ''}{note}")[:4000],
+                 "color": 0xA66EF0}
+    elif kind == "REACT":
+        ping = _mention(data)
+        if ping:
+            content = ping
+            mentions = [str(data.get("mention"))]
+        embed = {"description": (f"⚔️ **{data.get('name')}** ataca **{data.get('target')}**"
+                                 + (f" com **{data.get('label')}**" if data.get("label") else "")
+                                 + f" — ACERTO **{data.get('acerto')}**\n"
+                                 "Reaja no LSH ou aqui: `!reagir esquiva`, `!reagir bloqueio`, "
+                                 "`!reagir contra <seu dado>` ou `!reagir nada`.")[:4000],
+                 "color": 0xF0A030}
+    elif kind == "REACTION":
+        icon = {"ESQUIVA": "💨", "BLOQUEIO": "🛡️", "CONTRA-ATAQUE": "🔁"}.get(str(data.get("reaction")), "😶")
+        if data.get("flanked"):
+            text = (f"{icon} **{data.get('name')}** está flanqueado(a) e perdeu a {data.get('chosen')} "
+                    f"contra **{data.get('attacker')}**")
+        elif data.get("reaction") == "NENHUMA":
+            text = f"😶 **{data.get('name')}** não reagiu a **{data.get('attacker')}**"
+        elif data.get("instinct"):
+            text = (f"⚡ **{data.get('name')}** — {data.get('reaction')} sem rolar (Reação Instintiva) contra "
+                    f"**{data.get('attacker')}**")
+        else:
+            verdict = "deu certo" if data.get("won") else "falhou"
+            text = (f"{icon} **{data.get('name')}** — {data.get('reaction')} **{data.get('value')}** contra "
+                    f"ACERTO **{data.get('acerto')}** de **{data.get('attacker')}**: {verdict}")
+        extras = [str(name) for name in data.get("perks") or [] if name != "Reação Instintiva"]
+        if data.get("second"):
+            extras.append("2ª reação (−2 FV)")
+        if extras:
+            text += " · " + " · ".join(f"✨ {item}" for item in extras)
+        try:
+            before, after = int(data.get("before") or 0), int(data.get("after") or 0)
+        except (TypeError, ValueError):
+            before = after = 0
+        if before > 0:
+            text += f" · dano {before} → **{after}**" if after != before else f" · dano **{before}**"
+        counter = data.get("counter") if isinstance(data.get("counter"), dict) else None
+        if counter:
+            text += f"\n🔁 revida com **{counter.get('label')}**: **{counter.get('total')}**"
+        embed = {"description": text[:4000], "color": 0x45DB88 if data.get("won") else 0x95A5A6}
     elif kind == "END":
         rounds = int(data.get("rounds") or 0)
         lines = [f"**{data.get('title', '')}** terminou" + (f" após {rounds} rodada(s)." if rounds else ".")]
@@ -446,11 +563,7 @@ def send_battle_events(events, on_error=None, url=None):
     url = (url or get_webhook_url("battle")).strip()
     if not url or not events:
         return False
-    payloads = [build_battle_payload(event) for event in events]
-    threading.Thread(
-        target=_safe_post_batch, args=(url, payloads, on_error),
-        daemon=True, name="LSH-Discord-Battle",
-    ).start()
+    _enqueue(url, [build_battle_payload(event) for event in events], on_error)
     return True
 
 

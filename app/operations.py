@@ -39,13 +39,32 @@ SETTING_LABELS = {
     "relocation_extreme_chance": "Relocation chance at EXTREME risk (%)",
     "government_interventions_per_operation": "Government interventions each operation",
     "fv_regen_per_turn": "Battle: FV regained each own turn, 1d2 + NÚCLEO/2 (1 = on, 0 = off)",
+    "attribute_max": "Fichas: highest value of every attribute (1 to 20)",
 }
+
+
+def setting_range(key):
+    """(lowest, highest) a campaign setting may be."""
+    if key.startswith("relocation_"):
+        return 0, 100
+    if key == "fv_regen_per_turn":
+        return 0, 1
+    if key == "attribute_max":
+        return 1, 20
+    return 0, 1000
 RISK_CHANCE_KEYS = {
     "LOW": "relocation_low_chance",
     "MEDIUM": "relocation_medium_chance",
     "HIGH": "relocation_high_chance",
     "EXTREME": "relocation_extreme_chance",
 }
+
+
+def _check_length(text, limit, what):
+    """Names show up in every member's lists, headers and Discord posts: a
+    pasted wall of text used to be accepted as a group / squad / plot name."""
+    if len(text) > limit:
+        raise ValueError(f"{what} can have at most {limit} characters.")
 
 
 def now_iso():
@@ -261,6 +280,10 @@ class OperationService:
             raise ValueError("Currency must be RESOURCES or DATA.")
         if amount == 0 or not reason or len(reason) > 500:
             raise ValueError("Enter a non-zero amount and a short reason.")
+        if abs(amount) > MAX_REWARD:
+            # (1,000,000,000 twice overflowed the balance column on the live
+            # database: a raw "integer out of range" error.)
+            raise ValueError(f"Adjust at most {MAX_REWARD:,} at a time.")
         column = "resources_balance" if currency == "RESOURCES" else "data_balance"
         with self.db.connect() as con:
             self._admin(con, actor_id)
@@ -718,6 +741,13 @@ class OperationService:
                     else str(plot.get("owner", "NEUTRAL")).upper()
                 )
                 plot["owner"] = plot.pop("visible_owner")
+                if not include_unrevealed:
+                    # Players get only what they may see: the true owner and
+                    # the Government intervention marker used to be sent too
+                    # (the OPERATIONS MAP window even printed "OWNER:
+                    # GOVERNMENT" for a plot shown as NEUTRAL).
+                    plot["actual_owner"] = plot["owner"]
+                    plot.pop("intervention_plot_id", None)
                 if plot["mission_id"] is None:
                     plot["mission"] = None
                 else:
@@ -768,6 +798,12 @@ class OperationService:
             raise ValueError("A plot cannot be linked as its own neighbor.")
         with self.db.connect() as con:
             self._admin(con, actor_id)
+            found = con.execute("SELECT COUNT(*) FROM map_plots WHERE id IN (?,?)",
+                                (plot_id, adjacent_plot_id)).fetchone()[0]
+            if linked and int(found) != 2:
+                # A plot deleted while the dialog was open: was a raw
+                # "FOREIGN KEY constraint failed".
+                raise ValueError("One of those plots no longer exists. Refresh the map.")
             for first, second in ((plot_id, adjacent_plot_id), (adjacent_plot_id, plot_id)):
                 if linked:
                     con.execute(
@@ -854,6 +890,7 @@ class OperationService:
         category = str(category or "ARMED").strip().upper()
         if not name:
             raise ValueError("Enemy name is required.")
+        _check_length(name, 80, "An enemy name")
         if category not in ("ARMED", "VEHICLE", "SUPERHUMAN", "OTHER"):
             raise ValueError("Choose a valid enemy category.")
         with self.db.connect() as con:
@@ -1073,9 +1110,12 @@ class OperationService:
         name = str(name).strip()
         if not name:
             raise ValueError("Plot name is required.")
+        _check_length(name, 100, "A plot name")
         polygon = normalize_polygon(points)
         with self.db.connect() as con:
             self._admin(con, actor_id)
+            if con.execute("SELECT 1 FROM map_plots WHERE LOWER(name)=LOWER(?)", (name,)).fetchone():
+                raise ValueError(f'A plot named "{name}" already exists. Names are case-insensitive.')
             cur = con.execute(
                 """INSERT INTO map_plots(name, polygon_json, created_by, updated_at)
                    VALUES(?,?,?,?) RETURNING id""",
@@ -1105,6 +1145,7 @@ class OperationService:
         color = str(custom_color).strip()
         if not name:
             raise ValueError("Plot name is required.")
+        _check_length(name, 100, "A plot name")
         if color and not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
             raise ValueError("Plot color must be a six-digit hex color (for example #FF69B4).")
         with self.db.connect() as con:
@@ -1248,6 +1289,7 @@ class OperationService:
 
     def create_squad(self, name, creator_id, member_ids, leader_id):
         name, creator_id, leader_id = str(name).strip(), int(creator_id), int(leader_id)
+        _check_length(name, 60, "A squad name")
         members = set(map(int, member_ids))
         with self.db.connect() as con:
             creator = con.execute(
@@ -1264,6 +1306,9 @@ class OperationService:
                 members.add(creator_id)
             if not name or not members or leader_id not in members:
                 raise ValueError("Choose a squad name, members, and a member as operations leader.")
+            if con.execute("SELECT 1 FROM operation_squads WHERE LOWER(name)=LOWER(?)", (name,)).fetchone():
+                # Was a raw database error ("UNIQUE constraint failed").
+                raise ValueError(f'A squad named "{name}" already exists.')
             placeholders = ",".join("?" for _ in members)
             active = con.execute(
                 f"SELECT id FROM users WHERE active=1 AND id IN ({placeholders})",
@@ -1296,12 +1341,16 @@ class OperationService:
         request_text = str(request_text).strip()
         if not request_text:
             raise ValueError("Write a short request message.")
+        _check_length(request_text, 500, "A request message")
         with self.db.connect() as con:
             actor = con.execute(
                 "SELECT active FROM users WHERE id=?", (int(user_id),)
             ).fetchone()
             if not actor or not actor["active"]:
                 raise PermissionError("An active account is required to request squad membership.")
+            if not con.execute("SELECT 1 FROM operation_squads WHERE id=?", (int(squad_id),)).fetchone():
+                # Deleted while the list was open: was a raw database error.
+                raise ValueError("That squad no longer exists.")
             if con.execute(
                 "SELECT 1 FROM operation_squad_members WHERE squad_id=? AND user_id=?",
                 (int(squad_id), int(user_id)),
@@ -1320,14 +1369,20 @@ class OperationService:
     def respond_squad_join(self, request_id, actor_id, approve):
         with self.db.connect() as con:
             request = con.execute(
-                """SELECT r.*,s.created_by AS reviewer FROM squad_join_requests r
+                """SELECT r.*,s.created_by AS reviewer,s.leader_id FROM squad_join_requests r
                    JOIN operation_squads s ON s.id=r.squad_id WHERE r.id=?""",
                 (int(request_id),),
             ).fetchone()
             if not request or request["status"] != "PENDING":
                 raise ValueError("Pending squad request not found.")
-            if int(request["reviewer"]) != int(actor_id):
-                raise PermissionError("Only the squad creator can review this request.")
+            actor = con.execute("SELECT role, active FROM users WHERE id=?", (int(actor_id),)).fetchone()
+            # The creator, the squad's current leader or the GM: with only the
+            # creator, a disabled creator left every request stuck forever.
+            if not actor or not actor["active"] or not (
+                    int(request["reviewer"]) == int(actor_id)
+                    or int(request["leader_id"] or 0) == int(actor_id)
+                    or is_admin_role(actor["role"])):
+                raise PermissionError("Only the squad creator, its leader or the GM can review this request.")
             con.execute(
                 "UPDATE squad_join_requests SET status=? WHERE id=?",
                 ("APPROVED" if approve else "REJECTED", int(request_id)),
@@ -1358,14 +1413,17 @@ class OperationService:
                    FROM squad_join_requests r
                    JOIN operation_squads s ON s.id=r.squad_id
                    JOIN users u ON u.id=r.user_id
-                   WHERE s.created_by=? AND r.status='PENDING' ORDER BY r.id""",
-                (int(actor_id),),
+                   WHERE r.status='PENDING' AND (s.created_by=? OR s.leader_id=? OR EXISTS (
+                       SELECT 1 FROM users me WHERE me.id=? AND UPPER(me.role) IN ('ADMIN','MOON')))
+                   ORDER BY r.id""",
+                (int(actor_id), int(actor_id), int(actor_id)),
             ).fetchall()
 
     def request_to_join_operation(self, operation_id, user_id, request_text):
         request_text = str(request_text).strip()
         if not request_text:
             raise ValueError("Write a short request message.")
+        _check_length(request_text, 500, "A request message")
         with self.db.connect() as con:
             actor = con.execute(
                 "SELECT active FROM users WHERE id=?", (int(user_id),)
@@ -1433,6 +1491,13 @@ class OperationService:
             ).fetchone()
             if not request:
                 raise ValueError("Pending operation request not found.")
+            operation = con.execute("SELECT status FROM operations WHERE id=?",
+                                    (int(request["operation_id"]),)).fetchone()
+            if approve and (not operation or operation["status"] != "ACTIVE"):
+                # A list left open after the close: the player got a seat in a
+                # closed operation and 1 BP that carried into the next one.
+                # (The request then drops off the list: it only shows active operations.)
+                raise ValueError("That operation has already closed.")
             con.execute(
                 "UPDATE operation_join_requests SET status=? WHERE id=?",
                 ("APPROVED" if approve else "REJECTED", int(request_id)),
@@ -1447,7 +1512,10 @@ class OperationService:
                 ).fetchone()
                 if not user or not user["active"]:
                     raise ValueError("That account is no longer active.")
-                receives_points = not is_admin_role(user["role"])
+                # Same rule as START OPERATION: only ADMIN plays without BP. MOON
+                # (the stealth operator) gets BP like a player; joining late used
+                # to give it none, which also gave it away.
+                receives_points = str(user["role"]).upper() != "ADMIN"
                 con.execute(
                     "INSERT INTO operation_attendees(operation_id,user_id,points_awarded) VALUES(?,?,?)",
                     (request["operation_id"], request["user_id"], int(receives_points)),
@@ -1493,6 +1561,7 @@ class OperationService:
         members = set(map(int, member_ids)) | {int(creator_id)}
         if not name or len(members) < 2:
             raise ValueError("A group needs a name and at least one other user.")
+        _check_length(name, 60, "A group name")
         with self.db.connect() as con:
             placeholders = ",".join("?" for _ in members)
             active = con.execute(
@@ -1639,8 +1708,8 @@ class OperationService:
                            JOIN users u ON u.id=other.user_id
                            WHERE other.conversation_id=c.id AND other.user_id<>?
                            ORDER BY other.user_id LIMIT 1) AS dm_user_id
-                          ,(SELECT MAX(m.created_at) FROM user_messages m
-                            WHERE m.conversation_id=c.id) AS last_message_at
+                          ,(SELECT m.created_at FROM user_messages m
+                            WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_message_at
                    FROM conversation_members mine
                    JOIN message_conversations c ON c.id=mine.conversation_id
                    WHERE mine.user_id=? ORDER BY c.id DESC""",
@@ -1746,9 +1815,12 @@ class OperationService:
 
     @staticmethod
     def _unread_summaries(con, user_id):
+        # The newest message is the highest id: MAX(created_at) compared the
+        # senders' local times as text, so in a Brazil-Florida chat it could
+        # pick an older message.
         rows = con.execute(
             """SELECT cm.conversation_id,COUNT(m.id) AS unread_count,
-                      MAX(m.created_at) AS latest_unread_at
+                      MAX(m.id) AS latest_unread_id
                FROM conversation_members cm
                LEFT JOIN conversation_read_state rs
                  ON rs.conversation_id=cm.conversation_id AND rs.user_id=cm.user_id
@@ -1760,10 +1832,17 @@ class OperationService:
                GROUP BY cm.conversation_id""",
             (int(user_id),),
         ).fetchall()
+        latest_ids = [int(row["latest_unread_id"]) for row in rows if row["latest_unread_id"]]
+        times = {}
+        if latest_ids:
+            placeholders = ",".join("?" for _ in latest_ids)
+            times = {int(row["id"]): row["created_at"] for row in con.execute(
+                f"SELECT id, created_at FROM user_messages WHERE id IN ({placeholders})", latest_ids,
+            ).fetchall()}
         return {
             int(row["conversation_id"]): {
                 "unread_count": int(row["unread_count"] or 0),
-                "latest_unread_at": row["latest_unread_at"],
+                "latest_unread_at": times.get(int(row["latest_unread_id"] or 0)),
             }
             for row in rows
         }
@@ -1944,9 +2023,11 @@ class OperationService:
                     (int(message_id), int(user_id), emoji),
                 )
             else:
+                # UTC: the reactions token compares these as text, and local
+                # offsets (Brazil vs Florida) made a new reaction look older.
                 con.execute(
                     "INSERT INTO message_reactions(message_id,user_id,emoji,created_at) VALUES(?,?,?,?)",
-                    (int(message_id), int(user_id), emoji, now_iso()),
+                    (int(message_id), int(user_id), emoji, datetime.now(timezone.utc).isoformat(timespec="seconds")),
                 )
             return self._reaction_summary(con, [message_id], user_id).get(int(message_id), [])
 
@@ -2079,6 +2160,7 @@ class OperationService:
         selected_squads = set(map(int, squad_ids))
         if not title:
             raise ValueError("Operation name is required.")
+        _check_length(title, 120, "The operation name")
         with self.db.connect() as con:
             self._admin(con, actor_id)
             if con.execute("SELECT 1 FROM operations WHERE status='ACTIVE'").fetchone():
@@ -2346,7 +2428,10 @@ class OperationService:
                 )
                 if previous_manual_template_id not in (None, 0) and previous_manual_template_id in bank_by_id:
                     deferred_template_id = previous_manual_template_id
-                elif previous_manual_template_id is None:
+                elif previous_manual_template_id != 0:
+                    # None, or the GM deleted / used the stored template since:
+                    # the recon was paid for, so it still finds a free mission
+                    # (a deleted template used to leave it with nothing).
                     deferred_candidates = [row for row in bank
                                            if int(row["id"]) != int(auto_mission_template_id or -1)]
                     if deferred_candidates:
@@ -2672,9 +2757,9 @@ class OperationService:
                 value = int(value)
             except (ValueError, TypeError) as exc:
                 raise ValueError(f"{SETTING_LABELS[key]} must be a whole number.") from exc
-            maximum = 100 if key.startswith("relocation_") else (1 if key == "fv_regen_per_turn" else 1000)
-            if value < 0 or value > maximum:
-                raise ValueError(f"{SETTING_LABELS[key]} must be between 0 and {maximum}.")
+            minimum, maximum = setting_range(key)
+            if value < minimum or value > maximum:
+                raise ValueError(f"{SETTING_LABELS[key]} must be between {minimum} and {maximum}.")
             values[key] = value
         with self.db.connect() as con:
             self._admin(con, actor_id)
@@ -2712,6 +2797,12 @@ class OperationService:
             for row in lsh_plots
         ):
             raise ValueError("Recon and territory actions are limited to plots next to LSH territory.")
+
+    def _lock_operation(self, con, operation_id):
+        """PostgreSQL: hold the operation row so 'once per operation' checks
+        can't both pass when two players act at the same moment."""
+        if getattr(self.db, "is_postgres", False):
+            con.execute("SELECT id FROM operations WHERE id=? FOR UPDATE", (int(operation_id),))
 
     def _require_participant(self, con, user_id):
         operation = con.execute(
@@ -2831,6 +2922,7 @@ class OperationService:
             plot = self._plot(con, plot_id)
             self._require_adjacent(con, plot)
             if manual:
+                self._lock_operation(con, operation_id)   # two players at once: one manual recon
                 if con.execute(
                     "SELECT 1 FROM operation_actions WHERE operation_id=? AND action='MANUAL_RECON' LIMIT 1",
                     (operation_id,),
@@ -2864,6 +2956,12 @@ class OperationService:
                        AND (last_relocation_operation_id IS NULL OR last_relocation_operation_id<>?)""",
                     (plot["id"], operation_id),
                 ).fetchone()
+            if mission is None and not manual and con.execute(
+                    "SELECT 1 FROM map_missions WHERE plot_id=? AND active=1", (plot["id"],)).fetchone():
+                # Its mission relocated here this operation (hidden until the
+                # next one): recon used to create a 2nd mission on the plot and
+                # failed with a raw "UNIQUE constraint" error.
+                raise ValueError("Recon found nothing new on this plot this operation. Try again next operation.")
             if mission is None and not manual:
                 templates = con.execute("""SELECT b.* FROM operation_mission_bank b
                     WHERE b.archived_at IS NULL
@@ -2958,6 +3056,14 @@ class OperationService:
             plot_ids = sorted({int(row["id"]) for row in rows})
             if not plot_ids:
                 raise ValueError(f"No {faction.lower()} plots exist to reveal.")
+            self._lock_operation(con, operation_id)
+            known = {int(row["plot_id"]) for row in con.execute(
+                "SELECT plot_id FROM map_plot_intel WHERE operation_id=? AND owner_at_recon=?",
+                (operation_id, faction),
+            ).fetchall()}
+            if set(plot_ids) <= known:
+                # It used to charge 1 BP again for revealing nothing new.
+                raise ValueError(f"Every {faction.lower()} plot is already revealed this operation.")
             settings = self._settings(con)
             cost = 1  # Faction-wide recon is one action and costs one BP.
             details = f"faction={faction}; plots_revealed={len(plot_ids)}"

@@ -65,7 +65,7 @@ class BattleRulesTests(unittest.TestCase):
         self.gm = self.db.create_user("gm", "GM", "secure-password-123", rank="AGENTE", role="ADMIN", clearance=5)
         self.raiva = self.db.create_user("raiva", "Raiva", "secure-password-456", rank="AGENTE")
         self.sheets = SheetService(self.db)
-        self.sheets.set_discord_id(self.raiva, "566326788955832331", self.raiva)
+        self.sheets.set_discord_id(self.raiva, "566326788955832331", self.gm)
         self.sheets.import_fichas({
             "Raiva": {"dono": 566326788955832331, "principal": True,
                       "atributos": {"vigor": 5, "tecnica": 2, "mente": 4, "nucleo": 5},
@@ -97,7 +97,7 @@ class BattleRulesTests(unittest.TestCase):
         return next(p for p in state["pins"] if p["id"] == pin_id)
 
     def test_attack_range_is_checked_for_players(self):
-        pin, enemy = self.live(3, 2, 1)
+        pin, enemy = self.live(10, 3, 10, 2, 1)            # every hit: ACERTO first, then DANO
         faca = self.pin(pin, self.raiva)["attacks"]["faca"]
         self.assertEqual((faca["tipo"], faca["alcance"]), ("PROJETIL", 1))
         roll = self.battle.damage_roll(pin, "faca", enemy, self.raiva)     # adjacent: in range
@@ -109,7 +109,7 @@ class BattleRulesTests(unittest.TestCase):
         self.assertEqual((far["pending"], far["total"]), (True, 3))
 
     def test_gm_denies_or_changes_the_damage(self):
-        pin, enemy = self.live(3, 4)
+        pin, enemy = self.live(10, 3, 10, 4)               # ACERTO, damage, ACERTO, damage
         first = self.battle.damage_roll(pin, "faca", enemy, self.raiva)    # 3
         second = self.battle.damage_roll(pin, "faca", enemy, self.raiva)   # 4
         self.assertIsNone(self.battle.resolve_damage_request(first["request_id"], False, self.gm))
@@ -121,7 +121,7 @@ class BattleRulesTests(unittest.TestCase):
         self.assertEqual(self.battle.session_state(self.session, self.gm)["requests"], [])
 
     def test_gm_damage_applies_at_once_and_end_battle_drops_pending(self):
-        pin, enemy = self.live(2, 1)
+        pin, enemy = self.live(10, 2, 10, 1)               # the GM's hit rolls its ACERTO first too
         self.assertEqual(self.battle.damage_roll(pin, "faca", enemy, self.gm)["state"], "HURT")
         self.assertEqual(self.pin(enemy)["hp"], 18)
         self.battle.damage_roll(pin, "faca", enemy, self.raiva)
@@ -130,7 +130,9 @@ class BattleRulesTests(unittest.TestCase):
         self.assertEqual(self.battle.pending_requests(self.gm), [])
 
     def test_movement_comes_from_the_ficha(self):
-        self.sheets.update_sheet(self.sheet_id, self.raiva, movement=3)
+        with self.assertRaisesRegex(PermissionError, "only the GM"):          # 3 + (5 + 2) // 2 = 6
+            self.sheets.update_sheet(self.sheet_id, self.raiva, movement=3)
+        self.sheets.update_sheet(self.sheet_id, self.gm, movement=3)        # bonus -3
         pin, _enemy = self.live()
         self.assertEqual((self.pin(pin)["move_speed"], self.pin(pin)["move_left"]), (3, 3))
         self.battle.move_pin(pin, 0, 2, self.raiva)
@@ -138,9 +140,10 @@ class BattleRulesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "1 of 3 blocks"):
             self.battle.move_pin(pin, 0, 4, self.raiva)
         self.battle.set_move_speed(pin, 4, self.gm)                        # GM: stored in the ficha
-        self.assertEqual(self.sheets.get_sheet(self.sheet_id, self.gm)["data"]["movimento"], 4)
+        data = self.sheets.get_sheet(self.sheet_id, self.gm)["data"]
+        self.assertEqual((data["movimento"], data["movimento_bonus"]), (4, -2))
         with self.assertRaises(ValueError):
-            self.sheets.update_sheet(self.sheet_id, self.raiva, movement=99)
+            self.sheets.update_sheet(self.sheet_id, self.gm, movement=99)
 
     def test_custom_condition_deals_damage_and_ends_on_a_save(self):
         # dice after initiative: auto save 5 (fail), damage 1d4 = 3, manual save 18 (pass)

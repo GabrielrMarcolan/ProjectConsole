@@ -172,23 +172,29 @@ def save_remembered_login(username, password, remember):
         import keyring
     except ImportError as exc:
         raise ValueError("Credential Manager support is missing; reinstall the LSH application.") from exc
+    def forget(name):
+        if not name:
+            return
+        try:
+            keyring.delete_password(LOGIN_KEYRING_SERVICE, name)
+        except keyring.errors.PasswordDeleteError:
+            pass   # nothing was stored for it
+
+    # Exact comparison on purpose: keyring matches the stored user name
+    # exactly, so 'Alice' saved earlier is a separate entry from 'alice'.
+    other_previous = bool(previous_username) and previous_username != username
     try:
         if remember:
             keyring.set_password(LOGIN_KEYRING_SERVICE, username, password)
-            if previous_username and previous_username != username:
-                try:
-                    keyring.delete_password(LOGIN_KEYRING_SERVICE, previous_username)
-                except keyring.errors.PasswordDeleteError:
-                    pass
-        elif username:
-            keyring.delete_password(LOGIN_KEYRING_SERVICE, username)
-        if not remember and previous_username and previous_username != username:
-            try:
-                keyring.delete_password(LOGIN_KEYRING_SERVICE, previous_username)
-            except keyring.errors.PasswordDeleteError:
-                pass
-    except keyring.errors.PasswordDeleteError:
-        pass
+            if other_previous:
+                forget(previous_username)
+        else:
+            # Each one on its own: when this user had nothing stored, the
+            # failed delete used to skip the previous account's, so Alice's
+            # password stayed on a shared PC after Bob logged in unticked.
+            forget(username)
+            if other_previous:
+                forget(previous_username)
     except keyring.errors.KeyringError as exc:
         raise ValueError("Windows Credential Manager could not save the remembered login.") from exc
     save_app_preferences(

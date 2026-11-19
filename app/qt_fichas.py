@@ -20,15 +20,17 @@ from PySide6.QtWidgets import (
 try:
     from .database import is_admin_role
     from .fichas import (
-        ATTRIBUTES, ATTRIBUTE_LABELS, DEFAULT_MOVEMENT, EQUIPMENT_SLOTS, MAX_MOVEMENT, MODES, POWERS,
-        SLOT_LABELS, attack_text, clean_attack, clean_fv_cost,
+        ATTRIBUTES, ATTRIBUTE_LABELS, DEFAULT_ATTRIBUTE_MAX, EQUIPMENT_SLOTS,
+        MAX_MOVEMENT, MAX_MOVEMENT_BONUS, MODES, POWERS, SLOT_LABELS, attack_text, base_movement,
+        clean_attack, clean_fv_cost, ficha_rules, normalize_ficha, ATTACK_CATEGORIES, DEFAULT_ACERTO, clean_acerto,
     )
     from .qt_targeting import AttackDialog
 except ImportError:
     from database import is_admin_role
     from fichas import (
-        ATTRIBUTES, ATTRIBUTE_LABELS, DEFAULT_MOVEMENT, EQUIPMENT_SLOTS, MAX_MOVEMENT, MODES, POWERS,
-        SLOT_LABELS, attack_text, clean_attack, clean_fv_cost,
+        ATTRIBUTES, ATTRIBUTE_LABELS, DEFAULT_ATTRIBUTE_MAX, EQUIPMENT_SLOTS,
+        MAX_MOVEMENT, MAX_MOVEMENT_BONUS, MODES, POWERS, SLOT_LABELS, attack_text, base_movement,
+        clean_attack, clean_fv_cost, ficha_rules, normalize_ficha, ATTACK_CATEGORIES, DEFAULT_ACERTO, clean_acerto,
     )
     from qt_targeting import AttackDialog
 
@@ -167,7 +169,7 @@ class FichasView(QWidget):
         for row, attr in enumerate(ATTRIBUTES, start=1):
             attrs_layout.addWidget(QLabel(ATTRIBUTE_LABELS[attr]), row, 0)
             spin = QSpinBox()
-            spin.setRange(0, 20)
+            spin.setRange(0, DEFAULT_ATTRIBUTE_MAX)
             spin.setMaximumWidth(90)
             spin.valueChanged.connect(self._mark_dirty)
             attrs_layout.addWidget(spin, row, 1)
@@ -182,12 +184,19 @@ class FichasView(QWidget):
             self.attr_spins[attr], self.attr_modes[attr], self.attr_roll[attr] = spin, mode, roll
         attrs_layout.addWidget(QLabel("MOVIMENTO"), len(ATTRIBUTES) + 1, 0)
         self.movement_spin = QSpinBox()
-        self.movement_spin.setRange(0, MAX_MOVEMENT)
-        self.movement_spin.setSuffix(" blocos")
+        self.movement_spin.setRange(-MAX_MOVEMENT, MAX_MOVEMENT_BONUS)
+        self.movement_spin.setPrefix("bônus ")
         self.movement_spin.setMaximumWidth(120)
-        self.movement_spin.setToolTip("Blocks this character walks per turn in a battle (default 5)")
+        self.movement_spin.setToolTip("GM only: blocks added to (or taken from) 3 + (VIGOR + TÉCNICA) / 2")
         self.movement_spin.valueChanged.connect(self._mark_dirty)
         attrs_layout.addWidget(self.movement_spin, len(ATTRIBUTES) + 1, 1)
+        self.movement_label = QLabel("")
+        self.movement_label.setObjectName("muted")
+        attrs_layout.addWidget(self.movement_label, len(ATTRIBUTES) + 1, 2, 1, 3)
+        self.limit_label = QLabel("")
+        self.limit_label.setObjectName("muted")
+        self.limit_label.setWordWrap(True)
+        attrs_layout.addWidget(self.limit_label, len(ATTRIBUTES) + 2, 0, 1, 5)
         attrs_layout.setColumnStretch(4, 1)
         detail.addWidget(attrs)
 
@@ -201,7 +210,7 @@ class FichasView(QWidget):
         for index, power in enumerate(POWERS):
             powers_layout.addWidget(QLabel(POWER_LABELS[power]), 1 + index // 2, (index % 2) * 2)
             spin = QSpinBox()
-            spin.setRange(0, 20)
+            spin.setRange(0, 3)
             spin.setMaximumWidth(90)
             spin.valueChanged.connect(self._mark_dirty)
             spin.valueChanged.connect(self._update_power_title)
@@ -235,22 +244,32 @@ class FichasView(QWidget):
         dice = QFrame()
         dice.setObjectName("fichaCard")
         dice_layout = QVBoxLayout(dice)
-        dice_title = QLabel("DADOS CUSTOM  ·  ex: 2d3, 5d3+5 (!dados add)")
+        dice_title = QLabel("DADOS CUSTOM  ·  ex: 2d3, 5d3+5, 1d2+VIGOR, NÚCLEOd4, 1d6+MENTE/2 (!dados add)")
         dice_title.setObjectName("fichaSection")
         dice_layout.addWidget(dice_title)
         dice_hint = QLabel(
-            "ATTACK (optional): click it to make the die an ability aimed on the battle map — it starts at "
-            "the player's pin; pick its type (projectile, beam, cone, ground area, chain, placement), range, "
-            "trajectory, area, collision and how long it stays, and try it on the practice map. FV COST "
-            "(optional): a number (3) or dice (1d4) of FORÇA DE VONTADE paid each time it is used in a battle."
+            "Each die reads attack first, then damage: TYPE (FÍSICO, ARMA or PODER; power and weapon research "
+            "use it), ACERTO (the roll to hit, default 1d20; use the attack's attribute: a punch 1d20+VIGOR, a "
+            "power 1d20+NÚCLEO, a gun 1d20+TÉCNICA; the one hit may dodge, block or counter against it), then "
+            "DANO (the damage roll; a negative one like -1d4 heals). ATTACK (optional): click it to make the die "
+            "an ability aimed on the battle map (projectile, beam, cone, ground area, chain, placement; range, "
+            "trajectory, area, collision, how long it stays) and try it on the practice map. FV COST (optional): "
+            "3, 1d4 or 1+MENTE/2 of FORÇA DE VONTADE paid each time it is used in a battle. Attribute names "
+            "(VIGOR, TÉCNICA, MENTE, NÚCLEO) in any formula become this ficha's values: 1d2+VIGOR with VIGOR 3 "
+            "rolls 1d2+3."
         )
         dice_hint.setObjectName("muted")
         dice_hint.setWordWrap(True)
         dice_layout.addWidget(dice_hint)
-        self.dice_table = QTableWidget(0, 5)
-        self.dice_table.setHorizontalHeaderLabels(["NAME", "DICE", "MODE", "ATTACK", "FV COST"])
+        self.dice_table = QTableWidget(0, 7)
+        self.dice_table.setHorizontalHeaderLabels(["NAME", "DANO", "MODE", "ATTACK", "FV COST", "ACERTO", "TYPE"])
         self.dice_table.verticalHeader().hide()
         self.dice_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        # Attack first, then damage: NAME, TYPE, ACERTO, DANO, MODE, ATTACK, FV COST
+        # (only the visual order; the columns keep their numbers in the code).
+        header = self.dice_table.horizontalHeader()
+        for position, column in enumerate((0, 6, 5, 1, 2, 3, 4)):
+            header.moveSection(header.visualIndex(column), position)
         self.dice_table.setMinimumHeight(110)
         self.dice_table.itemChanged.connect(self._mark_dirty)
         dice_layout.addWidget(self.dice_table)
@@ -307,20 +326,23 @@ class FichasView(QWidget):
             me = main.db.connect
             with me() as con:
                 row = con.execute("SELECT discord_id FROM users WHERE id=?", (self.user_id,)).fetchone()
-            return main.sheets.list_sheets(self.user_id), main.sheets.sheets_version(), items, (row["discord_id"] if row else None)
+            return (main.sheets.list_sheets(self.user_id), main.sheets.sheets_version(), items,
+                    (row["discord_id"] if row else None), main.sheets.attribute_limit())
 
         main._run(load, self._show, "LOADING FICHAS", quiet=quiet, queue=True if quiet else None)
 
     def _show(self, result):
-        sheets, version, items, discord_id = result
+        sheets, version, items, discord_id = result[:4]
+        if len(result) > 4:
+            self._attribute_limit = int(result[4])
         self._sheets, self._version, self._item_names = list(sheets), version, items
         if discord_id:
             self.link_status.setText(
                 f"Your Discord ID {discord_id} is linked: the bot's !ficha / !stats edit these same sheets.")
         else:
             self.link_status.setText(
-                "Your Discord ID is not linked yet: set it in PREFERENCES (DISCORD ID) to see your "
-                "fichas here." if not self.admin else
+                "Your Discord is not linked yet: PREFERENCES > LINK DISCORD gives you a code to type on "
+                "Discord (!vincular) - then your fichas show up here." if not self.admin else
                 "GM: you see every ficha. Link your own Discord ID in PREFERENCES, and players' "
                 "Discord owners with LINK DISCORD OWNERS.")
         selected = self._current["id"] if self._current else None
@@ -340,8 +362,18 @@ class FichasView(QWidget):
             self.sheet_list.addItem(entry)
         self.sheet_list.blockSignals(False)
         index = next((i for i, s in enumerate(self._sheets) if s["id"] == selected), 0 if self._sheets else -1)
+        # Unsaved edits on the same ficha stay: +1 VIDA (or any reload) used
+        # to refill the whole editor and silently drop them.
+        keep_edits = (self._dirty and self._current is not None and 0 <= index < len(self._sheets)
+                      and self._sheets[index]["id"] == self._current["id"])
+        self.sheet_list.blockSignals(True)
         self.sheet_list.setCurrentRow(index)
-        self._row_changed(index, force=True)
+        self.sheet_list.blockSignals(False)
+        if keep_edits:
+            self._current = self._sheets[index]
+            self._fill_vitals(self._current)
+        else:
+            self._row_changed(index, force=True)
 
     def _poll(self):
         main = self.main
@@ -379,18 +411,25 @@ class FichasView(QWidget):
         who = f" ({sheet['owner_name']})" if sheet.get("owner_name") else ""
         changed = str(sheet.get("updated_by") or "").replace("APP:", "LSH app // ")
         self.owner_label.setText(f"Discord owner: {owner}{who}   ·   last change: {changed or '-'}")
-        self.vida_bar.setRange(0, max(1, data["vida"]))
-        self.vida_bar.setValue(max(0, min(data["vida"], data["vida_atual"])))
-        self.vida_bar.setFormat(f"{data['vida_atual']} / {data['vida']}")
-        self.fv_bar.setRange(0, max(1, data["forca_vontade"]))
-        self.fv_bar.setValue(max(0, min(data["forca_vontade"], data["forca_vontade_atual"])))
-        self.fv_bar.setFormat(f"{data['forca_vontade_atual']} / {data['forca_vontade']}")
+        self._fill_vitals(sheet)
+        self._rules = self._rules_of(sheet)
+        caps = self._rules["attribute_caps"]
         for attr in ATTRIBUTES:
+            # A value from before the limit stays visible (it may go down).
+            self.attr_spins[attr].setRange(0, max(int(caps[attr]), int(data["atributos"][attr])))
+            self.attr_spins[attr].setToolTip(f"0 to {caps[attr]} (the GM's attribute limit)")
             self.attr_spins[attr].setValue(int(data["atributos"][attr]))
             self.attr_modes[attr].setCurrentText(data["dados"][attr].get("modo", "qualitativo"))
-            self.attr_roll[attr].setText(f"ROLL {int(data['atributos'][attr]) + 1}d20")
+            self.attr_roll[attr].setText(f"ROLL {data['dados'][attr].get('expr') or ''}".strip())
+        per_power = int(self._rules["power_per_type"])
         for power in POWERS:
+            self.power_spins[power].setRange(0, max(per_power, int(data["poderes"][power])))
             self.power_spins[power].setValue(int(data["poderes"][power]))
+        research = str(self._rules.get("research") or "")
+        self.limit_label.setText(
+            "Limite: " + " · ".join(f"{ATTRIBUTE_LABELS[a]} {caps[a]}" for a in ATTRIBUTES)
+            + "  (o mestre muda o limite; pesquisas aumentam o de um personagem)"
+            + (f"\nPESQUISA (ficha principal): {research}" if research else ""))
         equipment = data["equipamentos"]
         values = {slot: equipment.get(slot) or "" for slot in EQUIPMENT_SLOTS}
         extras = list(equipment.get("apetrechos") or []) + ["", ""]
@@ -400,16 +439,27 @@ class FichasView(QWidget):
             box.addItem("")
             box.addItems(self._item_names)
             box.setEditText(str(values[slot] or ""))
-        self.movement_spin.setValue(int(data.get("movimento", DEFAULT_MOVEMENT)))
+        self.movement_spin.setValue(int(data.get("movimento_bonus", 0)))
+        self.movement_spin.setEnabled(self.admin)
         self.dice_table.setRowCount(0)
         for name, spec in data["dados"]["custom"].items():
             self._add_die_row(name, spec.get("expr", ""), spec.get("modo", "quantitativo"), spec.get("ataque"),
-                              spec.get("custo_fv", ""))
+                              spec.get("custo_fv", ""), spec.get("acerto", ""), spec.get("categoria", "fisico"))
         self._update_power_title()
         self._loading = False
         self._set_dirty(False)
 
-    def _add_die_row(self, name="", expr="", modo="quantitativo", attack=None, fv_cost=""):
+    def _fill_vitals(self, sheet):
+        data = sheet["data"]
+        self.vida_bar.setRange(0, max(1, data["vida"]))
+        self.vida_bar.setValue(max(0, min(data["vida"], data["vida_atual"])))
+        self.vida_bar.setFormat(f"{data['vida_atual']} / {data['vida']}")
+        self.fv_bar.setRange(0, max(1, data["forca_vontade"]))
+        self.fv_bar.setValue(max(0, min(data["forca_vontade"], data["forca_vontade_atual"])))
+        self.fv_bar.setFormat(f"{data['forca_vontade_atual']} / {data['forca_vontade']}")
+
+    def _add_die_row(self, name="", expr="", modo="quantitativo", attack=None, fv_cost="", acerto="",
+                     category="fisico"):
         row = self.dice_table.rowCount()
         self.dice_table.insertRow(row)
         self.dice_table.setItem(row, 0, QTableWidgetItem(name))
@@ -428,9 +478,20 @@ class FichasView(QWidget):
         cost.setToolTip("FV paid each time this die is used in a battle: a number (3) or dice (1d4). "
                         "Empty = free.")
         self.dice_table.setItem(row, 4, cost)
+        hit = QTableWidgetItem(str(acerto or DEFAULT_ACERTO))
+        hit.setToolTip("ACERTO: the roll to hit (1d20+VIGOR, 1d20+NÚCLEO...). The one hit reacts against it.")
+        self.dice_table.setItem(row, 5, hit)
+        kind = QComboBox()
+        for key, label in ATTACK_CATEGORIES.items():
+            kind.addItem(label, key)
+        kind.setCurrentIndex(max(0, kind.findData(category if category in ATTACK_CATEGORIES else "fisico")))
+        kind.setToolTip("FÍSICO (punch, kick), ARMA (Arsenal) or PODER: research bonuses use it")
+        kind.currentIndexChanged.connect(self._mark_dirty)
+        self.dice_table.setCellWidget(row, 6, kind)
         guard = getattr(self, "wheel_guard", None)
         if guard is not None:
             guard.guard(mode)
+            guard.guard(kind)
 
     @staticmethod
     def _show_attack_button(button):
@@ -449,12 +510,35 @@ class FichasView(QWidget):
                 self._show_attack_button(button)
                 self._mark_dirty()
 
+    @staticmethod
+    def _rules_of(sheet):
+        rules = sheet.get("rules")
+        return rules if isinstance(rules, dict) else ficha_rules(normalize_ficha(sheet.get("data") or {}))
+
     def _update_power_title(self, *_args):
-        nucleo = self.attr_spins["nucleo"].value()
+        rules = getattr(self, "_rules", None) or ficha_rules({})
+        points = int(rules["power_points"])
+        # Raising NÚCLEO earns points on save (each rise counts).
+        data = (self._current or {}).get("data") or {}
+        attributes = data.get("atributos") if isinstance(data.get("atributos"), dict) else {}
+        try:
+            ceiling = int(data.get("nucleo_visto", attributes.get("nucleo", 0)) or 0)
+        except (TypeError, ValueError):
+            ceiling = 0
+        gained = max(0, self.attr_spins["nucleo"].value() - ceiling)
+        points = max(points, min(int(rules["power_total_cap"]), points + gained))
         used = sum(spin.value() for spin in self.power_spins.values())
-        color = "#ff6b6b" if used > nucleo else ""
-        self.powers_title.setText(f"PODERES  ·  {nucleo - used} of {nucleo} NÚCLEO points left")
+        color = "#ff6b6b" if used > points else ""
+        self.powers_title.setText(
+            f"PODERES  ·  {points - used} of {points} pontos left  ·  max {rules['power_total_cap']}, "
+            f"{rules['power_per_type']} per power")
+        self.powers_title.setToolTip("NÚCLEO going up gives pontos de poder; going down never takes them away.")
         self.powers_title.setStyleSheet(f"color: {color};" if color else "")
+        values = {attr: spin.value() for attr, spin in self.attr_spins.items()}
+        bonus = self.movement_spin.value()
+        total = max(0, min(MAX_MOVEMENT, base_movement(values) + bonus))
+        self.movement_label.setText(
+            f"= {total} blocos por turno  (3 + (VIGOR + TÉCNICA) / 2" + (f" {bonus:+d}" if bonus else "") + ")")
 
     def _mark_dirty(self, *_args):
         if not self._loading:
@@ -494,6 +578,18 @@ class FichasView(QWidget):
                         custom[name]["custo_fv"] = clean_fv_cost(cost_text)
                     except ValueError as exc:
                         raise ValueError(f"{name}: {exc}") from exc
+                hit_item = self.dice_table.item(row, 5)
+                hit_text = hit_item.text().strip() if hit_item else ""
+                if hit_text:
+                    try:
+                        hit_text = clean_acerto(hit_text)
+                    except ValueError as exc:
+                        raise ValueError(f"{name} ACERTO: {exc}") from exc
+                    if hit_text != DEFAULT_ACERTO:            # 1d20 is the default: not stored
+                        custom[name]["acerto"] = hit_text
+                kind = self.dice_table.cellWidget(row, 6)
+                if kind is not None and kind.currentData() not in (None, "fisico"):
+                    custom[name]["categoria"] = kind.currentData()
         return attributes, modes, powers, equipment, custom
 
     def save(self):
@@ -505,11 +601,11 @@ class FichasView(QWidget):
         except ValueError as exc:
             QMessageBox.warning(self, "Ficha", str(exc))
             return
-        movement = self.movement_spin.value()
+        bonus = self.movement_spin.value() if self.admin else None
         self.main._run(
             lambda: self.main.sheets.update_sheet(
                 sheet_id, self.user_id, attributes=attributes, powers=powers, equipment=equipment,
-                custom_dice=custom, modes=modes, movement=movement),
+                custom_dice=custom, modes=modes, movement_bonus=bonus),
             lambda _r: (self._set_dirty(False), self.refresh()),
             "SAVING FICHA",
         )
@@ -574,9 +670,10 @@ class FichasView(QWidget):
         name = QLineEdit()
         name.setPlaceholderText("one word, like on Discord")
         spins = {}
+        limit = int(getattr(self, "_attribute_limit", DEFAULT_ATTRIBUTE_MAX))
         for attr in ATTRIBUTES:
             spin = QSpinBox()
-            spin.setRange(0, 20)
+            spin.setRange(0, limit)
             spins[attr] = spin
         owner = QLineEdit()
         owner.setPlaceholderText("Discord user id (blank = yours / NPC)")
@@ -585,7 +682,8 @@ class FichasView(QWidget):
             form.addRow(ATTRIBUTE_LABELS[attr], spins[attr])
         if self.admin:
             form.addRow("Owner", owner)
-        note = QLabel("VIDA = 10 + 10 × VIGOR · FV = 10 + 10 × MENTE")
+        note = QLabel(f"Atributos de 0 a {limit} · VIDA = 10 + 10 × VIGOR · FV = 10 + 10 × MENTE\n"
+                      "MOVIMENTO = 3 + (VIGOR + TÉCNICA) / 2 · NÚCLEO dá os pontos de poder")
         note.setObjectName("muted")
         form.addRow(note)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -687,16 +785,23 @@ class FichasView(QWidget):
         form.addRow(buttons)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        changes = []
+        picked = [box.currentData() for box, _linked in boxes.values() if box.currentData() is not None]
+        if len(picked) != len(set(picked)):
+            QMessageBox.warning(self, "Link Discord owners",
+                                "One LSH account can be linked to only one Discord user. Nothing was saved.")
+            return
+        unlinks, links = [], []
         for discord_id, (box, linked) in boxes.items():
             chosen = box.currentData()
             before = int(linked["id"]) if linked else None
             if chosen == before:
                 continue
             if before is not None:
-                changes.append((before, ""))
+                unlinks.append((before, ""))
             if chosen is not None:
-                changes.append((chosen, discord_id))
+                links.append((chosen, discord_id))
+        # Unlink first: swapping two players' links used to clear one of them.
+        changes = unlinks + links
 
         def apply():
             for user_id, discord_id in changes:

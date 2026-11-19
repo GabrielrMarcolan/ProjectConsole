@@ -265,6 +265,7 @@ class SoundboardView(QWidget):
         right_layout.setContentsMargins(0, 0, 0, 0)
         self.collection_title = QLabel("Select a collection")
         self.collection_title.setObjectName("sectionTitle")
+        self.collection_title.setTextFormat(Qt.TextFormat.PlainText)   # names come from !sb on Discord too
         right_layout.addWidget(self.collection_title)
         hint = QLabel(f"TITLE is what Discord shows; SEARCH / LINK is a YouTube link or search words. VOL is "
                       f"this song's volume (10-30% sits under voices; every song is levelled to the same "

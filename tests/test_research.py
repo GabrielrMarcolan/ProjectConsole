@@ -6,7 +6,10 @@ from pathlib import Path
 from app.database import LSHDatabase
 from app.migrations import suggested_arsenal_price
 from app.operations import OperationService
-from app.research import RESEARCH_NODES, TIER_COST, TREES, ResearchService
+from app.fichas import SheetService
+from app.migrations import _instant_research_and_perks
+from app.research import ATTRIBUTE_COST, RESEARCH_NODES, TIER_COST, TREES, ResearchService
+from app.research_texts_1012 import TEXTS_10_12
 
 OperationService.require_mission = False
 
@@ -65,34 +68,60 @@ class ResearchServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "NEEDS"):
             self.research.start_research(self.player, "bio_estrutural")
 
-    def test_one_project_at_a_time_finishing_when_operations_close(self):
+    def test_research_is_instant_and_several_can_be_done_in_a_row(self):
         self._data(10)
-        self.research.start_research(self.player, "neu")
-        self.research.start_research(self.player, "neu_interface")       # tier II: 1 op
-        with self.assertRaisesRegex(ValueError, "LAB BUSY"):
-            self.research.start_research(self.player, "neu_expansao")
-        node, state = self._node("neu_interface")
-        self.assertEqual((node["status"], node["ops_left"], state["active"]["name"]),
-                         ("ACTIVE", 1, "Interface Neural"))
-        # The player was not on the operation: the lab works anyway.
-        self._close_operation()
-        node, state = self._node("neu_interface")
-        self.assertEqual(node["status"], "DONE")
-        self.assertIsNone(state["active"])
-        titles = [row["title"] for row in self.ops.notifications(self.player)]
-        self.assertIn("Research complete", titles)
-        self.research.start_research(self.player, "neu_reflexos")         # tier III now open
-        self.assertEqual(self._node("neu_reflexos")[0]["status"], "ACTIVE")
+        for key in ("neu", "neu_interface", "neu_expansao", "neu_reflexos"):     # 1 + 2 + 2 + 3
+            self.assertEqual(self.research.start_research(self.player, key), "DONE")
+        node, state = self._node("neu_reflexos")
+        self.assertEqual((node["status"], state["data"], state["active"]), ("DONE", 2, None))
+        self.assertIn("Research complete", [row["title"] for row in self.ops.notifications(self.player)])
 
-    def test_cancel_returns_half_the_data(self):
-        self._data(5)
-        self.research.start_research(self.player, "cel")                  # 1 -> 4 left
-        self.research.start_research(self.player, "cel_regeneracao")      # 2 -> 2 left
-        self.assertEqual(self.research.cancel_research(self.player), 1)
-        node, state = self._node("cel_regeneracao")
-        self.assertEqual((node["status"], state["data"]), ("OPEN", 3))
-        with self.assertRaisesRegex(ValueError, "No research"):
-            self.research.cancel_research(self.player)
+    def test_capstones_cost_one_attribute_point_of_the_main_ficha(self):
+        self._data(30)
+        for key in ("bio", "bio_cadeira", "bio_estrutural"):
+            self.research.start_research(self.player, key)
+        node, state = self._node("bio_osseo")
+        self.assertEqual(node["attr_cost"], "vigor")
+        self.assertIn("link your Discord", node["reason"])                     # no ficha yet
+        sheets = SheetService(self.db)
+        sheets.set_discord_id(self.player, "77", self.gm)
+        sheet = sheets.create_sheet("Kai", 0, 2, 1, 1, self.player)
+        node, state = self._node("bio_osseo")
+        self.assertIn("has 0", node["reason"])                                  # VIGOR 0
+        with self.assertRaisesRegex(ValueError, "NEEDS 1 VIGOR"):
+            self.research.start_research(self.player, "bio_osseo")
+        sheets.update_sheet(sheet, self.player, attributes={"vigor": 2})
+        node, state = self._node("bio_osseo")
+        self.assertIsNone(node["reason"])
+        self.assertEqual(state["ficha"], {"name": "Kai", "atributos": {"vigor": 2, "tecnica": 2, "mente": 1,
+                                                                        "nucleo": 1}})
+        self.research.start_research(self.player, "bio_osseo")
+        data = sheets.get_sheet(sheet, self.gm)["data"]
+        self.assertEqual((data["atributos"]["vigor"], data["vida"], data["dados"]["vigor"]["expr"]), (1, 30, "2d20"))   # 10 + 10 + bio 4 + cadeira 6
+        self.research.start_research(self.player, "bio_muscular")              # a capstone too: VIGOR 1 -> 0
+        self.assertEqual(sheets.get_sheet(sheet, self.gm)["data"]["atributos"]["vigor"], 0)
+        sheets.update_sheet(sheet, self.player, attributes={"vigor": 2})       # the GM's level-up
+        data = sheets.get_sheet(sheet, self.gm)["data"]
+        self.assertEqual(data["vida"], 10 + 2 * 13 + 10)                         # 13 per VIGOR, + bio / cadeira
+        self.assertIn("paid 1 VIGOR", self.ops.notifications(self.player)[0]["body"] + " ".join(
+            row["body"] for row in self.ops.notifications(self.player)))
+
+    def test_every_capstone_costs_an_attribute(self):
+        tier4 = {node[0] for node in RESEARCH_NODES if node[3] == 4}
+        self.assertEqual(tier4 - set(ATTRIBUTE_COST), set())
+        self.assertFalse({node[0] for node in RESEARCH_NODES if node[3] < 4} & set(ATTRIBUTE_COST))
+
+    def test_migration_finishes_running_projects_and_keeps_the_gms_texts(self):
+        with self.db.connect() as con:
+            con.execute("UPDATE research_nodes SET name=?, effect=? WHERE node_key='bio'", TEXTS_10_12["bio"])
+            con.execute("UPDATE research_nodes SET name='Meu nome', effect='Meu texto' WHERE node_key='pod'")
+            con.execute("INSERT INTO user_research(user_id,node_key,status,ops_left,data_spent,started_at) "
+                        "VALUES(?,?,'ACTIVE',2,4,'2026-01-01T00:00:00+00:00')", (self.player, "neu"))
+            _instant_research_and_perks(con, False)
+        self.assertEqual(self._node("bio")[0]["effect"], "Libera a árvore. +4 VIDA máxima.")   # untouched: new
+        self.assertEqual(self._node("pod")[0]["name"], "Meu nome")                              # GM's: kept
+        self.assertEqual(self._node("neu")[0]["status"], "DONE")
+        self.assertEqual(self._node("bio_osseo")[0]["attr_cost"], "vigor")
 
     def test_gm_grants_with_parents_revokes_the_subtree_and_edits_nodes(self):
         with self.assertRaises(PermissionError):
@@ -106,11 +135,13 @@ class ResearchServiceTests(unittest.TestCase):
         self.research.revoke_research(self.player, "pod_compreensao", self.gm)
         state = self.research.research_state(self.player)
         self.assertEqual({node["node_key"] for node in state["nodes"] if node["status"] == "DONE"}, {"pod"})
-        self.research.save_node("pod", "Poderes", "Novo texto", 2, 1, self.gm)
+        self.research.save_node("pod", "Poderes", "Novo texto", 2, self.gm, attr_cost="mente")
         node, _ = self._node("pod", self.other)
-        self.assertEqual((node["name"], node["data_cost"], node["research_ops"]), ("Poderes", 2, 1))
+        self.assertEqual((node["name"], node["data_cost"], node["attr_cost"]), ("Poderes", 2, "mente"))
         with self.assertRaises(ValueError):
-            self.research.save_node("pod", "", "x", 1, 0, self.gm)
+            self.research.save_node("pod", "", "x", 1, self.gm)
+        with self.assertRaisesRegex(ValueError, "attribute cost"):
+            self.research.save_node("pod", "Poderes", "x", 1, self.gm, attr_cost="forca")
 
 
 class ArsenalPriceTests(unittest.TestCase):

@@ -3,156 +3,198 @@
 Five trees (from the GM's canvas), all with the same shape so none is
 better than another: a root (tier 1), two branches (tier 2), four
 specialisations (tier 3) and eight capstones (tier 4). A node needs its
-parent researched. Each player runs ONE project at a time: paying the
-DATA starts it, and it finishes when enough operations close (the lab works
-whether or not the player went on that operation, so nobody falls behind
-for missing a session). Tier 1 is instant.
+parent researched. Since 10.13 research is instant (no more waiting for
+operations): tiers I-III cost DATA, a tier IV capstone also costs 1 point of
+its attribute (``attr_cost``) from the player's main ficha. No perk raises
+an attribute or its limit (that is the GM's level-up).
 
-The perks are written as game rules for the GM to apply (VIDA/FV are
-recomputed from the attributes by the app and the bot, so they are not
-written into the fichas automatically). The GM can edit any node.
+The GM can edit any node (name, perk, DATA and attribute cost).
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 
+try:
+    from .fichas import (
+        ATTRIBUTES, ATTRIBUTE_LABELS, ficha_data, main_sheet, normalize_ficha, power_caps, spend_attribute,
+        sync_user_perks, write_sheet,
+    )
+    from .perks import needs_choice, one_time_grants
+except ImportError:
+    from fichas import (
+        ATTRIBUTES, ATTRIBUTE_LABELS, ficha_data, main_sheet, normalize_ficha, power_caps, spend_attribute,
+        sync_user_perks, write_sheet,
+    )
+    from perks import needs_choice, one_time_grants
+
 TIER_COST = {1: 1, 2: 2, 3: 3, 4: 4}     # DATA
-TIER_OPS = {1: 0, 2: 1, 3: 1, 4: 2}      # operations until done (0 = instant)
+TIER_OPS = {1: 0, 2: 0, 3: 0, 4: 0}      # 10.13: research is instant
 TIER_LABELS = {1: "I", 2: "II", 3: "III", 4: "IV"}
 MAX_COST = 50
 MAX_OPS = 10
-CANCEL_REFUND = 0.5
 
 # (key, tree, parent, tier, name, perk). Order = display order.
 RESEARCH_NODES = (
-    # ---------------------------------------------------- Bioengenharia
-    ("bio", "bio", None, 1, "Bioengenharia Experimental", "Libera a árvore. +1 VIDA máxima."),
-    ("bio_cadeira", "bio", "bio", 2, "Cadeira de Melhorias", "+2 VIDA máxima."),
+    # ---------------------------------------------------- Bioengenharia (corpo, VIDA)
+    ("bio", "bio", None, 1, "Bioengenharia Experimental", "Libera a árvore. +4 VIDA máxima."),
+    ("bio_cadeira", "bio", "bio", 2, "Cadeira de Melhorias", "+6 VIDA máxima."),
     ("bio_estrutural", "bio", "bio_cadeira", 3, "Aprimoramento Estrutural",
-     "+1 em testes de VIGOR para resistir a impactos, quedas e empurrões."),
-    ("bio_muscular", "bio", "bio_estrutural", 4, "Fortalecimento Muscular", "+1 VIGOR (máx. 20)."),
+     "+3 em testes de VIGOR contra impactos, quedas e empurrões, e em BLOQUEIO."),
+    ("bio_muscular", "bio", "bio_estrutural", 4, "Fortalecimento Muscular",
+     "Cada ponto de VIGOR vale 13 de VIDA máxima (em vez de 10)."),
     ("bio_osseo", "bio", "bio_estrutural", 4, "Reforço Ósseo",
-     "O primeiro dano recebido em cada batalha é reduzido em 4."),
+     "O primeiro dano recebido em cada batalha é reduzido em 5."),
     ("bio_otimizacao", "bio", "bio_cadeira", 3, "Otimização Biológica", "+1 MOVIMENTO (blocos por turno)."),
-    ("bio_metabolismo", "bio", "bio_otimizacao", 4, "Metabolismo Otimizado", "+4 FV máxima."),
+    ("bio_metabolismo", "bio", "bio_otimizacao", 4, "Metabolismo Otimizado",
+     "+5 FV máxima e +1 FV recuperada em cada turno seu."),
     ("bio_eficiencia", "bio", "bio_otimizacao", 4, "Eficiência Regenerativa",
-     "Ao fim de cada batalha, recupera VIDA igual ao seu VIGOR."),
-    ("bio_estabilizacao", "bio", "bio", 2, "Estabilização Pós-Procedimento", "+2 FV máxima."),
+     "Ao fim de cada batalha, recupera 2d4 + 2 × VIGOR de VIDA (substitui Recuperação Acelerada)."),
+    ("bio_estabilizacao", "bio", "bio", 2, "Estabilização Pós-Procedimento", "+5 FV máxima."),
     ("bio_recuperacao", "bio", "bio_estabilizacao", 3, "Recuperação Acelerada",
-     "Ao fim de cada batalha, recupera 2 VIDA."),
+     "Ao fim de cada batalha, recupera 1d4 + VIGOR de VIDA."),
     ("bio_tecidos", "bio", "bio_recuperacao", 4, "Regeneração de Tecidos",
-     "Uma vez por batalha, como ação: recupera 1d6 + VIGOR de VIDA."),
+     "1x por batalha, como ação: recupera 2d3 + VIGOR de VIDA e remove 1 condição."),
     ("bio_cicatrizacao", "bio", "bio_recuperacao", 4, "Cicatrização Profunda",
-     "Uma vez por operação, ao cair a 0 VIDA fica com 1."),
+     "1x por batalha, ao cair a 0 VIDA, fica com 1 + VIGOR."),
     ("bio_tolerancia", "bio", "bio_estabilizacao", 3, "Tolerância Experimental",
-     "+1 em testes para resistir a condições (atordoado, envenenado...)."),
+     "+2 em testes para resistir a condições (atordoado, envenenado...)."),
     ("bio_procedimentos", "bio", "bio_tolerancia", 4, "Resistência a Procedimentos",
-     "Condições negativas duram 1 rodada a menos (mínimo 1)."),
-    ("bio_mutacional", "bio", "bio_tolerancia", 4, "Estabilidade Mutacional", "+1 NÚCLEO (máx. 20)."),
-    # ---------------------------------------------------- Poderes
-    ("pod", "pod", None, 1, "Evolução e Manifestação de Poderes", "Libera a árvore. +1 FV máxima."),
-    ("pod_compreensao", "pod", "pod", 2, "Compreensão da Manifestação", "+1 em rolagens de ataque com poderes."),
-    ("pod_controle", "pod", "pod_compreensao", 3, "Controle Refinado",
-     "+2 de alcance em ataques de poder."),
+     "Condições negativas em você duram 1 rodada a menos (mínimo 1) e +1 nos testes contra elas."),
+    ("bio_mutacional", "bio", "bio_tolerancia", 4, "Estabilidade Mutacional",
+     "O máximo de pontos de poder sobe para 12 e você ganha 1 ponto de poder agora."),
+    # ---------------------------------------------------- Poderes (NÚCLEO)
+    ("pod", "pod", None, 1, "Evolução e Manifestação de Poderes", "Libera a árvore. +5 FV máxima."),
+    ("pod_compreensao", "pod", "pod", 2, "Compreensão da Manifestação",
+     "+1 no ACERTO dos seus ataques com poderes."),
+    ("pod_controle", "pod", "pod_compreensao", 3, "Controle Refinado", "+2 de alcance em ataques de poder."),
     ("pod_precisao", "pod", "pod_controle", 4, "Precisão Sobrenatural",
-     "+2 em rolagens de ataque com poderes (substitui o +1)."),
+     "+3 no ACERTO dos seus poderes (substitui o +1)."),
     ("pod_multi", "pod", "pod_controle", 4, "Multimanifestação",
-     "Uma vez por batalha, usa dois poderes no mesmo turno."),
+     "1x por batalha, usa dois poderes no mesmo turno (paga a FV dos dois)."),
     ("pod_desperdicio", "pod", "pod_compreensao", 3, "Redução de Desperdício",
      "Poderes custam 1 FV a menos (mínimo 1)."),
-    ("pod_eficiencia", "pod", "pod_desperdicio", 4, "Eficiência de Poder",
-     "Uma vez por batalha, um poder não custa FV."),
+    ("pod_eficiencia", "pod", "pod_desperdicio", 4, "Eficiência de Poder", "1x por batalha, um poder não custa FV."),
     ("pod_custo", "pod", "pod_desperdicio", 4, "Redução de Custo",
      "Poderes custam 2 FV a menos (mínimo 1; substitui o 1)."),
     ("pod_estimulo", "pod", "pod", 2, "Estímulo Evolutivo", "+1 no dano de poderes."),
     ("pod_amplificacao", "pod", "pod_estimulo", 3, "Amplificação de Poder",
      "+2 no dano de poderes (substitui o +1)."),
     ("pod_concentrada", "pod", "pod_amplificacao", 4, "Potência Concentrada",
-     "Ataques de poder contra um único alvo causam +1d6 de dano."),
+     "Poderes contra um único alvo causam +1d4 + NÚCLEO de dano."),
     ("pod_expandida", "pod", "pod_amplificacao", 4, "Potência Expandida",
-     "Ataques de poder em área ganham +1 de raio."),
+     "Poderes em área ganham +1 de raio e + metade do NÚCLEO (mínimo 1) de dano."),
     ("pod_expansao", "pod", "pod_estimulo", 3, "Expansão de Manifestação",
-     "+1 ponto de poder (pode passar o NÚCLEO em 1)."),
-    ("pod_aplicacao", "pod", "pod_expansao", 4, "Nova Aplicação",
-     "Um novo uso para o seu poder, combinado com o mestre."),
-    ("pod_alternativa", "pod", "pod_expansao", 4, "Manifestação Alternativa",
-     "Uma segunda forma de manifestar o poder, combinada com o mestre."),
-    # ---------------------------------------------------- Biologia
-    ("bsh", "bsh", None, 1, "Biologia Sobre-Humana", "Libera a árvore. +1 VIDA máxima."),
-    ("bsh_anatomia", "bsh", "bsh", 2, "Anatomia Sobre-Humana", "+2 VIDA máxima."),
-    ("bsh_reforco", "bsh", "bsh_anatomia", 3, "Reforço Corporal", "Todo dano físico recebido é reduzido em 1."),
-    ("bsh_resistencia", "bsh", "bsh_reforco", 4, "Resistência Física", "+1 VIGOR (máx. 20)."),
+     "+1 ponto de poder, e o máximo num mesmo poder sobe para 4."),
+    ("pod_aplicacao", "pod", "pod_expansao", 4, "Aprimoramento de Poder",
+     "Uma característica de um poder seu se expande (mais alcance, um alvo a mais ou um efeito novo), "
+     "combinado com o mestre."),
+    ("pod_alternativa", "pod", "pod_expansao", 4, "Intensidade",
+     "Escolha um poder: +2 de dano e +1 de alcance nele, para sempre."),
+    # ---------------------------------------------------- Biologia (adaptação, resistência)
+    ("bsh", "bsh", None, 1, "Biologia Sobre-Humana", "Libera a árvore. +3 VIDA e +2 FV máximas."),
+    ("bsh_anatomia", "bsh", "bsh", 2, "Anatomia Sobre-Humana",
+     "+1 em testes de BLOQUEIO; um bloqueio que falha reduz 1 a mais."),
+    ("bsh_reforco", "bsh", "bsh_anatomia", 3, "Reforço Corporal",
+     "Todo dano físico recebido é reduzido em 1 (mínimo 1)."),
+    ("bsh_resistencia", "bsh", "bsh_reforco", 4, "Pele de Aço", "1x por batalha, um dano recebido cai pela metade."),
     ("bsh_densidade", "bsh", "bsh_reforco", 4, "Densidade Corporal",
-     "Todo dano físico recebido é reduzido em 2 (substitui o 1)."),
+     "Dano físico recebido −2 (substitui o 1) e empurrões não te movem."),
     ("bsh_adaptacao", "bsh", "bsh_anatomia", 3, "Adaptação Orgânica",
-     "+1 em testes contra o ambiente (frio, calor, fome, cansaço)."),
+     "+3 em testes contra o ambiente (frio, calor, fome, cansaço)."),
     ("bsh_orgaos", "bsh", "bsh_adaptacao", 4, "Órgãos Adaptados",
-     "Imune a venenos comuns e gases (como uma Máscara de Gás permanente)."),
-    ("bsh_ambiental", "bsh", "bsh_adaptacao", 4, "Tolerância Ambiental",
-     "Ignora penalidades de ambiente: escuro, fumaça, chuva."),
-    ("bsh_genetica", "bsh", "bsh", 2, "Genética Sobre-Humana", "+2 FV máxima."),
-    ("bsh_selecao", "bsh", "bsh_genetica", 3, "Seleção Genética",
-     "Uma vez por operação, rerrola um teste de atributo."),
+     "Venenos e gases não te afetam por 1 + VIGOR rodadas por batalha; depois você sofre 1 de dano por "
+     "rodada, +1 a cada rodada."),
+    ("bsh_ambiental", "bsh", "bsh_adaptacao", 4, "Corpo Adaptável",
+     "Gaste 3 FV para adaptar o corpo por uma batalha (ver no escuro, respirar na água, pele térmica...). "
+     "O mestre decide se a adaptação serve."),
+    ("bsh_genetica", "bsh", "bsh", 2, "Genética Sobre-Humana", "+5 FV máxima."),
+    ("bsh_selecao", "bsh", "bsh_genetica", 3, "Seleção Genética", "1x por batalha, rerrola qualquer dado seu."),
     ("bsh_hereditario", "bsh", "bsh_selecao", 4, "Aprimoramento Hereditário",
-     "+1 em um atributo à escolha (máx. 20)."),
+     "Escolha um atributo: os testes dele rolam 1 dado a mais ((atributo + 2)d20). Não muda VIDA, FV "
+     "nem MOVIMENTO."),
     ("bsh_supressao", "bsh", "bsh_selecao", 4, "Supressão de Características Negativas",
-     "Imune a uma condição à escolha (definida ao concluir a pesquisa)."),
-    ("bsh_expressao", "bsh", "bsh_genetica", 3, "Expressão Genética",
-     "+1 em testes do seu atributo mais alto."),
+     "1x por batalha, escolha uma origem de dano: uma condição (fica imune por 2 rodadas, depois como "
+     "Órgãos Adaptados), um poder específico (−50% do dano) ou uma fonte específica (−4 por golpe)."),
+    ("bsh_expressao", "bsh", "bsh_genetica", 3, "Expressão Genética", "+2 em testes do seu atributo mais alto."),
     ("bsh_potencial", "bsh", "bsh_expressao", 4, "Ativação de Potencial",
-     "Uma vez por batalha, +3 numa rolagem depois de ver o resultado."),
+     "1x por batalha, +5 em qualquer rolagem sua (inclusive dano), depois de ver o resultado."),
     ("bsh_adaptativa", "bsh", "bsh_expressao", 4, "Expressão Adaptativa",
-     "+1 MOVIMENTO e +1 em testes de esquiva."),
-    # ---------------------------------------------------- Neurobiologia
-    ("neu", "neu", None, 1, "Neurobiologia e Consciência", "Libera a árvore. +1 FV máxima."),
-    ("neu_interface", "neu", "neu", 2, "Interface Neural", "+1 em testes de TÉCNICA."),
-    ("neu_controle", "neu", "neu_interface", 3, "Controle Neural",
-     "+1 em rolagens com armas e itens do Arsenal."),
-    ("neu_preciso", "neu", "neu_controle", 4, "Controle Preciso", "+2 em ataques à distância."),
+     "+2 em testes de ESQUIVA e BLOQUEIO e +1 MOVIMENTO."),
+    # ---------------------------------------------------- Neurobiologia (percepção, reflexos)
+    ("neu", "neu", None, 1, "Neurobiologia e Consciência", "Libera a árvore. +5 FV máxima."),
+    ("neu_interface", "neu", "neu", 2, "Interface Neural", "+2 em testes de TÉCNICA."),
+    ("neu_controle", "neu", "neu_interface", 3, "Controle Neural", "+1 de dano com armas e itens do Arsenal."),
+    ("neu_preciso", "neu", "neu_controle", 4, "Controle Preciso",
+     "Ataques à distância (armas e poderes): +2 no ACERTO e +1 de alcance."),
     ("neu_simultaneo", "neu", "neu_controle", 4, "Controle Simultâneo",
-     "Pode usar dois itens do Arsenal no mesmo turno."),
-    ("neu_reflexos", "neu", "neu_interface", 3, "Reflexos Aprimorados", "+2 na iniciativa."),
+     "No mesmo turno pode usar 2 itens do Arsenal do mesmo tipo (2 armas, 2 de ajuda...)."),
+    ("neu_reflexos", "neu", "neu_interface", 3, "Reflexos Aprimorados", "+2 na iniciativa e +1 em testes de ESQUIVA."),
     ("neu_instintiva", "neu", "neu_reflexos", 4, "Reação Instintiva",
-     "Uma vez por rodada, ao ser atacado, move 1 bloco antes do ataque."),
+     "1x por batalha, sua esquiva ou bloqueio dá certo sem rolar: a esquiva te leva 1 bloco para longe do "
+     "atacante; o bloqueio empurra o atacante 1 bloco."),
     ("neu_instantanea", "neu", "neu_reflexos", 4, "Resposta Instantânea",
-     "Sempre age primeiro na primeira rodada de cada batalha."),
-    ("neu_expansao", "neu", "neu", 2, "Expansão Cognitiva", "+1 em testes de MENTE."),
+     "Sempre age primeiro na rodada 1; depois segue a sua iniciativa normal (sem turno duplo)."),
+    ("neu_expansao", "neu", "neu", 2, "Expansão Cognitiva", "+2 em testes de MENTE."),
     ("neu_processamento", "neu", "neu_expansao", 3, "Processamento Acelerado",
-     "Uma vez por batalha, uma ação extra que não seja ataque."),
-    ("neu_percepcao", "neu", "neu_processamento", 4, "Percepção Acelerada",
-     "Enxerga 1 bloco mais longe na névoa de guerra."),
+     "Pode reagir 2 vezes por rodada; a segunda reação custa 2 FV."),
+    ("neu_percepcao", "neu", "neu_processamento", 4, "Consciência Total",
+     "Nunca é pego de surpresa: pode reagir até a atacantes escondidos."),
     ("neu_calculo", "neu", "neu_processamento", 4, "Cálculo Instantâneo",
-     "+2 em testes de MENTE e TÉCNICA para resolver problemas."),
-    ("neu_consciencia", "neu", "neu_expansao", 3, "Consciência Expandida", "Nunca é pego de surpresa."),
-    ("neu_ampliada", "neu", "neu_consciencia", 4, "Percepção Ampliada",
-     "Percebe inimigos escondidos a até 3 blocos."),
+     "+3 em testes de MENTE e TÉCNICA para resolver problemas, e 1x por batalha +3 numa reação."),
+    ("neu_consciencia", "neu", "neu_expansao", 3, "Percepção Ampliada",
+     "Enxerga 3 blocos mais longe na névoa de guerra (não revela inimigos escondidos)."),
+    ("neu_ampliada", "neu", "neu_consciencia", 4, "Olhos de Águia",
+     "Ataques à distância ganham +2 de alcance e você vê inimigos a até 2 blocos mesmo atrás de cobertura."),
     ("neu_multidirecional", "neu", "neu_consciencia", 4, "Consciência Multidirecional",
-     "Não sofre penalidade por ataques pelas costas ou flanqueado."),
-    # ---------------------------------------------------- Engenharia Celular
-    ("cel", "cel", None, 1, "Engenharia Celular", "Libera a árvore. +1 VIDA máxima."),
-    ("cel_regeneracao", "cel", "cel", 2, "Regeneração Celular", "Ao fim de cada batalha, recupera 2 VIDA."),
-    ("cel_cicatrizacao", "cel", "cel_regeneracao", 3, "Cicatrização Acelerada",
-     "Ao fim de cada batalha, recupera 4 VIDA (substitui o 2)."),
-    ("cel_profunda", "cel", "cel_cicatrizacao", 4, "Regeneração Profunda",
-     "Uma vez por batalha, como ação: recupera 2d6 VIDA."),
-    ("cel_continua", "cel", "cel_cicatrizacao", 4, "Regeneração Contínua",
-     "Recupera 1 VIDA no início de cada turno seu."),
-    ("cel_tecidual", "cel", "cel_regeneracao", 3, "Reconstrução Tecidual",
-     "Ferimentos graves saram uma operação mais cedo."),
-    ("cel_orgaos", "cel", "cel_tecidual", 4, "Regeneração de Órgãos",
-     "Uma vez por operação, ao cair a 0 VIDA volta com 1."),
-    ("cel_estrutural", "cel", "cel_tecidual", 4, "Regeneração Estrutural", "+4 VIDA máxima."),
-    ("cel_adaptacao", "cel", "cel", 2, "Adaptação Celular", "+1 em testes contra venenos e doenças."),
-    ("cel_ambiental", "cel", "cel_adaptacao", 3, "Resistência Ambiental",
-     "Dano de fogo, frio e eletricidade reduzido em 2."),
-    ("cel_termica", "cel", "cel_ambiental", 4, "Resistência Térmica", "Imune a fogo e frio comuns."),
-    ("cel_atmosferica", "cel", "cel_ambiental", 4, "Adaptação Atmosférica",
-     "Respira em qualquer ambiente: fumaça, gás, debaixo d'água."),
-    ("cel_biologica", "cel", "cel_adaptacao", 3, "Resistência Biológica",
-     "+2 em testes contra venenos e doenças (substitui o +1)."),
-    ("cel_toxinas", "cel", "cel_biologica", 4, "Resistência a Toxinas", "Imune a venenos."),
-    ("cel_patogenos", "cel", "cel_biologica", 4, "Resistência a Patógenos", "Imune a doenças e infecções."),
+     "Ser flanqueado não tira a sua reação."),
+    # ---------------------------------------------------- Engenharia Celular (suporte)
+    ("cel", "cel", None, 1, "Engenharia Celular",
+     "Libera a árvore. Como ação, transfere até 5 da sua VIDA para um aliado adjacente."),
+    ("cel_regeneracao", "cel", "cel", 2, "Cura Dirigida", "Suas curas em aliados curam +2."),
+    ("cel_cicatrizacao", "cel", "cel_regeneracao", 3, "Estabilizar",
+     "Como ação, um aliado adjacente com 0 VIDA volta com 1 + MENTE (1x por batalha por aliado)."),
+    ("cel_profunda", "cel", "cel_cicatrizacao", 4, "Pulso Regenerativo",
+     "1x por batalha, você e aliados a até 2 blocos recuperam 1d6 + MENTE."),
+    ("cel_continua", "cel", "cel_cicatrizacao", 4, "Aura de Regeneração",
+     "Aliados adjacentes a você recuperam 1 VIDA no início do turno deles."),
+    ("cel_tecidual", "cel", "cel_regeneracao", 3, "Doação de Fôlego",
+     "Como ação, gasta 2 FV e dá 1d4 + MENTE de FV a um aliado adjacente."),
+    ("cel_orgaos", "cel", "cel_tecidual", 4, "Simbiose",
+     "1x por batalha, liga-se a um aliado até o fim da batalha: metade do dano que ele recebe vai para você."),
+    ("cel_estrutural", "cel", "cel_tecidual", 4, "Reconstrução",
+     "1x por operação, um aliado derrotado nesta batalha volta com metade da VIDA."),
+    ("cel_adaptacao", "cel", "cel", 2, "Toxina Celular",
+     "Seus ataques corpo a corpo podem aplicar ENVENENADO por 1 rodada, gastando 1 FV."),
+    ("cel_ambiental", "cel", "cel_adaptacao", 3, "Contágio",
+     "O seu ENVENENADO dura 1 rodada a mais e causa +1 de dano por turno."),
+    ("cel_termica", "cel", "cel_ambiental", 4, "Necrose",
+     "Inimigos envenenados por você recebem +2 de dano de qualquer ataque."),
+    ("cel_atmosferica", "cel", "cel_ambiental", 4, "Nuvem de Esporos",
+     "1x por batalha: área de raio 1 a até 4 blocos, todos ficam ENVENENADOS por 2 rodadas."),
+    ("cel_biologica", "cel", "cel_adaptacao", 3, "Purgar",
+     "Como ação, remove 1 condição de um aliado adjacente (ou de você)."),
+    ("cel_toxinas", "cel", "cel_biologica", 4, "Anticorpos",
+     "Você e aliados adjacentes têm +3 em testes contra condições."),
+    ("cel_patogenos", "cel", "cel_biologica", 4, "Imunidade Compartilhada",
+     "1x por batalha, um aliado fica imune a novas condições por 2 rodadas."),
 )
+
+# Tier IV pays 1 point of this attribute from the player's main ficha
+# (order.txt: what took the most operations now costs an attribute). No
+# perk raises an attribute or its limit: that is the GM's level-up.
+ATTRIBUTE_COST = {
+    **{key: "vigor" for key in ("bio_muscular", "bio_osseo", "bio_metabolismo", "bio_eficiencia", "bio_tecidos",
+                                "bio_cicatrizacao", "bio_procedimentos", "bio_mutacional")},
+    **{key: "nucleo" for key in ("pod_precisao", "pod_multi", "pod_eficiencia", "pod_custo", "pod_concentrada",
+                                 "pod_expandida", "pod_aplicacao", "pod_alternativa")},
+    **{key: "vigor" for key in ("bsh_resistencia", "bsh_densidade", "bsh_orgaos", "bsh_ambiental",
+                                "bsh_hereditario", "bsh_supressao", "bsh_potencial", "bsh_adaptativa")},
+    **{key: "tecnica" for key in ("neu_preciso", "neu_simultaneo", "neu_instintiva", "neu_instantanea")},
+    **{key: "mente" for key in ("neu_percepcao", "neu_calculo", "neu_ampliada", "neu_multidirecional")},
+    **{key: "mente" for key in ("cel_profunda", "cel_continua", "cel_orgaos", "cel_estrutural", "cel_termica",
+                                "cel_atmosferica", "cel_toxinas", "cel_patogenos")},
+}
 TREES = ("bio", "pod", "bsh", "neu", "cel")
 
 
@@ -161,7 +203,8 @@ def _now():
 
 
 def seed_research_nodes(connection):
-    """Insert the default nodes that are missing (GM edits are kept)."""
+    """Insert the default nodes that are missing (GM edits are kept).
+    (Migration 29 sets the attribute costs.)"""
     for position, (key, tree, parent, tier, name, effect) in enumerate(RESEARCH_NODES):
         connection.execute(
             """INSERT INTO research_nodes(node_key,tree,parent_key,tier,name,effect,data_cost,research_ops,position)
@@ -232,9 +275,30 @@ class ResearchService:
         row = con.execute("SELECT data_balance FROM user_economy WHERE user_id=?", (int(user_id),)).fetchone()
         return int(row["data_balance"]) if row else 0
 
+    def _main_ficha(self, con, user_id, lock=False):
+        """The player's main ficha row (★, else the oldest), or None."""
+        user = con.execute("SELECT discord_id FROM users WHERE id=?", (int(user_id),)).fetchone()
+        owner = str((user["discord_id"] if user else "") or "").strip()
+        if not owner:
+            return None
+        sql = "SELECT * FROM character_sheets WHERE owner_discord_id=? ORDER BY id"
+        if lock and getattr(self.db, "is_postgres", False):
+            sql += " FOR UPDATE"
+        rows = [dict(row) for row in con.execute(sql, (owner,)).fetchall()]
+        for row in rows:
+            row["data"] = ficha_data(row["data_json"])
+        return next((row for row in rows if row["data"].get("principal")), rows[0] if rows else None)
+
     @staticmethod
-    def block_reason(node, progress, nodes_by_key, data, busy):
-        """Why ``node`` can't be started now (None = it can)."""
+    def attribute_cost(node):
+        """The attribute a node also costs ('' = DATA only)."""
+        value = str((node or {}).get("attr_cost") or "").strip().lower()
+        return value if value in ATTRIBUTES else ""
+
+    @staticmethod
+    def block_reason(node, progress, nodes_by_key, data, busy, ficha=None):
+        """Why ``node`` can't be started now (None = it can). ``ficha`` is the
+        player's main ficha {name, atributos} (None: they have none)."""
         state = progress.get(node["node_key"])
         if state and state["status"] == "DONE":
             return "RESEARCHED"
@@ -247,7 +311,18 @@ class ResearchService:
             return "LAB BUSY (one project at a time)"
         if data < int(node["data_cost"]):
             return f"NEEDS {int(node['data_cost'])} DATA (you have {data})"
+        attribute = ResearchService.attribute_cost(node)
+        if attribute:
+            label = ATTRIBUTE_LABELS[attribute]
+            if ficha is None:
+                return f"NEEDS 1 {label}: link your Discord and have a main ficha"
+            if int(ficha["atributos"].get(attribute, 0)) < 1:
+                return f"NEEDS 1 {label} (your main ficha {ficha['name']} has 0)"
         return None
+
+    @staticmethod
+    def _ficha_view(row):
+        return {"name": row["name"], "atributos": dict(row["data"]["atributos"])} if row else None
 
     # ------------------------------------------------------------ reads
     def research_state(self, user_id):
@@ -256,6 +331,7 @@ class ResearchService:
             nodes = self._nodes(con)
             progress = self._progress(con, user_id)
             data = self._data_balance(con, user_id)
+            ficha = self._ficha_view(self._main_ficha(con, user_id))
         by_key = {node["node_key"]: node for node in nodes}
         active = next((dict(by_key[key], **state) for key, state in progress.items()
                        if state["status"] == "ACTIVE" and key in by_key), None)
@@ -263,19 +339,21 @@ class ResearchService:
             state = progress.get(node["node_key"], {})
             node["status"] = state.get("status") or "OPEN"
             node["ops_left"] = state.get("ops_left")
-            node["reason"] = self.block_reason(node, progress, by_key, data, active is not None)
+            node["attr_cost"] = self.attribute_cost(node)
+            node["reason"] = self.block_reason(node, progress, by_key, data, active is not None, ficha)
             parent = node.get("parent_key")
             if node["status"] == "OPEN" and parent and progress.get(parent, {}).get("status") != "DONE":
                 node["status"] = "LOCKED"
         done = sum(1 for node in nodes if node["status"] == "DONE")
-        return {"nodes": nodes, "data": data, "active": active, "done": done, "total": len(nodes)}
+        return {"nodes": nodes, "data": data, "active": active, "done": done, "total": len(nodes),
+                "ficha": ficha}
 
     def researched_perks(self, viewer_id):
         """GM view: every player's finished research (to apply the perks)."""
         with self.db.connect() as con:
             self._admin(con, viewer_id)
             return [dict(row) for row in con.execute(
-                """SELECT u.id AS user_id,u.display_name,n.name,n.tier,n.effect,n.tree,r.status,r.ops_left,
+                """SELECT u.id AS user_id,u.display_name,n.name,n.tier,n.effect,n.tree,n.node_key,r.status,r.ops_left,
                           r.completed_at
                    FROM user_research r JOIN users u ON u.id=r.user_id
                    JOIN research_nodes n ON n.node_key=r.node_key
@@ -283,7 +361,28 @@ class ResearchService:
             ).fetchall()]
 
     # ------------------------------------------------------------ player actions
-    def start_research(self, user_id, node_key):
+    def _unlocked(self, con, user_id, node_key, choice):
+        """A node became DONE: the perks go onto the main ficha, and a
+        one-time gain (+1 ponto de poder) is given now. Returns a note for the
+        notification ('' when nothing to say)."""
+        sync_user_perks(con, user_id)              # the cap goes up before the point
+        points = one_time_grants(node_key, choice)
+        if not points:
+            return ""
+        user = con.execute("SELECT discord_id FROM users WHERE id=?", (int(user_id),)).fetchone()
+        sheet = main_sheet(con, user["discord_id"] if user else None, lock=True,
+                           is_postgres=getattr(self.db, "is_postgres", False))
+        if sheet is None:
+            return " No main ficha to give its bonus to: ask the GM."
+        data = sheet["data"]
+        total_cap, _per = power_caps(data)
+        data["pontos_poder"] = min(total_cap, int(data["pontos_poder"]) + points)
+        write_sheet(con, sheet, normalize_ficha(data), "RESEARCH")
+        return f" {sheet['name']}: +{points} ponto(s) de poder."
+
+    def start_research(self, user_id, node_key, choice=None):
+        """Unlock a node now. ``choice``: the attribute a node like
+        Aprimoramento Hereditário asks for."""
         with self.db.connect() as con:
             self._user(con, user_id)
             self.db.lock_user_economy(con, user_id)
@@ -295,9 +394,25 @@ class ResearchService:
             progress = self._progress(con, user_id)
             busy = any(state["status"] == "ACTIVE" for state in progress.values())
             data = self._data_balance(con, user_id)
-            reason = self.block_reason(node, progress, by_key, data, busy)
+            attribute = self.attribute_cost(node)
+            sheet = self._main_ficha(con, user_id, lock=True) if attribute else None
+            reason = self.block_reason(node, progress, by_key, data, busy, self._ficha_view(sheet))
             if reason:
                 raise ValueError(f"{node['name']}: {reason}.")
+            choice = str(choice or "").strip().lower()
+            if needs_choice(node["node_key"]) == "atributo" and choice not in ATTRIBUTES:
+                raise ValueError(f"{node['name']}: pick the attribute (VIGOR, TÉCNICA, MENTE or NÚCLEO).")
+            if not needs_choice(node["node_key"]):
+                choice = ""
+            if attribute:
+                # The capstone's price: 1 point of its attribute off the main ficha.
+                ficha = spend_attribute(sheet["data"], attribute)
+                con.execute(
+                    "UPDATE character_sheets SET data_json=?, version=version+1, updated_at=?, updated_by=? "
+                    "WHERE id=?",
+                    (json.dumps(ficha, ensure_ascii=False), _now(), f"RESEARCH:{node['name']}"[:80],
+                     int(sheet["id"])),
+                )
             cost = int(node["data_cost"])
             if cost:
                 con.execute("UPDATE user_economy SET data_balance=data_balance-?,updated_at=? WHERE user_id=?",
@@ -309,69 +424,48 @@ class ResearchService:
             ops = int(node["research_ops"])
             status = "ACTIVE" if ops > 0 else "DONE"
             con.execute(
-                """INSERT INTO user_research(user_id,node_key,status,ops_left,data_spent,started_at,completed_at)
-                   VALUES(?,?,?,?,?,?,?)""",
-                (int(user_id), node["node_key"], status, ops, cost, _now(), None if ops else _now()),
+                """INSERT INTO user_research(user_id,node_key,status,ops_left,data_spent,started_at,completed_at,
+                                            choice)
+                   VALUES(?,?,?,?,?,?,?,?)""",
+                (int(user_id), node["node_key"], status, ops, cost, _now(), None if ops else _now(), choice),
             )
             if not ops:
+                paid = f" {sheet['name']} paid 1 {ATTRIBUTE_LABELS[attribute]}." if attribute else ""
+                gained = self._unlocked(con, user_id, node["node_key"], choice)
                 con.execute(
                     "INSERT INTO user_notifications(user_id,title,body,category,created_at) VALUES(?,?,?,?,?)",
-                    (int(user_id), "Research complete",
-                     f"{node['name']} is done. Tell the GM to apply the perk.", "RESEARCH", _now()),
+                    (int(user_id), "Research complete", f"{node['name']} is done.{paid}{gained}", "RESEARCH",
+                     _now()),
                 )
             return status
 
-    def cancel_research(self, user_id):
-        """Stop the running project; half of its DATA comes back (rounded down)."""
-        with self.db.connect() as con:
-            self._user(con, user_id)
-            self.db.lock_user_economy(con, user_id)
-            row = con.execute(
-                """SELECT r.node_key,r.data_spent,n.name FROM user_research r
-                   JOIN research_nodes n ON n.node_key=r.node_key
-                   WHERE r.user_id=? AND r.status='ACTIVE'""", (int(user_id),)
-            ).fetchone()
-            if not row:
-                raise ValueError("No research is running.")
-            refund = int(int(row["data_spent"] or 0) * CANCEL_REFUND)
-            # Refund only what THIS call removed (a second click finds nothing).
-            removed = con.execute(
-                "DELETE FROM user_research WHERE user_id=? AND node_key=? AND status='ACTIVE' RETURNING node_key",
-                (int(user_id), row["node_key"]),
-            ).fetchone()
-            if not removed:
-                raise ValueError("No research is running.")
-            if refund:
-                con.execute("UPDATE user_economy SET data_balance=data_balance+?,updated_at=? WHERE user_id=?",
-                            (refund, _now(), int(user_id)))
-                con.execute(
-                    "INSERT INTO economy_ledger(user_id,currency,amount,reason,created_at) VALUES(?,?,?,?,?)",
-                    (int(user_id), "DATA", refund, f"Research cancelled: {row['name']}", _now()),
-                )
-            return refund
-
     # ------------------------------------------------------------ GM
-    def save_node(self, node_key, name, effect, data_cost, research_ops, actor_id):
+    def save_node(self, node_key, name, effect, data_cost, actor_id, attr_cost=""):
+        """GM: a node's name, perk, DATA cost and attribute cost ('' = none)."""
         name = " ".join(str(name or "").split())
         effect = str(effect or "").strip()
         if not name or len(name) > 80:
             raise ValueError("Give the research a name (max 80 characters).")
         if len(effect) > 500:
             raise ValueError("The perk text can have at most 500 characters.")
-        data_cost, research_ops = int(data_cost), int(research_ops)
-        if not 0 <= data_cost <= MAX_COST or not 0 <= research_ops <= MAX_OPS:
-            raise ValueError(f"Cost 0-{MAX_COST} DATA, time 0-{MAX_OPS} operations.")
+        data_cost = int(data_cost)
+        if not 0 <= data_cost <= MAX_COST:
+            raise ValueError(f"Cost 0-{MAX_COST} DATA.")
+        attr_cost = str(attr_cost or "").strip().lower()
+        if attr_cost and attr_cost not in ATTRIBUTES:
+            raise ValueError("The attribute cost must be VIGOR, TÉCNICA, MENTE, NÚCLEO or none.")
         with self.db.connect() as con:
             self._admin(con, actor_id)
             updated = con.execute(
-                "UPDATE research_nodes SET name=?,effect=?,data_cost=?,research_ops=? WHERE node_key=?",
-                (name, effect, data_cost, research_ops, str(node_key)),
+                "UPDATE research_nodes SET name=?,effect=?,data_cost=?,research_ops=0,attr_cost=? WHERE node_key=?",
+                (name, effect, data_cost, attr_cost, str(node_key)),
             )
             if not getattr(updated, "rowcount", 1):
                 raise ValueError("That research does not exist.")
 
-    def grant_research(self, user_id, node_key, actor_id):
-        """GM: mark a node DONE for a player (no cost; parents too)."""
+    def grant_research(self, user_id, node_key, actor_id, choice=None):
+        """GM: mark a node DONE for a player (no cost; parents too). A
+        one-time gain is given like when the player researches it."""
         with self.db.connect() as con:
             self._admin(con, actor_id)
             self._user(con, user_id)
@@ -379,17 +473,27 @@ class ResearchService:
             key = str(node_key)
             if key not in by_key:
                 raise ValueError("That research does not exist.")
+            choice = str(choice or "").strip().lower()
+            if needs_choice(key) == "atributo" and choice not in ATTRIBUTES:
+                raise ValueError(f"{by_key[key]['name']}: pick the attribute.")
             chain = []
             while key:
                 chain.append(key)
                 key = by_key[key].get("parent_key")
-            for key in chain:
+            done = {state_key for state_key, state in self._progress(con, user_id).items()
+                    if state["status"] == "DONE"}
+            for key in reversed(chain):             # root first: caps before gains
+                picked = choice if key == str(node_key) and needs_choice(key) else ""
                 con.execute(
-                    """INSERT INTO user_research(user_id,node_key,status,ops_left,data_spent,started_at,completed_at)
-                       VALUES(?,?,'DONE',0,0,?,?) ON CONFLICT(user_id,node_key)
+                    """INSERT INTO user_research(user_id,node_key,status,ops_left,data_spent,started_at,completed_at,
+                                                choice)
+                       VALUES(?,?,'DONE',0,0,?,?,?) ON CONFLICT(user_id,node_key)
                        DO UPDATE SET status='DONE',ops_left=0,completed_at=excluded.completed_at""",
-                    (int(user_id), key, _now(), _now()),
+                    (int(user_id), key, _now(), _now(), picked),
                 )
+                if key not in done:
+                    self._unlocked(con, user_id, key, picked)
+            sync_user_perks(con, user_id)
 
     def revoke_research(self, user_id, node_key, actor_id):
         """GM: remove a node and everything researched under it (no refund)."""
@@ -407,3 +511,6 @@ class ResearchService:
             placeholders = ",".join("?" for _ in removed)
             con.execute(f"DELETE FROM user_research WHERE user_id=? AND node_key IN ({placeholders})",
                         (int(user_id), *sorted(removed)))
+            # The perks leave the ficha (attribute points it gave stay: the GM
+            # lowers them by hand if they should go too).
+            sync_user_perks(con, user_id)

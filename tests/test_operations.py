@@ -177,6 +177,20 @@ class OperationServiceTests(unittest.TestCase):
             1,
         )
 
+    def test_latest_message_time_is_the_newest_message_in_mixed_time_zones(self):
+        # Brazil wrote first (09:12 UTC), Florida answered (09:30 UTC): as text
+        # '06:12-03:00' > '05:30-04:00', so the older message was shown as the latest.
+        conversation_id = self.service.dm_conversation(self.player_id, self.admin_id)
+        first = self.service.send_message(conversation_id, self.admin_id, "Brazil")
+        second = self.service.send_message(conversation_id, self.admin_id, "Florida")
+        with self.db.connect() as con:
+            con.execute("UPDATE user_messages SET created_at=? WHERE id=?", ("2026-11-18T06:12:00-03:00", first))
+            con.execute("UPDATE user_messages SET created_at=? WHERE id=?", ("2026-11-18T05:30:00-04:00", second))
+        unread = self.service.conversation_unread_summaries(self.player_id)[conversation_id]
+        self.assertEqual(unread["latest_unread_at"], "2026-11-18T05:30:00-04:00")
+        row = next(r for r in self.service.conversations(self.player_id) if int(r["id"]) == conversation_id)
+        self.assertEqual(row["last_message_at"], "2026-11-18T05:30:00-04:00")
+
     def test_new_squad_member_does_not_inherit_older_messages_as_unread(self):
         recruit_id = self.db.create_user(
             "recruit", "New Recruit", "secure-password-789", rank="AGENTE"
@@ -571,6 +585,46 @@ class OperationServiceTests(unittest.TestCase):
             row["title"] for row in self.service.operation_briefing_missions(next_operation)
         })
 
+    def test_recon_on_a_plot_whose_mission_just_relocated_there_doesnt_crash(self):
+        # The mission that relocated here this operation is skipped by recon,
+        # which then tried to create a 2nd mission on the plot: a raw
+        # "UNIQUE constraint failed" error for the player.
+        self.service.create_bank_mission("Spare", "s", "LOW", actor_id=self.admin_id)
+        operation = self.service.start_operation("Op", [self.player_id], self.admin_id)
+        self.service.create_bank_mission("Another", "a", "LOW", actor_id=self.admin_id)   # one recon could use
+        with self.db.connect() as con:      # the mission on North arrived by relocation this operation
+            con.execute("UPDATE map_missions SET last_relocation_operation_id=? WHERE plot_id=? AND active=1",
+                        (operation, self.plot_ids[1]))
+        with self.assertRaisesRegex(ValueError, "nothing new"):
+            self.service.recon(self.plot_ids[1], self.player_id, manual=False)
+        with self.db.connect() as con:
+            count = con.execute("SELECT COUNT(*) FROM map_missions WHERE plot_id=? AND active=1",
+                                (self.plot_ids[1],)).fetchone()[0]
+        self.assertEqual(count, 1)
+
+    def test_a_paid_manual_recon_still_finds_a_mission_when_its_template_was_deleted(self):
+        # The GM deleted the operation's manual template after a player paid
+        # 1 BP for the manual recon: the next operation created nothing.
+        self.service.create_plot("South", [(10, 30), (30, 30), (30, 50), (10, 50)], self.admin_id)   # room for it
+        auto = self.service.create_bank_mission("Auto", "a", "LOW", actor_id=self.admin_id)
+        manual = self.service.create_bank_mission("Manual", "m", "LOW", actor_id=self.admin_id)
+        self.service.create_bank_mission("Spare", "s", "LOW", actor_id=self.admin_id)
+        with patch("app.operations.random.randrange", return_value=99):
+            self.service.start_operation("Op1", [self.player_id], self.admin_id,
+                                         auto_mission_template_id=auto, manual_mission_template_id=manual)
+        plot = next(p["id"] for p in self.service.list_plots(viewer_id=self.player_id)
+                    if self.service.manual_recon_availability(self.player_id, p["id"])["available"])
+        self.service.recon(plot, self.player_id, manual=True)
+        self.service.delete_bank_mission(manual, self.admin_id)
+        self.service.close_operation(self.admin_id)
+        with patch("app.operations.random.randrange", return_value=99):
+            self.service.start_operation("Op2", [self.player_id], self.admin_id)
+        with self.db.connect() as con:
+            found = con.execute(
+                "SELECT m.title FROM map_missions m JOIN map_mission_intel i ON i.mission_id=m.id "
+                "WHERE m.active=1 AND i.recon_type='MANUAL'").fetchall()
+        self.assertEqual([row["title"] for row in found], ["Spare"])
+
     def test_faction_recon_can_find_enemy_without_a_mission_and_does_not_carry_over(self):
         self.service.set_owner(self.plot_ids[1], "LSH", self.admin_id)
         self.service.start_operation("Friday session", [self.player_id], self.admin_id)
@@ -706,10 +760,26 @@ class OperationServiceTests(unittest.TestCase):
         north = next(plot for plot in self.service.list_plots(viewer_id=self.player_id)
                      if plot["id"] == self.plot_ids[1])
         self.assertEqual(north["owner"], "NEUTRAL")
+        # Nothing in a player's data gives the hidden owner away.
+        self.assertEqual(north["actual_owner"], "NEUTRAL")
+        self.assertNotIn("intervention_plot_id", north)
+        enemy = next(plot for plot in self.service.list_plots(viewer_id=self.player_id)
+                     if plot["id"] == self.plot_ids[2])
+        self.assertEqual((enemy["owner"], enemy["actual_owner"]), ("NEUTRAL", "NEUTRAL"))
+        gm_north = next(plot for plot in self.service.list_plots(True, self.admin_id)
+                        if plot["id"] == self.plot_ids[1])
+        self.assertEqual(gm_north["actual_owner"], "GOVERNMENT")                 # the GM still sees it
         self.service.faction_recon("GOVERNMENT", self.player_id)
         north = next(plot for plot in self.service.list_plots(viewer_id=self.player_id)
                      if plot["id"] == self.plot_ids[1])
         self.assertEqual(north["owner"], "GOVERNMENT")
+        with self.service.db.connect() as con:                                # 1 BP left
+            con.execute("UPDATE operation_points SET balance=1 WHERE user_id=?", (self.player_id,))
+        with self.assertRaisesRegex(ValueError, "already revealed"):
+            self.service.faction_recon("GOVERNMENT", self.player_id)          # nothing new to see
+        balance = next(row["balance"] for row in self.service.point_balances(self.player_id)
+                       if row["id"] == self.player_id)
+        self.assertEqual(balance, 1)                                           # not charged
 
     def test_interventions_rotate_when_enough_plots_exist_and_stay_hidden(self):
         self.service.create_plot(
@@ -763,6 +833,19 @@ class OperationServiceTests(unittest.TestCase):
         moon_row = next(row for row in moon_balances if row["id"] == moon_id)
         self.assertEqual(moon_row["balance"], 1)
         self.assertNotIn(moon_id, [row["id"] for row in public_balances])
+
+    def test_moon_joining_late_gets_bp_like_at_the_start(self):
+        # Approving MOON's join request gave it no BP (every admin role was
+        # skipped), unlike START OPERATION, so it stood out from the players.
+        moon_id = self.db.create_user(
+            "moon", "Moon Operator", "moon-secure-password-123", rank="AGENTE", role="MOON", clearance=5,
+        )
+        operation_id = self.service.start_operation("Late stealth", [self.player_id], self.admin_id)
+        self.service.request_to_join_operation(operation_id, moon_id, "on my way")
+        request = self.service.pending_operation_requests(self.admin_id)[0]["id"]
+        self.service.respond_operation_request(request, self.admin_id, True)
+        moon_row = next(row for row in self.service.point_balances(moon_id) if row["id"] == moon_id)
+        self.assertEqual(moon_row["balance"], 1)
 
     def test_operation_briefing_only_shows_auto_manual_recon_and_pending_completed_missions(self):
         auto_template = self.service.create_bank_mission("Briefing auto", "Auto", "LOW", actor_id=self.admin_id)

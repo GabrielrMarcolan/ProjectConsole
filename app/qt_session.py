@@ -43,10 +43,10 @@ def _color(name, alpha):
 
 try:
     from .battle import DEFAULT_SPEED, fog_of, movement_blockers, parse_cell, reachable_cells
-    from .targeting import Board, clean_ability, resolve, target_tiles
+    from .targeting import Board, clean_ability, effect_cells, resolve, target_tiles
 except ImportError:
     from battle import DEFAULT_SPEED, fog_of, movement_blockers, parse_cell, reachable_cells
-    from targeting import Board, clean_ability, resolve, target_tiles
+    from targeting import Board, clean_ability, effect_cells, resolve, target_tiles
 
 
 def _font(size, weight=QFont.Weight.Bold):
@@ -547,10 +547,22 @@ class BattleBoard(QGraphicsView):
                 line.setZValue(2.9)
                 self._preview_items.append(line)
             return
+        # What stays on the map (zone / trap / barrier, LASTS > 0) shows in
+        # its own colour, like the FICHAS practice map: it used to be missing
+        # here, and a PLACEMENT (no damage on the cast) looked like a hit.
+        ability = shot["ability"]
+        lasting = effect_cells(shot, self.engine_board())
+        if lasting:
+            color = EFFECT_COLORS.get(ability["efeito"], "#ffffff")
+            stay_pen = QPen(QColor(color), 1.5, Qt.PenStyle.DashLine)
+            stay_pen.setCosmetic(True)
+            for (x, y) in lasting:
+                self._preview_items.append(self._cell_rect(
+                    x, y, 2, QBrush(_color(color, 120), Qt.BrushStyle.Dense4Pattern), stay_pen, 2.65))
         hit_fill = _color(TARGET_COLORS["affected"], 120)
         hit_pen = QPen(QColor(TARGET_COLORS["affected_edge"]), 1.5)
         hit_pen.setCosmetic(True)
-        for (x, y) in shot["area"]:
+        for (x, y) in ([] if ability["tipo"] == "COLOCACAO" else shot["area"]):
             self._preview_items.append(self._cell_rect(x, y, 4, hit_fill, hit_pen, 2.7))
         path_fill = _color(TARGET_COLORS["trajectory"], 150)
         lobbed = shot["ability"]["trajetoria"] == "ARCO"

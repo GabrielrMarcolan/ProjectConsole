@@ -36,6 +36,16 @@ class DiceParserTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             rolar_expr("101d6")
 
+    def test_huge_plain_numbers_are_refused(self):
+        # '1d4+99999999999' passed: the total didn't fit the battle's HP /
+        # roll columns on PostgreSQL and the attack failed with a database error.
+        with self.assertRaisesRegex(ValueError, "too large"):
+            rolar_expr("1d4+99999999999")
+        with self.assertRaisesRegex(ValueError, "too large"):
+            rolar_expr("-100001")
+        self.assertEqual(self.roll("1d4+100000"), 100003)
+        self.assertEqual(self.roll("-1d4"), -3)              # a healing die
+
     def test_fv_cost_dice_roll_as_dice(self):
         self.assertEqual(clean_fv_cost("d4"), "d4")
         self.assertEqual(self.roll(clean_fv_cost("d4"), value=2), 2)   # was a flat 4
@@ -82,12 +92,35 @@ BOT = Path(__file__).resolve().parents[2] / "discord-bot" / "main.py"
 class BotParserMatchesTests(unittest.TestCase):
     def test_bot_parser_reads_signs_too(self):
         source = BOT.read_text(encoding="utf-8")
-        start = source.index("TERMO_RE = ")
+        start = source.index("def _inteiro")
         end = source.index("\ndef criar_ficha_json")
-        namespace = {"re": __import__("re"), "MAX_DADOS": 100, "MAX_FACES": 1000, "random": _Fixed(3)}
+        namespace = {"re": __import__("re"), "random": _Fixed(3)}
         exec(source[start:end], namespace)
         self.assertEqual(namespace["rolar_expr"]("2d6-1d4")[1], 3)
         self.assertEqual(namespace["rolar_expr"]("d20+1")[1], 4)
+        # Attribute names, like the app: '1d2+VIGOR' with VIGOR 4 (the d2 rolls 2).
+        self.assertEqual(namespace["rolar_expr"]("1d2+VIGOR", "quantitativo", {"vigor": 4})[1], 6)
+        self.assertEqual(namespace["resolver_atributos"]("NÚCLEOd4+mente/2", {"nucleo": 2, "mente": 3}), "2d4+1")
+        self.assertIsNone(namespace["validar_expr"]("1d2+VIGOR"))
+        self.assertIsNotNone(namespace["validar_expr"]("1d2+FORCA"))
+
+    def test_bot_accepts_healing_dice_and_refuses_what_the_app_refuses(self):
+        # '!dados add Raiva cura -1d4' was refused, though the app plays a
+        # negative die as healing; '1d4+99999999999' was accepted and broke
+        # the attack in the app.
+        source = BOT.read_text(encoding="utf-8")
+        start = source.index("def _inteiro")
+        end = source.index("\ndef criar_ficha_json")
+        namespace = {"re": __import__("re"), "random": _Fixed(3)}
+        exec(source[start:end], namespace)
+        validar = namespace["validar_expr"]
+        for ok in ("-1d4", "1d8+2", "2d6-1d4", "d20", "+3", "1d4+100000"):
+            self.assertIsNone(validar(ok), ok)
+        for bad in ("1d4+99999999999", "-100001", "101d6", "fogo", "1d6+"):
+            self.assertIsNotNone(validar(bad), bad)
+            with self.assertRaises(ValueError, msg=bad):
+                rolar_expr(bad)                        # the app refuses the same ones
+        self.assertEqual(namespace["rolar_expr"]("-1d4")[1], -3)
 
 
 if __name__ == "__main__":

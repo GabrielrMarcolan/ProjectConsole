@@ -37,6 +37,34 @@ class PostgreSQLDatabaseTests(unittest.TestCase):
             _postgres_sql("INSERT INTO document_templates(name) VALUES(?) ON CONFLICT(name) DO UPDATE SET name=excluded.name"),
         )
 
+    def test_a_dropped_connection_reports_itself_instead_of_an_attributeerror(self):
+        # A client-side error (connection dropped) has sqlstate None: the
+        # error handler crashed on None.startswith and hid the real error.
+        import psycopg
+
+        class _Raw:
+            def rollback(self):
+                pass
+
+            def commit(self):
+                pass
+
+        class _Pool:
+            def getconn(self):
+                return _Raw()
+
+            def putconn(self, _raw):
+                pass
+
+        db = LSHDatabase(dsn="postgresql://example.invalid/lsh", initialize=False)
+        states = []
+        db.connection_state_callback = states.append
+        db._postgres_pool = lambda: _Pool()
+        with self.assertRaises(psycopg.OperationalError):
+            with db.connect():
+                raise psycopg.OperationalError("server closed the connection unexpectedly")
+        self.assertEqual(states, [True, False])     # "connected", then "connection lost"
+
     def test_postgres_database_can_be_created_without_connecting(self):
         db = LSHDatabase(dsn="postgresql://example.invalid/lsh", initialize=False)
 

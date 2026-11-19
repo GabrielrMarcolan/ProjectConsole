@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -145,6 +145,26 @@ class QtBattleFichasTests(unittest.TestCase):
             window._show_session_state(state)
             self.assertFalse(window.battle_me_box.isHidden())
             self.assertFalse(window.battle_roll_initiative.isHidden())
+            self.assertTrue(window.battle_use_perk.isHidden())           # still rolling: no perks yet
+            fighting = {**state, "session": {**state["session"], "phase": "BATTLE", "battle_round": 1,
+                                             "turn_pin_id": 9, "token": "2:0:2"},
+                        "requests": [{"id": 5, "kind": "PERK", "pin_id": 7, "label": "Seleção Genética",
+                                      "payload": {"note": "reroll"}}]}
+            window._show_session_state(fighting)
+            self.assertFalse(window.battle_use_perk.isHidden())
+            self.assertIn("✨ Seleção Genética — waiting for the GM", window.battle_me_stats.text())
+            options = [{"key": "bsh_selecao", "name": "Seleção Genética", "effect": "rerrola", "limit":
+                        "1x por batalha", "left": 0},
+                       {"key": "bio_estrutural", "name": "Aprimoramento Estrutural", "effect": "+3", "limit": "",
+                        "left": None}]
+            with patch("qt_app.QDialog.exec", return_value=QDialog.DialogCode.Accepted), \
+                    patch.object(window, "_run") as run:
+                window._perk_dialog({"id": 7}, options)          # the used one is greyed out: the other is picked
+                self.assertEqual(run.call_args.args[2], "ASKING TO USE A PERK")
+            with patch("qt_app.QMessageBox.information") as told:
+                window._perk_dialog({"id": 7}, [])
+                told.assert_called_once()
+            window._show_session_state(state)
             self.assertIn("ROLLING INITIATIVE", window.battle_banner_turn.text())
             texts = [b.text() for b in window.battle_me_rolls.findChildren(QPushButton)]
             self.assertIn("VIGOR (6d20)", texts)
@@ -192,6 +212,18 @@ class QtBattleFichasTests(unittest.TestCase):
         self.assertNotIn("preset_initiative", view["pins"][0])
         self.assertNotIn("fv", view["pins"][1])
         self.assertFalse(view["admin"])
+        # Lasting effects on the TV: like a player's own screen.
+        state["session"] = {"fog": {"on": True, "revealed": ["1,1", "2,2"]}, "effects": [
+            {"owner_pin_id": 1, "kind": "ARMADILHA", "cells": [[1, 1]], "expr": "1d6"},   # enemy trap
+            {"owner_pin_id": 2, "kind": "ZONA", "cells": [[1, 1]], "expr": "1d4"},        # hidden owner
+            {"owner_pin_id": 3, "kind": "ZONA", "cells": [[2, 2], [5, 5]], "expr": "1d4"},  # half in fog
+        ], "tiles": {}}
+        state["pins"][0].update(grid_x=1, grid_y=1)
+        state["pins"][2].update(grid_x=2, grid_y=2)
+        state["requests"] = [{"id": 9}]
+        view = players_view(state)
+        self.assertEqual([(e["owner_pin_id"], e["cells"]) for e in view["session"]["effects"]], [(3, [[2, 2]])])
+        self.assertEqual(view["requests"], [])
 
     def test_messages_loaded_for_a_conversation_left_meanwhile_arent_shown(self):
         window = MainWindow(_Auth())
@@ -249,6 +281,92 @@ class QtBattleFichasTests(unittest.TestCase):
             window.mark_notification_read()
             labels = [item[2] for item in window._request_queue]
             self.assertEqual(sum(label.startswith("UPDATING NOTIFICATION #") for label in labels), 2)
+        finally:
+            window.close()
+
+    def test_pin_editor_keeps_gm_edits_and_saves_only_what_changed(self):
+        window = MainWindow(_Auth())
+        try:
+            def state(hp):
+                pin = {"id": 5, "name": "Thug", "kind": "ENEMY", "state": "HURT", "hp": hp, "max_hp": 10,
+                       "hidden": False, "sheet_id": None, "move_speed": 5, "preset_initiative": None,
+                       "conditions": []}
+                return {"session": {"id": 1}, "pins": [pin], "admin": True}
+            window._battle_state = state(10)
+            window._show_battle_pin(5)
+            window.battle_hidden.click()                    # the GM ticks HIDDEN...
+            window._battle_state = state(4)                 # ...a player hits the Thug meanwhile
+            window._show_battle_pin(5)                      # the 3 s refresh arrives
+            self.assertTrue(window.battle_hidden.isChecked())   # the GM's edit survives
+            sent = {}
+            window.battle_board.selected_pin = 5
+            window.battle.update_pin = lambda pin_id, actor, **changes: sent.update(changes)
+            window._battle_call = lambda operation, label: operation()
+            window._save_battle_pin()
+            self.assertEqual(sent, {"hidden": True})        # the old HP 10 is not written back
+            window._show_battle_pin(5)
+            self.assertEqual(window.battle_hp.value(), 4)   # after saving, fields follow the server again
+        finally:
+            window.close()
+
+    def test_request_amounts_keep_edits_heal_and_count_in_accept_all(self):
+        from PySide6.QtWidgets import QSpinBox
+        window = MainWindow(_Auth())
+        try:
+            def request(rid, total):
+                return {"id": rid, "kind": "DAMAGE", "pin_name": "Raiva", "target_name": "Ana", "label": "cura",
+                        "expr": "-1d6", "details": [], "total": total, "payload": {}}
+            state = {"admin": True, "pins": [], "requests": [request(1, -4), request(2, 5)]}
+            window._show_damage_requests(state)
+            boxes = window.battle_requests_box.findChildren(QSpinBox)
+            self.assertEqual(boxes[0].value(), -4)              # healing isn't clamped to 0 any more
+            boxes[1].setValue(2)                                # the GM lowers the 2nd one...
+            state["requests"].append(request(3, 6))             # ...and a new request arrives
+            window._show_damage_requests(state)
+            from PySide6.QtCore import QCoreApplication, QEvent
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)   # the old rows go
+            boxes = window.battle_requests_box.findChildren(QSpinBox)
+            self.assertEqual([box.value() for box in boxes], [-4, 2, 6])   # the edit survived
+            sent = []
+            window.battle.resolve_damage_request = lambda rid, accept, actor, amount=None: sent.append((rid, amount))
+            window._battle_call = lambda operation, label: operation()
+            window._resolve_damage_requests([1, 2, 3], True)
+            self.assertEqual(sent, [(1, None), (2, 2), (3, None)])          # ACCEPT ALL uses the edit
+        finally:
+            window.close()
+
+    def test_players_link_discord_with_a_code_not_by_typing_an_id(self):
+        window = MainWindow(_player_auth())
+        try:
+            self.assertTrue(window.discord_id_input.isReadOnly())        # can't type someone else's id
+            window._run = lambda operation, success, label, **_k: success(operation())
+            window.sheets = type("S", (), {"create_link_code": lambda self, uid: "K7Q2XB"})()
+            window.link_discord()
+            self.assertIn("!vincular K7Q2XB", window.discord_id_status.text())
+            self.assertTrue(window._discord_link_timer.isActive())
+            window.db = type("D", (), {"get_user": lambda self, uid: {"id": uid, "discord_id": "4242"}})()
+            window.fichas_view.refresh = lambda **_k: None
+            window._check_discord_link()                                 # the bot linked it meanwhile
+            self.assertEqual(window.discord_id_input.text(), "4242")
+            self.assertFalse(window._discord_link_timer.isActive())
+        finally:
+            window.close()
+        gm = MainWindow(_Auth())
+        try:
+            self.assertFalse(gm.discord_id_input.isReadOnly())          # the GM may still type one
+        finally:
+            gm.close()
+
+    def test_a_refused_pin_move_redraws_the_board(self):
+        from unittest import mock
+        window = MainWindow(_Auth())
+        try:
+            reloads = []
+            window.load_session_state = lambda *a, **k: reloads.append(k)
+            window.auth.run_background = lambda op, done, failed: (failed("Another pin is on that cell."), True)[1]
+            with mock.patch("qt_app.QMessageBox.warning"):
+                window._battle_pin_moved(1, 3, 3)
+            self.assertEqual(len(reloads), 1)       # the pin goes back where the server has it
         finally:
             window.close()
 
@@ -403,6 +521,10 @@ class QtBattleFichasTests(unittest.TestCase):
         window = MainWindow(_Auth())
         try:
             view = window.fichas_view
+            header = view.dice_table.horizontalHeader()               # attack first, then damage
+            self.assertEqual([view.dice_table.horizontalHeaderItem(header.logicalIndex(position)).text()
+                              for position in range(view.dice_table.columnCount())],
+                             ["NAME", "TYPE", "ACERTO", "DANO", "MODE", "ATTACK", "FV COST"])
             sheet = {"id": 1, "name": "Raiva", "owner_discord_id": "5", "owner_name": "Flowerman",
                      "version": 3, "updated_by": "DISCORD", "editable": True, "data": {
                          "principal": True, "atributos": {"vigor": 5, "tecnica": 2, "mente": 4, "nucleo": 5},
@@ -418,13 +540,25 @@ class QtBattleFichasTests(unittest.TestCase):
             self.assertEqual(view.vida_bar.format(), "38 / 60")
             self.assertIn("0 of 5", view.powers_title.text())
             self.assertFalse(view.save_button.isEnabled())
-            view.attr_spins["vigor"].setValue(6)
+            self.assertEqual(view.attr_spins["vigor"].maximum(), 5)   # limit 4, but 5 from before stays
+            view.attr_spins["vigor"].setValue(4)
             self.assertTrue(view.save_button.isEnabled())
+            self.assertIn("= 6 blocos", view.movement_label.text())  # 3 + (4 + 2) // 2
             attributes, modes, powers, equipment, custom = view._collect()
-            self.assertEqual(attributes["vigor"], 6)
+            self.assertEqual(attributes["vigor"], 4)
             self.assertEqual(equipment["arma"], "Glock")
             self.assertEqual(equipment["apetrechos"], ["Cinto_espacial"])
             self.assertEqual(custom, {"fogo": {"expr": "2d3", "modo": "quantitativo"}})
+            # +1 VIDA (or a reload) with that unsaved edit: the edit stays, the
+            # bar moves (the whole editor used to refill and drop the edit).
+            healed = {**sheet, "version": 4, "data": {**sheet["data"], "vida_atual": 39}}
+            view._show(([healed], "1:4", ["Lanterna Tática"], None))
+            self.assertEqual(view.attr_spins["vigor"].value(), 4)
+            self.assertTrue(view.save_button.isEnabled())
+            self.assertEqual(view.vida_bar.format(), "39 / 60")
+            view._set_dirty(False)                                  # saved: a reload refills it all
+            view._show(([healed], "1:4", ["Lanterna Tática"], None))
+            self.assertEqual(view.attr_spins["vigor"].value(), 5)
         finally:
             window.close()
 

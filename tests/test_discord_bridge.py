@@ -155,6 +155,16 @@ class DiscordBridgeTests(unittest.TestCase):
         self.assertNotIn("HP", " ".join(lines))
         self.assertTrue(self.bridge.log_roll(42, "VIGOR (2d20): 17"))
 
+    def test_vincular_links_the_account_that_made_the_code(self):
+        self.bridge._connect = lambda: True
+        code = SheetService(self.db).create_link_code(self.player)
+        ok, message = self.bridge.link_account(code, 4242)
+        self.assertTrue(ok)
+        self.assertIn("Player", message)
+        self.assertEqual(dict(self.db.get_user(self.player))["discord_id"], "4242")
+        self.assertFalse(self.bridge.link_account(code, 4242)[0])      # once only
+        self.assertFalse(self.bridge.link_account("ZZZZZZ", 4242)[0])
+
     def test_sync_loop_inputs_sheet_token_and_battle_music_people(self):
         sheets = SheetService(self.db)
         before = self.bridge.sheets_token()

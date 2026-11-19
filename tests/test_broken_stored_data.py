@@ -135,7 +135,118 @@ class BrokenRowsTests(unittest.TestCase):
             self.assertTrue(lsh_bridge.save_fichas(fichas))
 
 
+class DiscordLinkCodeTests(unittest.TestCase):
+    """Players link Discord with a code the bot confirms: typing an id let
+    anyone claim someone else's Discord account and its fichas."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.db = LSHDatabase(Path(self.folder.name) / "link.sqlite3")
+        self.gm = self.db.create_user("gm", "GM", "secure-password-123", rank="AGENTE", role="ADMIN", clearance=5)
+        self.ana = self.db.create_user("ana", "Ana", "secure-password-456", rank="AGENTE")
+        self.bob = self.db.create_user("bob", "Bob", "secure-password-789", rank="AGENTE")
+        self.sheets = SheetService(self.db)
+        self.sheets.import_fichas({"Raiva": {"dono": 111, "vida": 60}}, self.gm)
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def discord_of(self, user_id):
+        return dict(self.db.get_user(user_id))["discord_id"]
+
+    def test_a_player_cant_type_someone_elses_discord_id(self):
+        with self.assertRaisesRegex(PermissionError, "LINK DISCORD"):
+            self.sheets.set_discord_id(self.bob, "111", self.bob)      # Ana's Discord, not his
+        self.assertEqual(self.sheets.list_sheets(self.bob), [])        # no access to Raiva
+        self.sheets.set_discord_id(self.ana, "111", self.gm)           # the GM still can
+        self.sheets.set_discord_id(self.ana, "", self.ana)             # and anyone may unlink
+
+    def test_the_code_links_whoever_typed_it_once(self):
+        code = self.sheets.create_link_code(self.ana)
+        self.assertEqual(self.sheets.redeem_link_code(code.lower(), "111"), "Ana")   # !vincular on Discord
+        self.assertEqual(self.discord_of(self.ana), "111")
+        self.assertEqual([s["name"] for s in self.sheets.list_sheets(self.ana)], ["Raiva"])
+        with self.assertRaisesRegex(ValueError, "inválido"):
+            self.sheets.redeem_link_code(code, "222")                   # works only once
+
+    def test_expired_codes_and_taken_accounts_are_refused(self):
+        code = self.sheets.create_link_code(self.bob)
+        with self.db.connect() as con:
+            con.execute("UPDATE discord_link_codes SET expires_at='2000-01-01T00:00:00+00:00'")
+        with self.assertRaisesRegex(ValueError, "expirado"):
+            self.sheets.redeem_link_code(code, "222")
+        self.sheets.set_discord_id(self.ana, "111", self.gm)
+        code = self.sheets.create_link_code(self.bob)
+        with self.assertRaisesRegex(ValueError, "Ana"):
+            self.sheets.redeem_link_code(code, "111")                   # Ana's Discord stays hers
+        self.assertIsNone(self.discord_of(self.bob))
+
+    def test_a_disabled_account_doesnt_keep_the_discord_account(self):
+        # The player's old account was disabled and a new one made: !vincular
+        # said "already linked to Ana, ask the GM" and the GM got the same.
+        self.sheets.set_discord_id(self.ana, "111", self.gm)
+        self.db.deactivate_user(self.ana, self.gm)
+        code = self.sheets.create_link_code(self.bob)
+        self.assertEqual(self.sheets.redeem_link_code(code, "111"), "Bob")
+        self.assertIsNone(self.discord_of(self.ana))
+        self.assertEqual(self.sheets.discord_owners(self.gm)[0]["user"]["id"], self.bob)
+
+    def test_swapping_two_links_in_the_owner_dialog_keeps_both(self):
+        source = (Path(__file__).resolve().parents[1] / "app" / "qt_fichas.py").read_text(encoding="utf-8")
+        self.assertIn("changes = unlinks + links", source)
+        self.assertIn("One LSH account can be linked to only one Discord user.", source)
+
+    def test_bot_message_cleanup_is_per_channel_and_music_commands_are_safe(self):
+        source = (BOT / "main.py").read_text(encoding="utf-8")
+        self.assertIn("fila = filas.setdefault(canal, deque())", source)      # per channel
+        self.assertIn("while len(fila) > MANTER_MSGS:", source)               # keeps 3, not 2
+        self.assertIn("await stop_playback(interaction.guild_id)", source)    # /stop clears the soundboard
+        self.assertEqual(source.count("Use this command in a server (voice works there)."), 5)   # no DM crash
+
+    def test_the_bot_has_the_vincular_command(self):
+        source = (BOT / "main.py").read_text(encoding="utf-8")
+        self.assertIn("async def vincular(ctx, codigo: str = None):", source)
+        self.assertIn("lsh_bridge.link_account, codigo, ctx.author.id", source)
+        bridge = (BOT / "lsh_bridge.py").read_text(encoding="utf-8")
+        self.assertIn('_state["sheets"].redeem_link_code(code, str(discord_id))', bridge)
+
+
 class FichaOwnerTests(unittest.TestCase):
+    def test_moving_a_main_ficha_to_another_owner_doesnt_give_them_two(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = LSHDatabase(Path(folder) / "main.sqlite3")
+            gm = db.create_user("gm", "GM", "secure-password-123", rank="AGENTE", role="ADMIN", clearance=5)
+            sheets = SheetService(db)
+            mine = sheets.create_sheet("Raiva", 1, 1, 1, 1, gm, owner_discord_id="111")    # 111's main
+            theirs = sheets.create_sheet("Kai", 1, 1, 1, 1, gm, owner_discord_id="222")   # 222's main
+            sheets.update_sheet(mine, gm, owner_discord_id="222")
+            main = [s["name"] for s in sheets.list_sheets(gm) if s["data"]["principal"]]
+            self.assertEqual(main, ["Kai"])                       # not Kai AND Raiva
+            sheets.delete_sheet(theirs, gm)
+            sheets.update_sheet(mine, gm, owner_discord_id="333")
+            self.assertTrue(sheets.get_sheet(mine, gm)["data"]["principal"])   # 333's only ficha
+
+    def test_deleting_the_main_ficha_passes_the_star_on(self):
+        # The owner was left without a main ficha: !ficha / !stats without a
+        # name answered "Você não tem ficha principal definida".
+        with tempfile.TemporaryDirectory() as folder:
+            db = LSHDatabase(Path(folder) / "heir.sqlite3")
+            gm = db.create_user("gm", "GM", "secure-password-123", rank="AGENTE", role="ADMIN", clearance=5)
+            sheets = SheetService(db)
+            main = sheets.create_sheet("Raiva", 1, 1, 1, 1, gm, owner_discord_id="111")
+            second = sheets.create_sheet("Kai", 1, 1, 1, 1, gm, owner_discord_id="111")
+            other = sheets.create_sheet("Zed", 1, 1, 1, 1, gm, owner_discord_id="222")
+            self.assertFalse(sheets.get_sheet(second, gm)["data"]["principal"])
+            sheets.delete_sheet(main, gm)
+            self.assertTrue(sheets.get_sheet(second, gm)["data"]["principal"])
+            self.assertTrue(sheets.get_sheet(other, gm)["data"]["principal"])     # someone else's: untouched
+            sheets.delete_sheet(second, gm)                                       # the last one: nothing to pass on
+            npc = sheets.create_sheet("Capanga", 1, 1, 1, 1, gm)                  # the GM's, no Discord owner
+            with self.assertRaisesRegex(ValueError, "no Discord owner"):
+                sheets.set_principal(npc, gm)                                     # used to do nothing, silently
+        source = (BOT / "main.py").read_text(encoding="utf-8")
+        self.assertIn('fichas[herdeira]["principal"] = True', source)           # !ficha deletar does the same
+
     def test_owner_in_quotes_is_still_the_owner(self):
         self.assertEqual(ficha_data('{"dono": "566326788955832331"}')["dono"], 566326788955832331)
         self.assertIsNone(ficha_data('{"dono": null}')["dono"])
@@ -185,6 +296,18 @@ class FichaOwnerTests(unittest.TestCase):
         source = (BOT / "main.py").read_text(encoding="utf-8")
         self.assertIn("discord.AllowedMentions(everyone=False, roles=False, users=True", source)
         self.assertIn("allowed_mentions=NO_MASS_PINGS)", source)
+
+    def test_bot_attack_with_curve_is_stored_the_way_the_app_reads_it(self):
+        # "!dados ataque X dado 6 curva 2" said "curva 2 p/ lado"; the app has
+        # no sideways limit and plays it as a lobbed shot. Now both agree.
+        source = (BOT / "main.py").read_text(encoding="utf-8")
+        self.assertIn('ataque = {"tipo": "PROJETIL", "alcance": int(alcance)}', source)
+        self.assertIn('ataque.update(trajetoria="ARCO", colisao="IGNORA")', source)
+        self.assertNotIn("curva {int(ataque.get('lateral')", source)
+        self.assertNotIn("ctx.author.guild_permissions", source)   # DMs: no guild permissions
+        from app.targeting import ability_text
+        self.assertIn("por cima", ability_text(
+            {"tipo": "PROJETIL", "alcance": 6, "trajetoria": "ARCO", "colisao": "IGNORA"}))
 
     def test_a_corrupt_fichas_json_is_copied_before_it_can_be_overwritten(self):
         import os

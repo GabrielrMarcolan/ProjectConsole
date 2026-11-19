@@ -316,5 +316,11 @@ class AttackDialog(QDialog):
         for widget, dim in unused.items():
             widget.setStyleSheet("color: #6f7f76;" if dim else "")
         spec = self.spec()
+        if spec and spec["mira"] != self.aim.currentData():
+            # The engine changed the aim (e.g. a range-0 cone aims by the
+            # mouse direction): show what will really be saved.
+            self.aim.blockSignals(True)
+            self.aim.setCurrentIndex(max(0, self.aim.findData(spec["mira"])))
+            self.aim.blockSignals(False)
         self.preview.set_spec(spec)
         self.summary.setText(ability_text(spec) if spec else "Not an attack: rolls against any target.")

@@ -1326,6 +1326,124 @@ def _add_out_of_turn_requests(connection, is_postgres):
     ])
 
 
+def _add_attribute_limit(connection, is_postgres):
+    """10.13.0: every attribute goes up to the GM's limit (default 4)."""
+    connection.execute(
+        "INSERT INTO operation_settings(key,value) VALUES('attribute_max',4) ON CONFLICT(key) DO NOTHING"
+    )
+
+
+def _instant_research_and_perks(connection, is_postgres):
+    """10.13.0: research is instant; tier IV also costs 1 attribute point
+    (``attr_cost``). A project still in the lab is finished now (it was paid
+    for). The 75 perks get the reviewed texts, but only where the GM never
+    edited the node (its name and perk are still the 10.12 ones)."""
+    try:
+        from .research import ATTRIBUTE_COST, RESEARCH_NODES
+        from .research_texts_1012 import TEXTS_10_12
+    except ImportError:
+        from research import ATTRIBUTE_COST, RESEARCH_NODES
+        from research_texts_1012 import TEXTS_10_12
+    _add_columns(connection, is_postgres, "research_nodes", [("attr_cost", "TEXT NOT NULL DEFAULT ''")])
+    connection.execute("UPDATE research_nodes SET research_ops=0")
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    for row in connection.execute(
+        """SELECT r.user_id, n.name FROM user_research r JOIN research_nodes n ON n.node_key=r.node_key
+           WHERE r.status='ACTIVE'"""
+    ).fetchall():
+        connection.execute(
+            "INSERT INTO user_notifications(user_id,title,body,category,created_at) VALUES(?,?,?,?,?)",
+            (int(row["user_id"]), "Research complete",
+             f"{row['name']} is done: research is instant now.", "RESEARCH", now),
+        )
+    connection.execute("UPDATE user_research SET status='DONE', ops_left=0, completed_at=? WHERE status='ACTIVE'",
+                       (now,))
+    for key, _tree, _parent, _tier, name, effect in RESEARCH_NODES:
+        row = connection.execute("SELECT name, effect FROM research_nodes WHERE node_key=?", (key,)).fetchone()
+        if row is None:
+            continue
+        if (row["name"], row["effect"]) == TEXTS_10_12.get(key):
+            connection.execute("UPDATE research_nodes SET name=?, effect=? WHERE node_key=?", (name, effect, key))
+        connection.execute("UPDATE research_nodes SET attr_cost=? WHERE node_key=?",
+                           (ATTRIBUTE_COST.get(key, ""), key))
+
+
+def _automatic_perks(connection, is_postgres):
+    """10.13.0: research perks are applied to the main ficha by the app.
+    ``choice`` keeps what a node asked for (Aprimoramento Hereditário's
+    attribute). Research already done shows up on the fichas now; one-time
+    gains (+1 VIGOR...) are NOT given again (the GM gave them by hand)."""
+    try:
+        from .fichas import sync_owner_perks
+    except ImportError:
+        from fichas import sync_owner_perks
+    _add_columns(connection, is_postgres, "user_research", [("choice", "TEXT NOT NULL DEFAULT ''")])
+    for row in connection.execute(
+        """SELECT DISTINCT u.discord_id FROM users u JOIN user_research r ON r.user_id=u.id
+           WHERE u.discord_id IS NOT NULL AND u.discord_id<>'' AND r.status='DONE'"""
+    ).fetchall():
+        sync_owner_perks(connection, row["discord_id"], "RESEARCH (10.13)")
+
+
+# 10.13 step 8: the attack perks say what they add to now (the ACERTO).
+ACERTO_TEXTS = {
+    "pod_compreensao": ("+1 na DT para esquivar/bloquear seus ataques com poderes.",
+                        "+1 no ACERTO dos seus ataques com poderes."),
+    "pod_precisao": ("+3 na DT para esquivar/bloquear seus poderes (substitui o +1).",
+                     "+3 no ACERTO dos seus poderes (substitui o +1)."),
+    "neu_preciso": ("Ataques à distância (armas e poderes): +2 na DT para esquivar/bloquear e +1 de alcance.",
+                    "Ataques à distância (armas e poderes): +2 no ACERTO e +1 de alcance."),
+}
+
+
+def _reactions(connection, is_postgres):
+    """10.13.0: reactions (ESQUIVA / BLOQUEIO / CONTRA-ATAQUE) against an
+    attack's ACERTO. ``reactions_used`` counts a pin's reactions since its
+    last turn. Perk texts that said "na DT" say "no ACERTO" (only where the
+    GM never edited them)."""
+    _add_columns(connection, is_postgres, "battle_pins", [("reactions_used", "INTEGER NOT NULL DEFAULT 0")])
+    for key, (old, new) in ACERTO_TEXTS.items():
+        connection.execute("UPDATE research_nodes SET effect=? WHERE node_key=? AND effect=?", (new, key, old))
+
+
+def _add_battle_layouts(connection, is_postgres):
+    """10.13.0: MAP EDITOR templates (GM only): a battle map's size, terrain,
+    fog, picture, pins and notes, loaded into a battle when needed."""
+    connection.execute("""CREATE TABLE IF NOT EXISTS battle_layouts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        grid_cols INTEGER NOT NULL,
+        grid_rows INTEGER NOT NULL,
+        layout_json TEXT NOT NULL DEFAULT '{}',
+        background_b64 TEXT NOT NULL DEFAULT '',
+        background_opacity INTEGER NOT NULL DEFAULT 70,
+        created_by INTEGER,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        updated_by INTEGER,
+        version INTEGER NOT NULL DEFAULT 1
+    )""")
+
+
+def _add_battle_flags(connection, is_postgres):
+    """10.13.0: once-per-battle research effects remember they were used
+    (first hit -5, the save at 0 VIDA, acting first in round 1)."""
+    _add_columns(connection, is_postgres, "battle_pins", [("flags_json", "TEXT NOT NULL DEFAULT '{}'")])
+
+
+def _add_discord_link_codes(connection, is_postgres):
+    """10.12.0: players link their Discord account with a one-use code they
+    type on Discord (!vincular): only the bot knows who really typed it, so
+    nobody can claim someone else's Discord account and its fichas."""
+    connection.execute("""CREATE TABLE IF NOT EXISTS discord_link_codes (
+        code TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )""")
+
+
 def _add_sheets_battle_links_and_messenger_extras(connection, is_postgres):
     """Discord character sheets (fichas), operation-linked battles, pin
     conditions, battle backgrounds, a Discord event queue, arsenal icons
@@ -1438,6 +1556,13 @@ MIGRATIONS = (
     Migration(24, "diagonal_movement_fv_regen_and_soundboard", _add_diagonals_fv_regen_and_soundboard),
     Migration(25, "battle_targeting_effects", _add_battle_effects),
     Migration(26, "battle_out_of_turn_requests", _add_out_of_turn_requests),
+    Migration(27, "discord_link_codes", _add_discord_link_codes),
+    Migration(28, "attribute_limit", _add_attribute_limit),
+    Migration(29, "instant_research_and_perks", _instant_research_and_perks),
+    Migration(30, "automatic_perks", _automatic_perks),
+    Migration(31, "reactions", _reactions),
+    Migration(32, "battle_layouts", _add_battle_layouts),
+    Migration(33, "battle_flags", _add_battle_flags),
 )
 
 
