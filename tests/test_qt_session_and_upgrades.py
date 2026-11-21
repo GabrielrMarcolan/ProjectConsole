@@ -1,4 +1,8 @@
 """Battle session UI, arsenal rework, messaging efficiency and map upgrades."""
+try:                                   # never the user's real settings
+    from tests import _sandbox  # noqa: F401
+except ImportError:
+    import _sandbox  # noqa: F401
 import os
 import sys
 import tempfile

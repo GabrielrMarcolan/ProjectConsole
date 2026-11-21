@@ -301,8 +301,10 @@ class FichaOwnerTests(unittest.TestCase):
         # "!dados ataque X dado 6 curva 2" said "curva 2 p/ lado"; the app has
         # no sideways limit and plays it as a lobbed shot. Now both agree.
         source = (BOT / "main.py").read_text(encoding="utf-8")
-        self.assertIn('ataque = {"tipo": "PROJETIL", "alcance": int(alcance)}', source)
-        self.assertIn('ataque.update(trajetoria="ARCO", colisao="IGNORA")', source)
+        namespace = {}
+        exec(source[source.index("# !dados ataque: os tipos"):source.index("\ndef acerto_do_dado")], namespace)
+        self.assertEqual(namespace["montar_ataque"](["6", "curva"])["trajetoria"], "ARCO")
+        self.assertEqual(namespace["montar_ataque"](["6", "curva"])["colisao"], "IGNORA")
         self.assertNotIn("curva {int(ataque.get('lateral')", source)
         self.assertNotIn("ctx.author.guild_permissions", source)   # DMs: no guild permissions
         from app.targeting import ability_text

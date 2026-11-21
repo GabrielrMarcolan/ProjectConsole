@@ -1,3 +1,7 @@
+try:                                   # never the user's real settings
+    from tests import _sandbox  # noqa: F401
+except ImportError:
+    import _sandbox  # noqa: F401
 import os
 import sys
 import unittest
@@ -117,12 +121,18 @@ class QtAppTests(unittest.TestCase):
             window._set_crt_window_style(True)
             self.application.processEvents()
             self.assertTrue(window.monitor_frame.monitor)
-            self.assertTrue(window.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground))
-            self.assertTrue(window.mask().isEmpty())
-            image = window.grab().toImage()
-            # Anti-aliased casing: outside the rounded corner is see-through.
-            self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
-            self.assertEqual(image.pixelColor(500, 690).alpha(), 255)
+            # Opaque (a translucent window lagged and flashed while resizing);
+            # the rounded corners are a window mask.
+            self.assertFalse(window.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground))
+            self.assertFalse(window.mask().isEmpty())
+            self.assertFalse(window.mask().contains(QPoint(0, 0)))          # the corner is cut off
+            self.assertTrue(window.mask().contains(QPoint(500, 690)))
+            window.resize(1100, 760)
+            self.application.processEvents()
+            self.assertTrue(window.mask().contains(QPoint(1050, 380)))      # follows the new size
+            window._set_crt_window_style(False)
+            self.assertTrue(window.mask().isEmpty())                       # flat window: square
+            window._set_crt_window_style(True)
             # Title bar sits in the bezel, above (outside) the screen.
             screen = window.crt_screen_rect()
             self.assertGreater(screen.left(), 10)
@@ -263,6 +273,101 @@ class QtAppTests(unittest.TestCase):
             MainWindow._resize_edges_at(QPoint(98, 50), QSize(100, 100)),
             Qt.Edge.RightEdge,
         )
+
+    def test_resize_cursor_changes_only_with_the_edge(self):
+        from unittest import mock
+        window = MainWindow(_Auth())
+        try:
+            with mock.patch.object(QApplication, "setOverrideCursor") as push,                     mock.patch.object(QApplication, "restoreOverrideCursor") as pop:
+                for _move in range(5):                                   # many moves on one edge: one change
+                    window._set_resize_cursor(Qt.Edge.RightEdge)
+                self.assertEqual(push.call_count, 1)
+                self.assertEqual(push.call_args.args[0], Qt.CursorShape.SizeHorCursor)
+                window._set_resize_cursor(Qt.Edge.BottomEdge | Qt.Edge.RightEdge)
+                self.assertEqual(push.call_args.args[0], Qt.CursorShape.SizeFDiagCursor)
+                window._set_resize_cursor(Qt.Edge(0))
+                window._set_resize_cursor(Qt.Edge(0))
+                self.assertEqual((push.call_count, pop.call_count), (2, 2))   # balanced
+            window.showMaximized()
+            self.application.processEvents()
+            self.assertTrue(window.mask().isEmpty())                      # maximized: no rounded mask
+        finally:
+            window.close()
+
+    def test_no_page_makes_the_window_too_big_to_shrink(self):
+        # The MAP EDITOR's one-row toolbar made the whole window refuse to be
+        # smaller than 1508 x 872: dragging its edge inward pushed the window
+        # around instead of resizing it.
+        window = MainWindow(_Auth())
+        try:
+            window.show()
+            window.showNormal()
+            self.application.processEvents()
+            from PySide6.QtWidgets import QStackedWidget
+            stack = next(found for found in window.findChildren(QStackedWidget) if found.count() >= 14)
+            widths = {index: stack.widget(index).minimumSizeHint().width() for index in range(stack.count())}
+            heights = {index: stack.widget(index).minimumSizeHint().height() for index in range(stack.count())}
+            editor = 13
+            others = [width for index, width in widths.items() if index != editor]
+            # (Pixel sizes depend on the fonts, so compare with the other pages.)
+            self.assertLessEqual(widths[editor], max(others) + 60)
+            self.assertLessEqual(heights[editor], max(h for i, h in heights.items() if i != editor))
+        finally:
+            window.close()
+
+    def test_dragging_the_edge_paints_light_until_it_pauses(self):
+        window = MainWindow(_Auth())
+        try:
+            window.show()
+            window.showNormal()
+            window._set_crt_window_style(True)
+            self.application.processEvents()
+            window._live_resize_step()
+            self.assertTrue(window.monitor_frame.live_resize)
+            window._live_resize_timer.stop()
+            window._live_resize_done()
+            self.assertFalse(window.monitor_frame.live_resize)
+        finally:
+            window.close()
+
+    def test_dragging_the_edge_freezes_the_pages_until_the_button_is_released(self):
+        window = MainWindow(_Auth())
+        try:
+            window.show()
+            window.showNormal()
+            window.resize(1300, 950)
+            self.application.processEvents()
+            window._left_button_down = lambda: True
+            window._edge_drag = True
+            window.resize(1250, 930)                                       # a step of the drag
+            self.application.processEvents()
+            self.assertTrue(window._resize_cover.isVisible())
+            self.assertFalse(window.window_shell.isVisible())
+            window._live_resize_done()                                     # paused, still holding
+            self.assertTrue(window._resize_cover.isVisible())
+            window._left_button_down = lambda: False
+            window._live_resize_done()                                     # released
+            self.assertTrue(window.window_shell.isVisible())
+            self.assertFalse(window._resize_cover.isVisible())
+            self.assertIs(window.monitor_frame.screen_widget, window.window_shell)
+            self.assertFalse(window._edge_drag)
+            window.resize(1200, 900)                                       # a plain resize: no freeze
+            self.application.processEvents()
+            self.assertTrue(window.window_shell.isVisible())
+        finally:
+            window.close()
+
+    def test_flow_layout_remembers_heights_until_its_items_change(self):
+        from qt_app import FlowLayout
+        holder = QWidget()
+        flow = FlowLayout(holder)
+        for text in ("ONE", "TWO", "THREE"):
+            flow.addWidget(QPushButton(text))
+        narrow = flow.heightForWidth(40)
+        self.assertEqual(flow.heightForWidth(40), narrow)
+        self.assertLess(flow.heightForWidth(2000), narrow)          # wide: one row
+        flow.addWidget(QPushButton("FOUR"))
+        self.assertGreater(flow.heightForWidth(40), narrow)          # a new item: worked out again
 
     def test_console_refresh_uses_one_database_request(self):
         auth = _Auth()
@@ -905,7 +1010,7 @@ class QtAppTests(unittest.TestCase):
             window._show_messages([])
             self.assertEqual(window.chat_title.text(), "Alice")
             self.assertEqual(window.chat_presence.text(), "● ONLINE")
-            self.assertEqual(window.chat_avatar.text(), "👤")
+            self.assertFalse(window.chat_avatar.pixmap().isNull())       # Alice's picture / initials
             self.assertNotIn("ONLINE", window.chat_title.text())
             self.assertEqual(window.conversation_list.item(0).text().count("🟢"), 1)
         finally:

@@ -1,4 +1,8 @@
 """Map play tools, CRT monitor, request queue and console additions (10.2.22)."""
+try:                                   # never the user's real settings
+    from tests import _sandbox  # noqa: F401
+except ImportError:
+    import _sandbox  # noqa: F401
 import os
 import sys
 import unittest

@@ -85,6 +85,7 @@ class BattleRulesTests(unittest.TestCase):
     def live(self, *dice):
         """Raiva at (0,0) acts first (initiative 12), Thug at (1,0)."""
         self.battle = BattleService(self.db, rng=_Dice(12, *dice))
+        self.battle._spend_action = lambda *_args, **_kwargs: None   # (10.20's 1 attack per turn: its own tests)
         self.session = self.battle.create_session("Docas", 10, 8, self.gm)
         pin = self.battle.add_pin(self.session, "PLAYER", "Raiva", self.gm, sheet_id=self.sheet_id)
         enemy = self.battle.add_pin(self.session, "ENEMY", "Thug", self.gm, max_hp=20, preset_initiative=1)
@@ -97,7 +98,7 @@ class BattleRulesTests(unittest.TestCase):
         return next(p for p in state["pins"] if p["id"] == pin_id)
 
     def test_attack_range_is_checked_for_players(self):
-        pin, enemy = self.live(10, 3, 10, 2, 1)            # every hit: ACERTO first, then DANO
+        pin, enemy = self.live(10, 3)                      # ACERTO now; the DANO after the reaction
         faca = self.pin(pin, self.raiva)["attacks"]["faca"]
         self.assertEqual((faca["tipo"], faca["alcance"]), ("PROJETIL", 1))
         roll = self.battle.damage_roll(pin, "faca", enemy, self.raiva)     # adjacent: in range
@@ -106,18 +107,18 @@ class BattleRulesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "(?i)out of range"):
             self.battle.damage_roll(pin, "faca", enemy, self.raiva)
         far = self.battle.damage_roll(pin, "fogo", enemy, self.raiva)      # no ataque field: any range
-        self.assertEqual((far["pending"], far["total"]), (True, 3))
+        self.assertEqual((far["pending"], far["acerto"], far["total"]), (True, 3, None))
 
     def test_gm_denies_or_changes_the_damage(self):
-        pin, enemy = self.live(10, 3, 10, 4)               # ACERTO, damage, ACERTO, damage
-        first = self.battle.damage_roll(pin, "faca", enemy, self.raiva)    # 3
-        second = self.battle.damage_roll(pin, "faca", enemy, self.raiva)   # 4
+        pin, enemy = self.live(10, 12)                     # two ACERTOs; no DANO rolled yet
+        first = self.battle.damage_roll(pin, "faca", enemy, self.raiva)
+        second = self.battle.damage_roll(pin, "faca", enemy, self.raiva)
         self.assertIsNone(self.battle.resolve_damage_request(first["request_id"], False, self.gm))
         self.battle.resolve_damage_request(second["request_id"], True, self.gm, amount=7)
         self.assertEqual(self.pin(enemy)["hp"], 13)
         log = " ".join(self.battle.session_state(self.session, self.gm)["session"]["log"])
         self.assertIn("GM denied Raiva's faca on Thug", log)
-        self.assertIn("7 damage (rolled 4, set by GM)", log)
+        self.assertIn("7 damage (set by the GM)", log)          # typed: nothing was rolled
         self.assertEqual(self.battle.session_state(self.session, self.gm)["requests"], [])
 
     def test_gm_damage_applies_at_once_and_end_battle_drops_pending(self):

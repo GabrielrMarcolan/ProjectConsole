@@ -34,7 +34,7 @@ class AbilityConfigTests(unittest.TestCase):
         self.assertEqual(clean_ability({"tipo": "COLOCACAO", "duracao": 0})["duracao"], 1)
         self.assertIsNone(clean_ability({"tipo": "NOPE"}))
         self.assertIsNone(clean_ability(None))
-        self.assertEqual(clean_ability({"tipo": "AREA", "alcance": 999})["alcance"], 40)
+        self.assertEqual(clean_ability({"tipo": "AREA", "alcance": 999})["alcance"], 60)
 
     def test_old_specs_are_converted(self):
         self.assertEqual(clean_attack({"alcance": 6})["tipo"], "PROJETIL")
@@ -197,6 +197,7 @@ class EngineBattleTests(unittest.TestCase):
     def live(self, *dice):
         """Raiva (0,0) acts first; Thug (3,0), Brute (5,0)."""
         self.battle = BattleService(self.db, rng=_Dice(12, *dice))
+        self.battle._spend_action = lambda *_args, **_kwargs: None   # (10.20's 1 attack per turn: its own tests)
         self.db_setting_off()
         self.session = self.battle.create_session("Docas", 10, 8, self.gm)
         pin = self.battle.add_pin(self.session, "PLAYER", "Raiva", self.gm, sheet_id=self.sheet_id, x=0, y=0)
@@ -287,13 +288,14 @@ class EngineBattleTests(unittest.TestCase):
         self.assertEqual(after["turn_pin_id"], following)        # not "nobody", not back to the top
 
     def test_out_of_turn_actions_wait_for_the_gm(self):
-        pin, (thug, brute) = self.live(10, 4, 10, 2, 10, 3, 6)   # each try: ACERTO, then DANO
+        pin, (thug, brute) = self.live(10, 4, 10, 10, 6)   # each try: ACERTO; its DANO when the GM accepts
         self.battle.next_turn(self.session, self.gm)          # the Thug's turn: Raiva is out of turn
         tried = self.battle.damage_roll(pin, "flecha", None, self.raiva, aim=(3, 0))
         self.assertTrue(tried["pending"] and tried["out_of_turn"])
         self.assertEqual(self.hp(thug), 10)                   # nothing happened yet
         request = self.battle.session_state(self.session, self.gm)["requests"][0]
-        self.assertEqual((request["kind"], request["total"]), ("ACTION", 4))
+        self.assertEqual((request["kind"], request["total"]), ("ACTION", 0))   # not rolled yet
+        self.assertIsNone(tried["total"])
         self.battle.resolve_damage_request(request["id"], True, self.gm)
         self.assertEqual(self.hp(thug), 6)                    # accepted: applied straight away
         # A zone tried out of turn is only placed when the GM accepts it.

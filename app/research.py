@@ -40,19 +40,23 @@ RESEARCH_NODES = (
     ("bio", "bio", None, 1, "Bioengenharia Experimental", "Libera a árvore. +4 VIDA máxima."),
     ("bio_cadeira", "bio", "bio", 2, "Cadeira de Melhorias", "+6 VIDA máxima."),
     ("bio_estrutural", "bio", "bio_cadeira", 3, "Aprimoramento Estrutural",
-     "+3 em testes de VIGOR contra impactos, quedas e empurrões, e em BLOQUEIO."),
+     "+3 em testes de VIGOR contra impactos, quedas e empurrões (inclusive poderes de impacto, como golpes de "
+     "força e ondas de choque), e em BLOQUEIO."),
     ("bio_muscular", "bio", "bio_estrutural", 4, "Fortalecimento Muscular",
      "Cada ponto de VIGOR vale 13 de VIDA máxima (em vez de 10)."),
     ("bio_osseo", "bio", "bio_estrutural", 4, "Reforço Ósseo",
-     "O primeiro dano recebido em cada batalha é reduzido em 5."),
-    ("bio_otimizacao", "bio", "bio_cadeira", 3, "Otimização Biológica", "+1 MOVIMENTO (blocos por turno)."),
+     "1x por batalha, depois de levar um golpe (já contando bloqueio e reduções), você escolhe anular até 3 × "
+     "VIGOR desse dano: botão 🦴 REFORÇO ÓSSEO na batalha (ou !osseo)."),
+    ("bio_otimizacao", "bio", "bio_cadeira", 3, "Otimização Biológica",
+     "+1 MOVIMENTO (anda 1 quadrado a mais do mapa por turno)."),
     ("bio_metabolismo", "bio", "bio_otimizacao", 4, "Metabolismo Otimizado",
      "+5 FV máxima e +1 FV recuperada em cada turno seu."),
     ("bio_eficiencia", "bio", "bio_otimizacao", 4, "Eficiência Regenerativa",
-     "Ao fim de cada batalha, recupera 2d4 + 2 × VIGOR de VIDA (substitui Recuperação Acelerada)."),
+     "Ao fim de cada batalha, recupera 2d4 + 2 × VIGOR de VIDA e metade da FV máxima."),
     ("bio_estabilizacao", "bio", "bio", 2, "Estabilização Pós-Procedimento", "+5 FV máxima."),
     ("bio_recuperacao", "bio", "bio_estabilizacao", 3, "Recuperação Acelerada",
-     "Ao fim de cada batalha, recupera 1d4 + VIGOR de VIDA."),
+     "Toda cura que você recebe (item, aliado ou perk) cura +VIGOR a mais. A cura que passar da VIDA máxima "
+     "vira VIDA temporária até o fim da batalha (no máximo 2 × VIGOR)."),
     ("bio_tecidos", "bio", "bio_recuperacao", 4, "Regeneração de Tecidos",
      "1x por batalha, como ação: recupera 2d3 + VIGOR de VIDA e remove 1 condição."),
     ("bio_cicatrizacao", "bio", "bio_recuperacao", 4, "Cicatrização Profunda",
@@ -71,51 +75,57 @@ RESEARCH_NODES = (
     ("pod_precisao", "pod", "pod_controle", 4, "Precisão Sobrenatural",
      "+3 no ACERTO dos seus poderes (substitui o +1)."),
     ("pod_multi", "pod", "pod_controle", 4, "Multimanifestação",
-     "1x por batalha, usa dois poderes no mesmo turno (paga a FV dos dois)."),
+     "1x por batalha, ação livre: ganha uma ação padrão a mais neste turno, só para um poder (paga a FV dos "
+     "dois)."),
     ("pod_desperdicio", "pod", "pod_compreensao", 3, "Redução de Desperdício",
      "Poderes custam 1 FV a menos (mínimo 1)."),
     ("pod_eficiencia", "pod", "pod_desperdicio", 4, "Eficiência de Poder", "1x por batalha, um poder não custa FV."),
     ("pod_custo", "pod", "pod_desperdicio", 4, "Redução de Custo",
      "Poderes custam 2 FV a menos (mínimo 1; substitui o 1)."),
-    ("pod_estimulo", "pod", "pod", 2, "Estímulo Evolutivo", "+1 no dano de poderes."),
+    ("pod_estimulo", "pod", "pod", 2, "Estímulo Evolutivo",
+     "+1 no dano de poderes (uma vez por ataque, não por dado nem por golpe)."),
     ("pod_amplificacao", "pod", "pod_estimulo", 3, "Amplificação de Poder",
-     "+2 no dano de poderes (substitui o +1)."),
+     "+2 no dano de poderes (uma vez por ataque; substitui o +1)."),
     ("pod_concentrada", "pod", "pod_amplificacao", 4, "Potência Concentrada",
      "Poderes contra um único alvo causam +1d4 + NÚCLEO de dano."),
     ("pod_expandida", "pod", "pod_amplificacao", 4, "Potência Expandida",
      "Poderes em área ganham +1 de raio e + metade do NÚCLEO (mínimo 1) de dano."),
     ("pod_expansao", "pod", "pod_estimulo", 3, "Expansão de Manifestação",
-     "+1 ponto de poder, e o máximo num mesmo poder sobe para 4."),
+     "Ganha +1 ponto de poder para gastar, e pode colocar até 4 pontos num mesmo poder."),
     ("pod_aplicacao", "pod", "pod_expansao", 4, "Aprimoramento de Poder",
      "Uma característica de um poder seu se expande (mais alcance, um alvo a mais ou um efeito novo), "
-     "combinado com o mestre."),
+     "combinado com o mestre. Vira parte da base do poder: não é ponto de poder e não conta no limite."),
     ("pod_alternativa", "pod", "pod_expansao", 4, "Intensidade",
-     "Escolha um poder: +2 de dano e +1 de alcance nele, para sempre."),
+     "Escolha um poder: todos os ataques dele ganham +2 de dano e +1 de alcance, para sempre."),
     # ---------------------------------------------------- Biologia (adaptação, resistência)
     ("bsh", "bsh", None, 1, "Biologia Sobre-Humana", "Libera a árvore. +3 VIDA e +2 FV máximas."),
     ("bsh_anatomia", "bsh", "bsh", 2, "Anatomia Sobre-Humana",
-     "+1 em testes de BLOQUEIO; um bloqueio que falha reduz 1 a mais."),
+     "+1 em testes de BLOQUEIO. Quando um bloqueio falha, ele reduz 1 a mais do dano (além da redução normal "
+     "do bloqueio)."),
     ("bsh_reforco", "bsh", "bsh_anatomia", 3, "Reforço Corporal",
      "Todo dano físico recebido é reduzido em 1 (mínimo 1)."),
-    ("bsh_resistencia", "bsh", "bsh_reforco", 4, "Pele de Aço", "1x por batalha, um dano recebido cai pela metade."),
+    ("bsh_resistencia", "bsh", "bsh_reforco", 4, "Pele de Aço",
+     "1x por batalha, como reação e sem rolar nada: o dano do golpe cai pela metade."),
     ("bsh_densidade", "bsh", "bsh_reforco", 4, "Densidade Corporal",
      "Dano físico recebido −2 (substitui o 1) e empurrões não te movem."),
     ("bsh_adaptacao", "bsh", "bsh_anatomia", 3, "Adaptação Orgânica",
-     "+3 em testes contra o ambiente (frio, calor, fome, cansaço)."),
+     "+3 em testes contra o ambiente (frio, calor, fome, cansaço), e terreno difícil (lama, água, gelo, "
+     "escombros) não reduz o seu MOVIMENTO."),
     ("bsh_orgaos", "bsh", "bsh_adaptacao", 4, "Órgãos Adaptados",
-     "Venenos e gases não te afetam por 1 + VIGOR rodadas por batalha; depois você sofre 1 de dano por "
-     "rodada, +1 a cada rodada."),
+     "Venenos e gases não te afetam por 1 + VIGOR rodadas por batalha. Depois disso, você sofre 1 de dano por "
+     "rodada, +1 a cada rodada, até no máximo o dano normal do veneno ou gás."),
     ("bsh_ambiental", "bsh", "bsh_adaptacao", 4, "Corpo Adaptável",
-     "Gaste 3 FV para adaptar o corpo por uma batalha (ver no escuro, respirar na água, pele térmica...). "
-     "O mestre decide se a adaptação serve."),
+     "Gaste 3 FV e escolha UMA adaptação até o fim da batalha: visão no escuro; respirar debaixo d'água; pele "
+     "térmica (ignora frio e calor extremos); filtros (+5 contra venenos e gases, sem imunidade). Outras "
+     "adaptações: o mestre decide."),
     ("bsh_genetica", "bsh", "bsh", 2, "Genética Sobre-Humana", "+5 FV máxima."),
     ("bsh_selecao", "bsh", "bsh_genetica", 3, "Seleção Genética", "1x por batalha, rerrola qualquer dado seu."),
     ("bsh_hereditario", "bsh", "bsh_selecao", 4, "Aprimoramento Hereditário",
-     "Escolha um atributo: os testes dele rolam 1 dado a mais ((atributo + 2)d20). Não muda VIDA, FV "
-     "nem MOVIMENTO."),
+     "Escolha um atributo: os testes dele rolam 1 dado a mais (atributo + 2)d20; ex.: atributo 3 rola 5d20. "
+     "Não muda VIDA, FV nem MOVIMENTO."),
     ("bsh_supressao", "bsh", "bsh_selecao", 4, "Supressão de Características Negativas",
-     "1x por batalha, escolha uma origem de dano: uma condição (fica imune por 2 rodadas, depois como "
-     "Órgãos Adaptados), um poder específico (−50% do dano) ou uma fonte específica (−4 por golpe)."),
+     "1x por batalha, escolha um inimigo: por 2d2 rodadas, o dano que ele causa em você cai pela metade. Não "
+     "soma com Pele de Aço no mesmo golpe."),
     ("bsh_expressao", "bsh", "bsh_genetica", 3, "Expressão Genética", "+2 em testes do seu atributo mais alto."),
     ("bsh_potencial", "bsh", "bsh_expressao", 4, "Ativação de Potencial",
      "1x por batalha, +5 em qualquer rolagem sua (inclusive dano), depois de ver o resultado."),
@@ -124,11 +134,13 @@ RESEARCH_NODES = (
     # ---------------------------------------------------- Neurobiologia (percepção, reflexos)
     ("neu", "neu", None, 1, "Neurobiologia e Consciência", "Libera a árvore. +5 FV máxima."),
     ("neu_interface", "neu", "neu", 2, "Interface Neural", "+2 em testes de TÉCNICA."),
-    ("neu_controle", "neu", "neu_interface", 3, "Controle Neural", "+1 de dano com armas e itens do Arsenal."),
+    ("neu_controle", "neu", "neu_interface", 3, "Controle Neural",
+     "+2 de dano com armas e itens do Arsenal."),
     ("neu_preciso", "neu", "neu_controle", 4, "Controle Preciso",
      "Ataques à distância (armas e poderes): +2 no ACERTO e +1 de alcance."),
     ("neu_simultaneo", "neu", "neu_controle", 4, "Controle Simultâneo",
-     "No mesmo turno pode usar 2 itens do Arsenal do mesmo tipo (2 armas, 2 de ajuda...)."),
+     "1x por turno, ação livre, 2 FV: ganha uma ação padrão a mais neste turno, só para uma arma ou um item "
+     "do Arsenal (ex.: um 2º ataque com arma)."),
     ("neu_reflexos", "neu", "neu_interface", 3, "Reflexos Aprimorados", "+2 na iniciativa e +1 em testes de ESQUIVA."),
     ("neu_instintiva", "neu", "neu_reflexos", 4, "Reação Instintiva",
      "1x por batalha, sua esquiva ou bloqueio dá certo sem rolar: a esquiva te leva 1 bloco para longe do "
@@ -137,47 +149,54 @@ RESEARCH_NODES = (
      "Sempre age primeiro na rodada 1; depois segue a sua iniciativa normal (sem turno duplo)."),
     ("neu_expansao", "neu", "neu", 2, "Expansão Cognitiva", "+2 em testes de MENTE."),
     ("neu_processamento", "neu", "neu_expansao", 3, "Processamento Acelerado",
-     "Pode reagir 2 vezes por rodada; a segunda reação custa 2 FV."),
+     "Pode reagir 2 vezes por rodada (qualquer tipo de reação, contra o mesmo atacante ou atacantes "
+     "diferentes); a segunda reação custa 2 FV."),
     ("neu_percepcao", "neu", "neu_processamento", 4, "Consciência Total",
-     "Nunca é pego de surpresa: pode reagir até a atacantes escondidos."),
+     "Nunca é pego de surpresa: reage normalmente, sem penalidade, a atacantes escondidos ou invisíveis."),
     ("neu_calculo", "neu", "neu_processamento", 4, "Cálculo Instantâneo",
      "+3 em testes de MENTE e TÉCNICA para resolver problemas, e 1x por batalha +3 numa reação."),
     ("neu_consciencia", "neu", "neu_expansao", 3, "Percepção Ampliada",
      "Enxerga 3 blocos mais longe na névoa de guerra (não revela inimigos escondidos)."),
     ("neu_ampliada", "neu", "neu_consciencia", 4, "Olhos de Águia",
      "Ataques à distância ganham +2 de alcance e você vê inimigos a até 2 blocos mesmo atrás de cobertura."),
-    ("neu_multidirecional", "neu", "neu_consciencia", 4, "Consciência Multidirecional",
-     "Ser flanqueado não tira a sua reação."),
+    ("neu_multidirecional", "neu", "neu_consciencia", 4, "Leitura de Campo",
+     "Você não pode ser flanqueado. 1x por batalha, marca um inimigo que você vê: até o fim da batalha, você "
+     "e seus aliados têm +2 no ACERTO contra ele, e a meia cobertura não o protege."),
     # ---------------------------------------------------- Engenharia Celular (suporte)
     ("cel", "cel", None, 1, "Engenharia Celular",
      "Libera a árvore. Como ação, transfere até 5 da sua VIDA para um aliado adjacente."),
-    ("cel_regeneracao", "cel", "cel", 2, "Cura Dirigida", "Suas curas em aliados curam +2."),
+    ("cel_regeneracao", "cel", "cel", 2, "Cura Dirigida",
+     "Suas curas em aliados curam +2. A transferência de VIDA de Engenharia Celular (raiz) não recebe esse "
+     "bônus."),
     ("cel_cicatrizacao", "cel", "cel_regeneracao", 3, "Estabilizar",
      "Como ação, um aliado adjacente com 0 VIDA volta com 1 + MENTE (1x por batalha por aliado)."),
     ("cel_profunda", "cel", "cel_cicatrizacao", 4, "Pulso Regenerativo",
-     "1x por batalha, você e aliados a até 2 blocos recuperam 1d6 + MENTE."),
+     "1x por batalha, como ação: você e aliados a até 3 blocos recuperam 2d6 + MENTE."),
     ("cel_continua", "cel", "cel_cicatrizacao", 4, "Aura de Regeneração",
-     "Aliados adjacentes a você recuperam 1 VIDA no início do turno deles."),
+     "Uma aura que você liga e desliga na batalha (ação livre); ligada, custa 1d3 FV no início de cada turno "
+     "seu. Aliados a até 2 blocos recuperam 1 + metade da sua MENTE de VIDA (mínimo 1) no início do turno "
+     "deles. Quando você cura um aliado, também recupera metade desse valor."),
     ("cel_tecidual", "cel", "cel_regeneracao", 3, "Doação de Fôlego",
      "Como ação, gasta 2 FV e dá 1d4 + MENTE de FV a um aliado adjacente."),
     ("cel_orgaos", "cel", "cel_tecidual", 4, "Simbiose",
-     "1x por batalha, liga-se a um aliado até o fim da batalha: metade do dano que ele recebe vai para você."),
+     "1x por batalha, como ação, liga-se a um aliado até o fim da batalha: metade do dano final que ele "
+     "recebe (depois de bloqueio e reduções) vai para você. A sua parte não pode ser bloqueada nem reduzida."),
     ("cel_estrutural", "cel", "cel_tecidual", 4, "Reconstrução",
-     "1x por operação, um aliado derrotado nesta batalha volta com metade da VIDA."),
+     "1x por operação, como ação: um aliado derrotado nesta batalha volta com metade da VIDA."),
     ("cel_adaptacao", "cel", "cel", 2, "Toxina Celular",
-     "Seus ataques corpo a corpo podem aplicar ENVENENADO por 1 rodada, gastando 1 FV."),
+     "Seus ataques corpo a corpo podem aplicar ENVENENADO por 2 rodadas, gastando 1 FV."),
     ("cel_ambiental", "cel", "cel_adaptacao", 3, "Contágio",
-     "O seu ENVENENADO dura 1 rodada a mais e causa +1 de dano por turno."),
+     "O ENVENENADO que os seus ataques causam dura +1 rodada e causa +2 de dano por turno."),
     ("cel_termica", "cel", "cel_ambiental", 4, "Necrose",
      "Inimigos envenenados por você recebem +2 de dano de qualquer ataque."),
     ("cel_atmosferica", "cel", "cel_ambiental", 4, "Nuvem de Esporos",
-     "1x por batalha: área de raio 1 a até 4 blocos, todos ficam ENVENENADOS por 2 rodadas."),
+     "1x por batalha, como ação: área de raio 1 a até 4 blocos, todos ficam ENVENENADOS por 2 rodadas."),
     ("cel_biologica", "cel", "cel_adaptacao", 3, "Purgar",
      "Como ação, remove 1 condição de um aliado adjacente (ou de você)."),
     ("cel_toxinas", "cel", "cel_biologica", 4, "Anticorpos",
      "Você e aliados adjacentes têm +3 em testes contra condições."),
     ("cel_patogenos", "cel", "cel_biologica", 4, "Imunidade Compartilhada",
-     "1x por batalha, um aliado fica imune a novas condições por 2 rodadas."),
+     "1x por batalha, como ação: um aliado fica imune a novas condições por 2 rodadas."),
 )
 
 # Tier IV pays 1 point of this attribute from the player's main ficha
@@ -266,7 +285,8 @@ class ResearchService:
     @staticmethod
     def _progress(con, user_id):
         return {row["node_key"]: dict(row) for row in con.execute(
-            "SELECT node_key,status,ops_left,data_spent,started_at,completed_at FROM user_research WHERE user_id=?",
+            "SELECT node_key,status,ops_left,data_spent,started_at,completed_at,choice FROM user_research "
+            "WHERE user_id=?",
             (int(user_id),),
         ).fetchall()}
 
@@ -322,7 +342,12 @@ class ResearchService:
 
     @staticmethod
     def _ficha_view(row):
-        return {"name": row["name"], "atributos": dict(row["data"]["atributos"])} if row else None
+        if not row:
+            return None
+        custom = (row["data"].get("dados") or {}).get("custom") or {}
+        # (Intensidade picks one of these PODER dice)
+        powers = sorted(name for name, spec in custom.items() if isinstance(spec, dict) and spec.get("categoria") == "poder")
+        return {"name": row["name"], "atributos": dict(row["data"]["atributos"]), "poderes": powers}
 
     # ------------------------------------------------------------ reads
     def research_state(self, user_id):
@@ -339,6 +364,7 @@ class ResearchService:
             state = progress.get(node["node_key"], {})
             node["status"] = state.get("status") or "OPEN"
             node["ops_left"] = state.get("ops_left")
+            node["choice"] = state.get("choice") or ""
             node["attr_cost"] = self.attribute_cost(node)
             node["reason"] = self.block_reason(node, progress, by_key, data, active is not None, ficha)
             parent = node.get("parent_key")
@@ -402,6 +428,8 @@ class ResearchService:
             choice = str(choice or "").strip().lower()
             if needs_choice(node["node_key"]) == "atributo" and choice not in ATTRIBUTES:
                 raise ValueError(f"{node['name']}: pick the attribute (VIGOR, TÉCNICA, MENTE or NÚCLEO).")
+            if needs_choice(node["node_key"]) == "poder" and not 0 < len(choice) <= 30:
+                raise ValueError(f"{node['name']}: pick the power (one of your PODER dice).")
             if not needs_choice(node["node_key"]):
                 choice = ""
             if attribute:
@@ -463,6 +491,29 @@ class ResearchService:
             if not getattr(updated, "rowcount", 1):
                 raise ValueError("That research does not exist.")
 
+    def set_choice(self, user_id, node_key, choice, actor_id=None):
+        """10.19: pick what a researched node asks for when it has none yet
+        (Intensidade researched before 10.19: which PODER die). The GM may
+        change it any time. The perks on the ficha follow."""
+        choice = str(choice or "").strip().lower()
+        if needs_choice(node_key) != "poder":
+            raise ValueError("That research doesn't ask for a choice here.")
+        if not 0 < len(choice) <= 30:
+            raise ValueError("Pick the power (one of your PODER dice).")
+        with self.db.connect() as con:
+            if actor_id is not None and int(actor_id) != int(user_id):
+                self._admin(con, actor_id)
+            row = con.execute("SELECT status, choice FROM user_research WHERE user_id=? AND node_key=?",
+                              (int(user_id), str(node_key))).fetchone()
+            if not row or row["status"] != "DONE":
+                raise ValueError("Research it first.")
+            if row["choice"] and (actor_id is None or int(actor_id) == int(user_id)):
+                raise ValueError("Already picked: only the GM can change it.")
+            con.execute("UPDATE user_research SET choice=? WHERE user_id=? AND node_key=?",
+                        (choice, int(user_id), str(node_key)))
+            sync_user_perks(con, user_id, "RESEARCH CHOICE")
+        return choice
+
     def grant_research(self, user_id, node_key, actor_id, choice=None):
         """GM: mark a node DONE for a player (no cost; parents too). A
         one-time gain is given like when the player researches it."""
@@ -476,6 +527,8 @@ class ResearchService:
             choice = str(choice or "").strip().lower()
             if needs_choice(key) == "atributo" and choice not in ATTRIBUTES:
                 raise ValueError(f"{by_key[key]['name']}: pick the attribute.")
+            if needs_choice(key) == "poder" and not 0 < len(choice) <= 30:
+                raise ValueError(f"{by_key[key]['name']}: pick the power (one of your PODER dice).")
             chain = []
             while key:
                 chain.append(key)

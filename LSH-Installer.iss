@@ -1,5 +1,5 @@
 #define AppName "LSH DATA BANK"
-#define AppVersion "10.13.0"
+#define AppVersion "10.21.0"
 #define AppPublisher "LSH"
 
 [Setup]

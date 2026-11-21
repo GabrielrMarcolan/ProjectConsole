@@ -94,7 +94,7 @@ class ResearchServiceTests(unittest.TestCase):
         node, state = self._node("bio_osseo")
         self.assertIsNone(node["reason"])
         self.assertEqual(state["ficha"], {"name": "Kai", "atributos": {"vigor": 2, "tecnica": 2, "mente": 1,
-                                                                        "nucleo": 1}})
+                                                                        "nucleo": 1}, "poderes": []})
         self.research.start_research(self.player, "bio_osseo")
         data = sheets.get_sheet(sheet, self.gm)["data"]
         self.assertEqual((data["atributos"]["vigor"], data["vida"], data["dados"]["vigor"]["expr"]), (1, 30, "2d20"))   # 10 + 10 + bio 4 + cadeira 6

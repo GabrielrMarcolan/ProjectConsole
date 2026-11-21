@@ -1,5 +1,10 @@
 """10.13 step 8: ACERTO + DANO on every attack, and the reactions
 (ESQUIVA / BLOQUEIO / CONTRA-ATAQUE) against it."""
+try:                                   # never the user's real settings
+    from tests import _sandbox  # noqa: F401
+except ImportError:
+    import _sandbox  # noqa: F401
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -122,14 +127,31 @@ class ReactionBattleTests(unittest.TestCase):
         self.assertEqual(damage["payload"]["acerto"], 19)
 
     def test_gm_attack_waits_for_the_players_dodge(self):
-        # Garra: ACERTO 1d20+2 (10) = 12 first, then DANO 2d4 (3+3). Kai's VIGOR test 3d20: 15 -> ESQUIVA 15.
-        self.live(10, 3, 3, 15, 2, 3,
-                  5, 2, 2)                                          # 2nd Garra: no reaction left
+        # Garra: ACERTO 1d20+2 (10) = 12. Kai's VIGOR test 3d20: 15 -> ESQUIVA 15 works: the DANO is
+        # never rolled.
+        self.live(10, 15, 2, 3,
+                  5, 2, 2)                                          # 2nd Garra: no reaction left -> 2d4 = 4
         waiting = self.battle.npc_attack(self.thug, self.kai_pin, "Garra", "1d20+2", "2d4", self.gm)
-        self.assertEqual((waiting["acerto"], waiting["total"], waiting["waiting"]), (12, 6, True))
+        self.assertEqual((waiting["acerto"], waiting["total"], waiting["waiting"]), (12, None, True))
         self.assertEqual(self.vida(self.kai_sheet), 30)                   # nothing yet
         mine = self.battle.session_state(self.session, self.kai)["reactions"]
-        self.assertEqual([(r["attacker"], r["acerto"]) for r in mine], [("Thug", 12)])
+        self.assertEqual([r["attacker"] for r in mine], ["Thug"])
+        self.assertNotIn("acerto", mine[0])                              # decided from the GM's description
+        self.assertNotIn("acerto_expr", mine[0])
+        kai_log = " ".join(self.battle.session_state(self.session, self.kai)["session"]["log"])
+        zed_log = " ".join(self.battle.session_state(self.session, self.zed)["session"]["log"])
+        gm_log = " ".join(self.battle.session_state(self.session, self.gm)["session"]["log"])
+        for log in (kai_log, zed_log):
+            self.assertIn("Kai may react to Thug's attack", log)
+            self.assertNotIn("ACERTO", log)
+        self.assertIn("🔒", gm_log)
+        self.assertIn("ACERTO 12 (1d20+2) on Kai — hidden from the players until they react", gm_log)
+        react = next(e for e in self.battle.claim_events(self.gm, limit=50) if e["kind"] == "REACT")
+        self.assertNotIn("acerto", react["payload"])                     # nor on Discord
+        from app.discord_webhooks import build_battle_payload
+        posted = json.dumps(build_battle_payload(react), ensure_ascii=False)
+        self.assertNotIn("ACERTO", posted)
+        self.assertIn("descrição do mestre", posted)
         self.assertEqual(mine[0]["options"]["ESQUIVA"]["value"], 10)     # 8 + TÉCNICA 2, before the test
         self.assertNotIn("total", mine[0])                                # the damage stays secret
         self.assertEqual(self.battle.session_state(self.session, self.zed)["reactions"], [])
@@ -138,7 +160,8 @@ class ReactionBattleTests(unittest.TestCase):
         done = self.battle.react(mine[0]["id"], "esquiva", self.kai)
         self.assertEqual((done["venceu"], done["dano"], done["applied"]), (True, 0, True))
         self.assertEqual(self.vida(self.kai_sheet), 30)
-        self.assertIn("Kai: ESQUIVA 15 vs ACERTO 12 — works · damage 6 → 0", self.log())
+        self.assertIn("Kai: ESQUIVA 15 vs ACERTO 12 — works · no damage roll", self.log())
+        self.assertIsNone(done["rolado"])
         again = self.battle.npc_attack(self.thug, self.kai_pin, "Garra", "1d20+2", "2d4", self.gm)
         self.assertFalse(again["waiting"])                                # one reaction per round
         self.assertEqual(self.vida(self.kai_sheet), 26)
@@ -153,8 +176,8 @@ class ReactionBattleTests(unittest.TestCase):
         self.assertIn("REACTION", kinds)
 
     def test_player_hits_an_npc_and_the_gm_blocks_for_it(self):
-        # soco: DANO 1d6 (6), ACERTO 1d20+VIGOR (9+2 = 11). Thug blocks: TÉCNICA 1d20 (16) -> 8+0+5 = 13.
-        self.live(9, 6, 16)                                  # ACERTO 9, DANO 6, block test 16
+        # soco: ACERTO 1d20+VIGOR (9+2 = 11). Thug blocks: TÉCNICA 1d20 (16) -> 8+0+5 = 13. DANO 1d6 (6).
+        self.live(9, 16, 6)                                  # ACERTO 9, block test 16, then DANO 6
         roll = self.battle.damage_roll(self.kai_pin, "soco", self.thug, self.kai)
         self.assertEqual((roll["pending"], roll["acerto"]), (True, 11))
         request = self.battle.pending_requests(self.gm)[0]
@@ -169,6 +192,11 @@ class ReactionBattleTests(unittest.TestCase):
         self.live(5, 4, 3)                                   # ACERTO 5, DANO 4, strike back 3
         roll = self.battle.damage_roll(self.kai_pin, "soco", self.zed_pin, self.kai)
         request_id = roll["request_id"]
+        self.assertEqual(roll["acerto"], 7)                               # Kai rolled it: Kai knows it
+        zed_view = self.battle.session_state(self.session, self.zed)
+        self.assertNotIn("acerto", zed_view["reactions"][0])              # Zed decides without it
+        self.assertNotIn("ACERTO", " ".join(zed_view["session"]["log"]))
+        self.assertIn("ACERTO 7", " ".join(self.battle.session_state(self.session, self.gm)["session"]["log"]))
         with self.assertRaisesRegex(ValueError, "Pick the attack"):
             self.battle.react(request_id, "contra", self.zed)
         done = self.battle.react(request_id, "contra", self.zed, counter_key="faca")
@@ -179,8 +207,8 @@ class ReactionBattleTests(unittest.TestCase):
         self.assertIn("Zed strikes back at Kai with faca: 3 damage", self.log())
 
     def test_flanked_loses_the_reaction_on_a_failed_tecnica_test(self):
-        # Garra 1d4 (4), ACERTO 1d20 (10). Kai flanked: TÉCNICA 3d20 (3, 4, 5) < 10 -> no ESQUIVA.
-        self.live(10, 4, 3, 4, 5)
+        # ACERTO 1d20 (10). Kai flanked: TÉCNICA 3d20 (3, 4, 5) < 10 -> no ESQUIVA; then Garra 1d4 (4).
+        self.live(10, 3, 4, 5, 4)
         brute = self.battle.add_pin(self.session, "ENEMY", "Brute", self.gm, max_hp=10, preset_initiative=2)
         self.battle.move_pin(self.kai_pin, 3, 3, self.gm)
         self.battle.move_pin(self.thug, 2, 3, self.gm)
@@ -243,7 +271,7 @@ class ReactionPerkTests(ReactionBattleTests):
 
     def test_reacao_instintiva_dodges_without_rolling_and_steps_away(self):
         self.grant("neu_instintiva")
-        self.live(10, 3, 3, 4, 2, 2)                    # ACERTO 10 / Garra 6; then 4 / 4 with no reaction left
+        self.live(10, 4, 2, 2)                          # ACERTO 10, dodged (no DANO); then 4 / 2d4 = 4
         self.place()
         self.battle.npc_attack(self.thug, self.kai_pin, "Garra", "1d20", "2d4", self.gm)
         mine = self.waiting()[0]
@@ -269,8 +297,8 @@ class ReactionPerkTests(ReactionBattleTests):
 
     def test_processamento_second_reaction_costs_fv_and_consciencia_total_sees_hidden(self):
         self.grant("neu_percepcao")                     # + Processamento Acelerado on the way
-        self.live(10, 4, 1, 1, 1,                       # 1st: ESQUIVA 8+2 = 10 vs 10, a tie: works
-                  15, 4, 20, 1, 1,                      # 2nd: BLOQUEIO 8+2+5 = 15 vs 15: works
+        self.live(10, 1, 1, 1,                          # 1st: ESQUIVA 8+2 = 10 vs 10, a tie: works (no DANO)
+                  15, 20, 1, 1, 4,                      # 2nd: BLOQUEIO 8+2+5 = 15 vs 15: works, then DANO 4
                   9, 3)                                 # 3rd: no reaction left
         self.battle.update_pin(self.thug, self.gm, hidden=True)
         self.battle.npc_attack(self.thug, self.kai_pin, "Garra", "1d20", "1d4", self.gm)
@@ -298,6 +326,110 @@ class ReactionPerkTests(ReactionBattleTests):
         self.assertEqual(options["neu_calculo"]["left"], 0)
 
 
+class _Watch(_Dice):
+    """Dice that remember what each roll was for."""
+
+    def __init__(self, *values):
+        super().__init__(*values)
+        self.faces = []
+
+    def randint(self, low, high):
+        self.faces.append(high)
+        return super().randint(low, high)
+
+
+class DamageAfterReactionTests(unittest.TestCase):
+    """Order item: ACERTO -> reaction -> DANO (+ the items' RESISTÊNCIA)."""
+    setUp = ReactionBattleTests.setUp
+    tearDown = ReactionBattleTests.tearDown
+    vida = ReactionBattleTests.vida
+    hp = ReactionBattleTests.hp
+    log = ReactionBattleTests.log
+
+    def live(self, *dice):
+        ReactionBattleTests.live(self, *dice)
+        self.battle.rng = _Watch(*self.battle.rng.values)
+
+    def test_attack_reaction_then_damage_in_that_order(self):
+        # Kai's soco on Thug: ACERTO 9+2 = 11; Thug blocks (TÉCNICA 1d20: 16 -> 13 works); DANO 1d6 = 6.
+        self.live(9, 16, 6)
+        roll = self.battle.damage_roll(self.kai_pin, "soco", self.thug, self.kai)
+        self.assertEqual((roll["acerto"], roll["total"]), (11, None))
+        self.assertIn("rolled after Thug reacts", roll["text"])
+        self.assertEqual(self.battle.rng.faces, [20])                     # only the ACERTO so far
+        request = self.battle.pending_requests(self.gm)[0]
+        self.assertEqual((request["total"], request["payload"]["dano_rolado"]), (0, False))
+        self.battle.resolve_damage_request(request["id"], True, self.gm, reaction="BLOQUEIO")
+        self.assertEqual(self.battle.rng.faces, [20, 20, 6])              # ACERTO, reaction test, DANO
+        self.assertEqual(self.hp(self.thug), 20 - 3)
+
+    def test_a_dodge_that_works_never_rolls_the_damage(self):
+        # Kai ESQUIVA on the Thug's Garra: VIGOR 3d20 (15) -> 8 + 2 + 5 = 15 vs ACERTO 12.
+        self.live(10, 15, 1, 1)
+        self.battle.npc_attack(self.thug, self.kai_pin, "Garra", "1d20+2", "2d4", self.gm)
+        mine = self.battle.session_state(self.session, self.kai)["reactions"][0]
+        done = self.battle.react(mine["id"], "esquiva", self.kai)
+        self.assertEqual((done["venceu"], done["dano"], done["rolado"]), (True, 0, None))
+        self.assertEqual(self.battle.rng.values, [])                      # no 2d4 was rolled
+        self.assertNotIn(4, self.battle.rng.faces)
+        self.assertEqual(self.vida(self.kai_sheet), 30)
+
+    def test_no_reaction_possible_rolls_at_once(self):
+        # A hidden attacker can't be reacted to: ACERTO then DANO straight away.
+        self.live(7, 2)
+        self.battle.update_pin(self.thug, self.gm, hidden=True)
+        hit = self.battle.npc_attack(self.thug, self.kai_pin, "Tiro", "1d20", "1d4", self.gm)
+        self.assertEqual((hit["acerto"], hit["total"], hit["waiting"]), (7, 2, False))
+        self.assertEqual(self.vida(self.kai_sheet), 28)
+
+    def test_the_gm_typing_the_damage_skips_the_roll(self):
+        self.live(9)
+        roll = self.battle.damage_roll(self.kai_pin, "soco", self.thug, self.kai)
+        self.battle.resolve_damage_request(roll["request_id"], True, self.gm, amount=5)
+        self.assertEqual(self.hp(self.thug), 15)
+        self.assertIn("5 damage (set by the GM)", self.log())
+
+    def test_item_resistance_comes_off_after_the_reaction(self):
+        with self.assertRaisesRegex(PermissionError, "GM"):
+            self.sheets.update_sheet(self.kai_sheet, self.kai, resistance={"fisico": 3})
+        self.sheets.update_sheet(self.kai_sheet, self.gm, resistance={"fisico": 3, "poder": 99})
+        data = self.sheets.get_sheet(self.kai_sheet, self.gm)["data"]
+        self.assertEqual(data["resistencia"], {"fisico": 3, "arma": 0, "poder": 20})
+        # No reaction (NENHUMA): DANO 2d4 = 7, armour 3 -> 4.
+        self.live(10, 3, 4, 1, 1)
+        self.battle.npc_attack(self.thug, self.kai_pin, "Garra", "1d20", "2d4", self.gm)
+        mine = self.battle.session_state(self.session, self.kai)["reactions"][0]
+        self.battle.react(mine["id"], "nenhuma", self.kai)
+        self.assertEqual(self.vida(self.kai_sheet), 30 - 4)
+        self.assertIn("Kai's items (RESISTÊNCIA 3): damage 7 → 4", self.log())
+        # A hit still does at least 1.
+        self.battle.update_pin(self.thug, self.gm, hidden=True)
+        self.battle.npc_attack(self.thug, self.kai_pin, "Garra", "1d20", "1d4", self.gm)
+        self.assertEqual(self.vida(self.kai_sheet), 30 - 4 - 1)
+
+    def test_gm_area_attack_one_roll_for_npcs_players_roll_after_reacting(self):
+        self.live()
+        self.sheets.update_sheet(self.kai_sheet, self.kai, custom_dice={
+            "soco": {"expr": "1d6", "acerto": "1d20+VIGOR"},
+            "onda": {"expr": "1d4", "ataque": {"tipo": "LINHA", "alcance": 6, "largura": 3}}})
+        brute = self.battle.add_pin(self.session, "ENEMY", "Brute", self.gm, max_hp=20, preset_initiative=0)
+        self.battle.move_pin(self.kai_pin, 0, 3, self.gm)
+        self.battle.move_pin(self.thug, 2, 3, self.gm)
+        self.battle.move_pin(brute, 3, 4, self.gm)
+        self.battle.move_pin(self.zed_pin, 4, 2, self.gm)
+        self.battle.rng = _Watch(12, 3, 2, 2, 2, 5, 4)
+        # The GM fires Kai's wave: one ACERTO (12+0); Thug and Brute (NPCs) share one DANO (3);
+        # Zed (a player) reacts first.
+        result = self.battle.damage_roll(self.kai_pin, "onda", None, self.gm, aim=(6, 3))
+        self.assertEqual(sorted(result["targets"]), ["Brute", "Thug", "Zed"])
+        self.assertEqual((self.hp(self.thug), self.hp(brute)), (17, 17))
+        zed = self.battle.session_state(self.session, self.zed)["reactions"][0]
+        done = self.battle.react(zed["id"], "bloqueio", self.zed)         # TÉCNICA 4d20 (2, 2, 2, 5) -> fails
+        self.assertEqual((done["venceu"], done["rolado"], done["dano"]), (False, 4, 3))   # 4 - (1 + 1 // 2)
+        self.assertEqual(self.battle.rng.faces, [20, 4, 20, 20, 20, 20, 4])  # ACERTO, NPCs' DANO, test, Zed's DANO
+        self.assertEqual(self.vida(self.zed_sheet), 17)
+
+
 class ReactionPanelQtTests(unittest.TestCase):
     """The player's REACT! box and the GM's NPC reaction picker."""
 
@@ -318,14 +450,15 @@ class ReactionPanelQtTests(unittest.TestCase):
         from test_qt_battle_fichas_messenger import _player_auth
         from test_qt_app import _Auth
         reaction = {"id": 9, "attacker": "Thug", "target": "Kai", "target_pin_id": 7, "label": "Garra",
-                    "acerto": 13, "acerto_expr": "1d20+3", "counter_dice": ["soco"],
+                    "counter_dice": ["soco"],
                     "options": {"ESQUIVA": {"value": 11}, "BLOQUEIO": {"value": 10}, "CONTRA": {"value": 10}}}
         window = MainWindow(_player_auth())
         try:
             window._show_reactions({"reactions": [reaction]})
             self.assertFalse(window.battle_react_box.isHidden())
             buttons = {b.text(): b for b in window.battle_react_list.findChildren(QPushButton)}
-            self.assertIn("💨 ESQUIVA 11 (+5 if VIGOR test ≥ 15)", buttons)
+            self.assertIn("💨 ESQUIVA 11 (16)", buttons)                   # results, not the formula
+            self.assertIn("🛡 BLOQUEIO 10 (15)", buttons)
             with patch.object(window, "_run") as run:
                 buttons["🔁 CONTRA 10"].click()
                 self.assertEqual(run.call_args.args[2], "REACTING #9")
@@ -337,8 +470,9 @@ class ReactionPanelQtTests(unittest.TestCase):
         try:
             request = {"id": 5, "target_pin_id": 3}
             picker = window._gm_reaction_picker(request, {"pins": [{"id": 3, "name": "Thug"}]})   # no ficha
-            combo = next(child for child in picker["widget"].children() if hasattr(child, "findData")
-                         and child.findData("CONTRA") >= 0)
+            from PySide6.QtWidgets import QComboBox
+            combo = next(child for child in picker["widget"].findChildren(QComboBox)
+                         if child.findData("CONTRA") >= 0)
             self.assertEqual(picker["values"](), {})                                     # none
             combo.setCurrentIndex(combo.findData("CONTRA"))
             self.assertEqual(picker["values"](), {"reaction": "CONTRA", "counter_amount": 0})

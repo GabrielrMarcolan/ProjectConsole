@@ -99,16 +99,18 @@ class AreaAndVisionBattleTests(unittest.TestCase):
         return next(p for p in state["pins"] if p["id"] == pin_id)["hp"]
 
     def test_player_area_attack_sends_one_request_per_pin_hit(self):
-        pin, (thug, brute, far) = self.live(10, 4)               # one ACERTO, then one DANO, for everyone
+        # One ACERTO for the attack; each one hit reacts, then its DANO is rolled.
+        pin, (thug, brute, far) = self.live(10, 4, 3)
         roll = self.battle.damage_roll(pin, "explosao", None, self.raiva, aim=(2, 1))
         self.assertTrue(roll["pending"])
         self.assertEqual(sorted(roll["targets"]), ["Brute", "Thug"])   # not Raiva, not Far
+        self.assertIsNone(roll["total"])
         requests = self.battle.session_state(self.session, self.gm)["requests"]
         self.assertEqual(sorted(r["target_name"] for r in requests), ["Brute", "Thug"])
-        self.assertEqual({r["total"] for r in requests}, {4})           # one roll for everyone
-        for request in requests:
+        self.assertEqual({r["total"] for r in requests}, {0})           # nothing rolled before the reactions
+        for request in sorted(requests, key=lambda r: r["target_name"] != "Thug"):
             self.battle.resolve_damage_request(request["id"], True, self.gm)
-        self.assertEqual((self.hp(thug), self.hp(brute), self.hp(far)), (6, 6, 10))
+        self.assertEqual((self.hp(thug), self.hp(brute), self.hp(far)), (6, 7, 10))
         with self.assertRaisesRegex(ValueError, "Nobody"):
             self.battle.damage_roll(pin, "explosao", None, self.raiva, aim=(0, 4))
 

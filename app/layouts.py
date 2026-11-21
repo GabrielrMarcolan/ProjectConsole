@@ -16,14 +16,14 @@ from datetime import datetime, timezone
 try:
     from .battle import (
         DEFAULT_SPEED, MAX_BACKGROUND_BYTES, MAX_COLS, MAX_ROWS, MIN_GRID, PIN_KINDS, TILE_TYPES, BattleService,
-        fog_of, tiles_of,
+        clean_npc_attacks, clean_terrain_name, fog_of, tiles_of, BLOCKING_TILES,
     )
     from .database import is_admin_role
     from .fichas import ficha_data
 except ImportError:
     from battle import (
         DEFAULT_SPEED, MAX_BACKGROUND_BYTES, MAX_COLS, MAX_ROWS, MIN_GRID, PIN_KINDS, TILE_TYPES, BattleService,
-        fog_of, tiles_of,
+        clean_npc_attacks, clean_terrain_name, fog_of, tiles_of, BLOCKING_TILES,
     )
     from database import is_admin_role
     from fichas import ficha_data
@@ -45,7 +45,7 @@ def _int(value, low, high, default=None, what="value"):
         return default
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError(f"{what} must be a whole number.") from None
     if not low <= number <= high:
         raise ValueError(f"{what} must be between {low} and {high}.")
@@ -59,7 +59,7 @@ def _cell(value, cols, rows):
             x, y = (int(part) for part in value.split(","))
         else:
             x, y = int(value[0]), int(value[1])
-    except (TypeError, ValueError, IndexError):
+    except (TypeError, ValueError, IndexError, OverflowError):
         return None
     return (x, y) if 0 <= x < cols and 0 <= y < rows else None
 
@@ -85,7 +85,10 @@ def clean_layout(data):
         if cell is None or tile in ("", "FLOOR"):
             continue
         if tile not in TILE_TYPES:
-            raise ValueError(f"Unknown tile type {tile}.")
+            try:
+                tile = clean_terrain_name(tile)          # 10.16: one of the GM's TERRAIN TYPES
+            except ValueError:
+                raise ValueError(f"Unknown tile type {tile}.") from None
         tiles[f"{cell[0]},{cell[1]}"] = tile
     pins, taken = [], {}
     raw_pins = data.get("pins") if isinstance(data.get("pins"), list) else []
@@ -103,7 +106,7 @@ def clean_layout(data):
         cell = _cell((raw.get("x"), raw.get("y")), cols, rows)
         if cell is None:
             raise ValueError(f"{pin_name} is outside the map.")
-        if tiles.get(f"{cell[0]},{cell[1]}") == "WALL":
+        if tiles.get(f"{cell[0]},{cell[1]}") in BLOCKING_TILES:
             raise ValueError(f"{pin_name} stands on a wall ({cell[0]},{cell[1]}).")
         if cell in taken:
             raise ValueError(f"{pin_name} and {taken[cell]} are on the same cell ({cell[0]},{cell[1]}).")
@@ -117,6 +120,7 @@ def clean_layout(data):
             "hidden": bool(raw.get("hidden")),
             "sheet_id": int(raw["sheet_id"]) if str(raw.get("sheet_id") or "").isdigit() else None,
             "move_speed": _int(raw.get("move_speed"), 0, 30, DEFAULT_SPEED, f"{pin_name}'s movement"),
+            "attacks": clean_npc_attacks(raw.get("attacks")),
         })
     fog_raw = data.get("fog") if isinstance(data.get("fog"), dict) else {}
     revealed = set()
@@ -274,7 +278,7 @@ class LayoutService:
                 pins.append({"kind": pin["kind"], "name": pin["name"], "x": pin["grid_x"], "y": pin["grid_y"],
                              "max_hp": max_hp, "preset_initiative": pin.get("preset_initiative"),
                              "hidden": bool(pin["hidden"]), "sheet_id": pin.get("sheet_id"),
-                             "move_speed": pin.get("move_speed")})
+                             "move_speed": pin.get("move_speed"), "attacks": pin.get("attacks_json") or []})
             fog = fog_of(session)
             layout = clean_layout({
                 "name": name, "description": f"Saved from the battle {session['title']}",
@@ -330,18 +334,20 @@ class LayoutService:
                     return preferred
                 for y in range(rows):
                     for x in range(cols):
-                        if (x, y) not in taken and tiles.get(f"{x},{y}") != "WALL":
+                        if (x, y) not in taken and tiles.get(f"{x},{y}") not in BLOCKING_TILES:
                             return x, y
                 raise ValueError("The map is full: no free cell for every pin.")
 
             def place(kind, name, cell, max_hp, hp=None, preset=None, hidden=False, sheet_id=None, user_id=None,
-                      speed=DEFAULT_SPEED):
+                      speed=DEFAULT_SPEED, attacks=()):
                 taken.add(cell)
                 con.execute(
                     """INSERT INTO battle_pins(session_id,kind,name,user_id,grid_x,grid_y,hp,max_hp,preset_initiative,
-                           hidden,created_at,updated_at,sheet_id,move_speed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                           hidden,created_at,updated_at,sheet_id,move_speed,attacks_json)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (int(session_id), kind, name[:40], user_id, cell[0], cell[1], max_hp if hp is None else hp,
-                     max_hp, preset, int(bool(hidden)), _now(), _now(), sheet_id, int(speed)),
+                     max_hp, preset, int(bool(hidden)), _now(), _now(), sheet_id, int(speed),
+                     json.dumps(list(attacks or []), ensure_ascii=False)),
                 )
 
             spawns = []
@@ -361,7 +367,9 @@ class LayoutService:
                     linked.add(int(sheet["id"]))
                 place(pin["kind"], pin["name"], free_cell(cell), max_hp, hp, pin.get("preset_initiative"),
                       pin.get("hidden"), int(sheet["id"]) if sheet is not None else None,
-                      speed=pin.get("move_speed") or DEFAULT_SPEED)
+                      # (0 = can't move, e.g. a turret: "or" turned it into the default)
+                      speed=DEFAULT_SPEED if pin.get("move_speed") is None else pin["move_speed"],
+                      attacks=pin.get("attacks") or [])
             placed_players = 0
             if with_players:
                 operation_id = battle._active_operation_id(con)

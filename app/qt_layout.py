@@ -12,42 +12,52 @@ from __future__ import annotations
 
 import base64
 import copy
+import random
 from collections import deque
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QBrush, QColor, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut,
+)
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QGraphicsRectItem, QGraphicsScene,
+    QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QGraphicsItem, QGraphicsRectItem,
+    QGraphicsPathItem, QGraphicsScene, QGraphicsSimpleTextItem,
     QGraphicsView, QGraphicsPixmapItem, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSlider, QSpinBox, QTabWidget,
+    QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox, QTabWidget,
     QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
 try:
     from .battle import DEFAULT_SPEED, MAX_COLS, MAX_ROWS, MIN_GRID
+    from .targeting import BLOCKING_TILES
     from .layouts import MAX_LAYOUT_PINS
-    from .qt_session import CELL, FLOOR, GRID_LINE, KIND_COLORS, TILE_COLORS, TokenItem
+    from .qt_session import CELL, FLOOR, GRID_LINE, KIND_COLORS, TERRAIN_COLORS, TILE_COLORS, TokenItem, tile_color
 except ImportError:
     from battle import DEFAULT_SPEED, MAX_COLS, MAX_ROWS, MIN_GRID
+    from targeting import BLOCKING_TILES
     from layouts import MAX_LAYOUT_PINS
-    from qt_session import CELL, FLOOR, GRID_LINE, KIND_COLORS, TILE_COLORS, TokenItem
+    from qt_session import CELL, FLOOR, GRID_LINE, KIND_COLORS, TERRAIN_COLORS, TILE_COLORS, TokenItem, tile_color
 
 # (key, shortcut, button text, tooltip)
 TOOLS = (
-    ("select", "V", "⬚  SELECT", "Select a pin, drag it to move it; Delete removes it (V)"),
-    ("brush", "B", "🖌  BRUSH", "Paint the chosen terrain (B)"),
-    ("erase", "E", "⌫  ERASE", "Back to plain floor (E)"),
-    ("rect", "R", "▭  RECTANGLE", "Drag a filled rectangle of terrain (R)"),
-    ("room", "O", "⬜  ROOM", "Drag a room: walls around, floor inside (O)"),
-    ("line", "L", "╱  LINE", "Drag a straight line of terrain (L)"),
-    ("fill", "F", "▦  FILL", "Fill the connected area under the mouse (F)"),
+    ("select", "V", "⬚  SELECT", "Select a pin, drag it to move it; arrows nudge it, Delete removes it (V)"),
+    ("brush", "B", "🖌  BRUSH", "Left: paint the chosen terrain · right: erase · [ ] brush size (B)"),
+    ("erase", "E", "⌫  ERASE", "Back to plain floor · [ ] brush size (E)"),
+    ("rect", "R", "▭  RECTANGLE", "Drag a filled rectangle of terrain · right-drag: clear it (R)"),
+    ("room", "O", "⬜  ROOM", "Drag a room: walls around, floor inside · right-drag: clear it (O)"),
+    ("line", "L", "╱  LINE", "Drag a straight line of terrain · right-drag: clear it (L)"),
+    ("fill", "F", "▦  FILL", "Fill the connected area under the mouse · right: clear it (F)"),
     ("pick", "I", "◉  PICK", "Pick the terrain under the mouse (I)"),
-    ("pin", "P", "📍  PIN", "Click to place a pin of the chosen kind (P)"),
+    ("pin", "P", "📍  PIN", "Click to place a pin of the chosen kind · right-click a pin: remove it (P)"),
     ("fog", "G", "🌫  FOG", "Left button reveals, right button covers (G)"),
-    ("pan", "H", "✋  PAN", "Drag to move around; the middle button pans with any tool (H)"),
+    ("pan", "H", "✋  PAN", "Drag to move around; Space or the middle button pans with any tool (H)"),
 )
+# 10.21: the colour of the preview under the mouse, per tool (None = the chosen terrain's).
+GHOST_COLORS = {"erase": "#ff6b6b", "fog": "#9fb3c8", "pick": "#ffffff", "select": "#ffffff"}
+FRESH_MS = 170                       # a painted cell fades in this fast
 TOOL_HINTS = {key: tip for key, _short, _text, tip in TOOLS}
-TERRAINS = (("WALL", "WALL"), ("COVER", "COVER"), ("WATER", "WATER"), ("HAZARD", "HAZARD"))
+TERRAINS = (("WALL", "WALL"), ("COVER", "HALF COVER"), ("WATER", "WATER"), ("HAZARD", "HAZARD"),
+            ("DOOR", "DOOR"), ("DOOR_OPEN", "OPEN DOOR"))     # (a door: paint it with the LINE tool)
 PIN_KINDS = (("ENEMY", "ENEMY"), ("ALLY", "ALLY"), ("PLAYER", "PLAYER SPAWN"))
 LAYERS = (("background", "Background picture"), ("terrain", "Terrain"), ("fog", "Fog of war"),
           ("pins", "Pins"), ("grid", "Grid lines"))
@@ -116,6 +126,153 @@ def fill_cells(tiles, start, cols, rows):
     return sorted(seen)
 
 
+# ------------------------------------------------------------ QUICK MAP (10.21)
+QUICK_MAPS = (
+    ("arena", "🏟  Arena", "Walls around, crates (half cover) and a few pillars to fight around"),
+    ("rooms", "🚪  Rooms & corridors", "Rooms joined by corridors, closed doors where they meet (open them in battle)"),
+    ("street", "🏙  Street", "Two rows of buildings, a street between them with cars / crates and a fire"),
+    ("wild", "🌲  Wilderness", "A pond, rocks, bushes (half cover) and a patch of hazard"),
+    ("clear", "🧹  Clear the terrain", "Back to plain floor (pins, fog and the picture stay)"),
+)
+
+
+def _blob(rng, cx, cy, size, cols, rows):
+    """A rounded random patch of about ``size`` cells around (cx, cy)."""
+    cells, frontier = {(cx, cy)}, [(cx, cy)]
+    while len(cells) < size and frontier:
+        x, y = frontier[rng.randrange(len(frontier))]
+        nx, ny = x + rng.choice((-1, 0, 1)), y + rng.choice((-1, 0, 1))
+        if 0 <= nx < cols and 0 <= ny < rows and (nx, ny) not in cells:
+            cells.add((nx, ny))
+            frontier.append((nx, ny))
+    return cells
+
+
+def generate_map(kind, cols, rows, rng):
+    """A quick starting terrain ({"x,y": tile}) of ``kind`` (see QUICK_MAPS)."""
+    tiles = {}
+
+    def put(cells, tile):
+        for x, y in cells:
+            if 0 <= x < cols and 0 <= y < rows:
+                tiles[f"{x},{y}"] = tile
+
+    def free(x, y):
+        return f"{x},{y}" not in tiles
+
+    if kind == "clear":
+        return {}
+    if kind == "arena":
+        put(rect_cells((0, 0), (cols - 1, rows - 1), outline=True), "WALL")
+        for _ in range(max(2, cols * rows // 60)):                   # pillars
+            x, y = rng.randrange(2, max(3, cols - 2)), rng.randrange(2, max(3, rows - 2))
+            put([(x, y)], "WALL")
+        for _ in range(max(3, cols * rows // 25)):                   # crates, in pairs
+            x, y = rng.randrange(1, max(2, cols - 1)), rng.randrange(1, max(2, rows - 1))
+            if free(x, y):
+                put([(x, y)], "COVER")
+                other = (x + 1, y) if rng.random() < 0.5 else (x, y + 1)
+                if 0 < other[0] < cols - 1 and 0 < other[1] < rows - 1 and free(*other):
+                    put([other], "COVER")
+        return tiles
+    if kind == "rooms":
+        put(rect_cells((0, 0), (cols - 1, rows - 1)), "WALL")
+        rooms = []
+        for _ in range(60):
+            if len(rooms) >= max(2, cols * rows // 45):
+                break
+            width, height = rng.randint(3, max(3, min(8, cols // 3))), rng.randint(3, max(3, min(6, rows // 2)))
+            x, y = rng.randint(1, max(1, cols - width - 1)), rng.randint(1, max(1, rows - height - 1))
+            if x + width >= cols or y + height >= rows:
+                continue
+            if any(x - 1 <= ox + ow and ox - 1 <= x + width and y - 1 <= oy + oh and oy - 1 <= y + height
+                   for ox, oy, ow, oh in rooms):
+                continue
+            rooms.append((x, y, width, height))
+        if not rooms:
+            return generate_map("arena", cols, rows, rng)
+        inside = set()
+        for x, y, width, height in rooms:
+            inside |= set(rect_cells((x, y), (x + width - 1, y + height - 1)))
+        for cell in inside:
+            tiles.pop(f"{cell[0]},{cell[1]}", None)
+        corridors = set()
+        rooms.sort()
+        for (ax, ay, aw, ah), (bx, by, bw, bh) in zip(rooms, rooms[1:]):
+            start = (ax + aw // 2, ay + ah // 2)
+            end = (bx + bw // 2, by + bh // 2)
+            corner = (end[0], start[1]) if rng.random() < 0.5 else (start[0], end[1])
+            corridors |= set(line_cells(start, corner)) | set(line_cells(corner, end))
+        corridors -= inside
+        for x, y in corridors:
+            tiles.pop(f"{x},{y}", None)
+        # A door where a corridor steps into a room.
+        for x, y in corridors:
+            if any((x + dx, y + dy) in inside for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))):
+                tiles[f"{x},{y}"] = "DOOR"
+        return tiles
+    if kind == "street":
+        street_top = max(2, rows // 2 - 2)
+        street_bottom = min(rows - 3, street_top + 3)
+        if rows < 7:                                                 # a small map: a thin row of buildings
+            street_top, street_bottom = 1, rows - 2
+        x = 0
+        while x < cols:                                              # buildings, with alleys between
+            width = rng.randint(3, 6)
+            put(rect_cells((x, 0), (min(cols - 1, x + width - 1), street_top - 1)), "WALL")
+            put(rect_cells((x, street_bottom + 1), (min(cols - 1, x + width - 1), rows - 1)), "WALL")
+            x += width + rng.randint(1, 2)
+        for _ in range(max(2, cols // 5)):                           # parked cars / crates
+            x, y = rng.randrange(0, max(1, cols - 1)), rng.randint(street_top, street_bottom)
+            put([(x, y), (x + 1, y)], "COVER")
+        x, y = rng.randrange(cols), rng.randint(street_top, street_bottom)
+        put(_blob(rng, x, y, 3, cols, rows), "HAZARD")              # a burning car
+        return tiles
+    if kind == "wild":
+        put(_blob(rng, rng.randrange(cols), rng.randrange(rows), max(6, cols * rows // 14), cols, rows), "WATER")
+        for _ in range(max(2, cols * rows // 70)):                   # rocks
+            x, y = rng.randrange(cols), rng.randrange(rows)
+            put([cell for cell in _blob(rng, x, y, rng.randint(1, 3), cols, rows) if free(*cell)], "WALL")
+        for _ in range(max(4, cols * rows // 18)):                   # bushes
+            x, y = rng.randrange(cols), rng.randrange(rows)
+            if free(x, y):
+                put([(x, y)], "COVER")
+        x, y = rng.randrange(cols), rng.randrange(rows)
+        put([cell for cell in _blob(rng, x, y, 4, cols, rows) if free(*cell)], "HAZARD")
+        return tiles
+    raise ValueError(f"Unknown quick map: {kind}")
+
+
+def settle_pins(tiles, pins, cols, rows):
+    """After new terrain: a pin standing in a wall / closed door moves to the
+    nearest free cell (or its cell is cleared when there is none). Returns
+    the names of the pins moved."""
+    moved = []
+    taken = {(int(pin["x"]), int(pin["y"])) for pin in pins}
+    for pin in pins:
+        start = (int(pin["x"]), int(pin["y"]))
+        if tiles.get(f"{start[0]},{start[1]}") not in BLOCKING_TILES:
+            continue
+        seen, queue, spot = {start}, deque([start]), None
+        while queue:
+            x, y = queue.popleft()
+            if tiles.get(f"{x},{y}") not in BLOCKING_TILES and (x, y) not in taken:
+                spot = (x, y)
+                break
+            for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                if 0 <= nx < cols and 0 <= ny < rows and (nx, ny) not in seen:
+                    seen.add((nx, ny))
+                    queue.append((nx, ny))
+        if spot is None:
+            tiles.pop(f"{start[0]},{start[1]}", None)
+            continue
+        taken.discard(start)
+        taken.add(spot)
+        pin["x"], pin["y"] = spot
+        moved.append(pin["name"])
+    return moved
+
+
 class LayoutCanvas(QGraphicsView):
     """The editing surface. The editor owns the model; the canvas draws it
     and turns mouse strokes into edits (``edited`` after each stroke)."""
@@ -125,6 +282,7 @@ class LayoutCanvas(QGraphicsView):
     hovered = Signal(int, int)           # cell under the mouse (-1, -1 = off the map)
     picked = Signal(str)                 # eyedropper
     message = Signal(str)
+    pinActivated = Signal(int)           # 10.21: a pin double-clicked (edit its name)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -133,7 +291,7 @@ class LayoutCanvas(QGraphicsView):
         self.setRenderHints(self.renderHints() | QPainter.RenderHint.Antialiasing)
         self.setBackgroundBrush(QColor("#070b09"))
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
-        self.setMinimumSize(360, 260)
+        self.setMinimumSize(280, 220)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.model = empty_layout()
@@ -151,6 +309,18 @@ class LayoutCanvas(QGraphicsView):
         self._pan = None
         self._drag_pin = None
         self.zoom_changed = None     # callback(percent)
+        # 10.21: the preview under the mouse, the space-bar pan, painted cells fading in.
+        self._ghost = []
+        self._ghost_key = None
+        self._hover = None
+        self._space = False
+        self._edits = 0              # (the FILL preview changes with every edit)
+        self._fresh = []             # (item, started ms)
+        self._clock = QElapsedTimer()
+        self._clock.start()
+        self._fade = QTimer(self)
+        self._fade.setInterval(16)
+        self._fade.timeout.connect(self._fade_tick)
 
     # ------------------------------------------------------------- model
     def set_model(self, model, pixmap=None):
@@ -165,6 +335,8 @@ class LayoutCanvas(QGraphicsView):
     def rebuild(self):
         self._scene.clear()
         self._tile_items, self._fog_items, self._overlay = {}, {}, []
+        self._ghost, self._ghost_key, self._fresh = [], None, []
+        self._edits += 1
         cols, rows = int(self.model["cols"]), int(self.model["rows"])
         self._scene.setSceneRect(0, 0, cols * CELL, rows * CELL)
         floor = QGraphicsRectItem(0, 0, cols * CELL, rows * CELL)
@@ -206,15 +378,17 @@ class LayoutCanvas(QGraphicsView):
                 if spawn:
                     token.setOpacity(0.7)
                 self._scene.addItem(token)
+        if self._hover is not None and self._stroke is None:
+            self.show_ghost(self._hover)
 
-    def _paint_tile(self, x, y, tile):
+    def _paint_tile(self, x, y, tile, fresh=False):
         old = self._tile_items.pop((x, y), None)
         if old is not None:
             self._scene.removeItem(old)
         if not tile or not self.layers["terrain"]:
             return
         item = QGraphicsRectItem(x * CELL, y * CELL, CELL, CELL)
-        color = QColor(TILE_COLORS.get(tile, "#555555"))
+        color = QColor(tile_color(tile))
         if self.pixmap is not None and self.layers["background"]:
             color.setAlpha(170)
         item.setBrush(QBrush(color, Qt.BrushStyle.Dense3Pattern if tile == "HAZARD" else Qt.BrushStyle.SolidPattern))
@@ -222,6 +396,101 @@ class LayoutCanvas(QGraphicsView):
         item.setZValue(1)
         self._scene.addItem(item)
         self._tile_items[(x, y)] = item
+        if fresh:
+            self._fade_in(item, 0)
+
+    # ------------------------------------------------- 10.21: liveliness
+    def _fade_in(self, item, delay_ms):
+        item.setOpacity(0.0 if delay_ms > 0 else 0.25)
+        self._fresh.append((item, self._clock.elapsed() + delay_ms))
+        if not self._fade.isActive():
+            self._fade.start()
+
+    def wave_in(self):
+        """Every terrain cell fades in, in a wave from the top-left (a QUICK MAP)."""
+        for (x, y), item in self._tile_items.items():
+            self._fade_in(item, 1 + (x + y) * 14)
+
+    def _fade_tick(self):
+        now, keep = self._clock.elapsed(), []
+        for item, start in self._fresh:
+            share = (now - start) / FRESH_MS
+            try:
+                item.setOpacity(0.0 if share < 0 else min(1.0, 0.25 + 0.75 * share))
+            except RuntimeError:          # (the scene was rebuilt)
+                continue
+            if share < 1:
+                keep.append((item, start))
+        self._fresh = keep
+        if not keep:
+            self._fade.stop()
+
+    def tool_cursor(self):
+        if self._space or self.tool == "pan":
+            return Qt.CursorShape.OpenHandCursor
+        return Qt.CursorShape.ArrowCursor if self.tool == "select" else Qt.CursorShape.CrossCursor
+
+    def _ghost_cells(self, cell):
+        tool = self.tool
+        if tool in ("brush", "erase", "fog"):
+            return self._brush_cells(cell)
+        if tool == "fill":
+            return fill_cells(self.model["tiles"], cell, int(self.model["cols"]), int(self.model["rows"]))
+        if tool in ("rect", "room", "line", "pick", "pin"):
+            return [cell]
+        if tool == "select" and self.pin_at(cell) >= 0:
+            return [cell]
+        return []
+
+    def clear_ghost(self):
+        for item in self._ghost:
+            try:
+                self._scene.removeItem(item)
+            except RuntimeError:
+                pass
+        self._ghost, self._ghost_key = [], None
+
+    def show_ghost(self, cell):
+        """What a click would change, drawn under the mouse before clicking."""
+        if self._space or self.tool == "pan":
+            self.clear_ghost()
+            return
+        key = (cell, self.tool, self.terrain, self.pin_kind, self.brush_size, self._edits, id(self.model),
+               len(self.model["pins"]))
+        if key == self._ghost_key:
+            return
+        self.clear_ghost()
+        self._ghost_key = key
+        cells = self._ghost_cells(cell)
+        if not cells:
+            return
+        if self.tool == "pin":
+            color = QColor(KIND_COLORS.get(self.pin_kind, "#ffffff"))
+        else:
+            color = QColor(GHOST_COLORS.get(self.tool) or tile_color(self.terrain))
+        path = QPainterPath()
+        for x, y in cells:
+            if self.tool == "pin":
+                path.addEllipse(QRectF(x * CELL + 6, y * CELL + 6, CELL - 12, CELL - 12))
+            else:
+                path.addRect(QRectF(x * CELL + 1, y * CELL + 1, CELL - 2, CELL - 2))
+        pen = QPen(color.lighter(130), 1.5, Qt.PenStyle.DashLine)
+        pen.setCosmetic(True)
+        fill = QColor(color)
+        fill.setAlpha(80)
+        item = QGraphicsPathItem(path.simplified())
+        item.setPen(pen)
+        item.setBrush(fill)
+        item.setZValue(7)
+        self._scene.addItem(item)
+        self._ghost = [item]
+
+    def _size_label(self, stroke):
+        start, end = stroke["start"], stroke["end"]
+        width, height = abs(end[0] - start[0]) + 1, abs(end[1] - start[1]) + 1
+        what = {"rect": f"{width} × {height}", "room": f"ROOM {width} × {height}",
+                "line": f"{len(line_cells(start, end))} cells"}[stroke["tool"]]
+        return ("CLEAR " if stroke.get("erase") else "") + what
 
     def _paint_fog(self, x, y, covered):
         old = self._fog_items.pop((x, y), None)
@@ -261,7 +530,7 @@ class LayoutCanvas(QGraphicsView):
         tiles = self.model["tiles"]
         for x, y in cells:
             key = f"{x},{y}"
-            if tile == "WALL" and self.pin_at((x, y)) >= 0:
+            if tile in BLOCKING_TILES and self.pin_at((x, y)) >= 0:
                 continue                     # never wall a pin in
             if tiles.get(key) == tile or (tile is None and key not in tiles):
                 continue
@@ -269,24 +538,26 @@ class LayoutCanvas(QGraphicsView):
                 tiles.pop(key, None)
             else:
                 tiles[key] = tile
-            self._paint_tile(x, y, tile)
+            self._paint_tile(x, y, tile, fresh=True)
             changed += 1
+        self._edits += 1
         return changed
 
     def set_fog_cells(self, cells, reveal):
+        """Returns how many cells changed (a stroke that changed nothing is no undo step)."""
         revealed = self._revealed()
-        before = len(revealed)
+        before = set(revealed)
         for x, y in cells:
             (revealed.add if reveal else revealed.discard)(f"{x},{y}")
             self._paint_fog(x, y, not reveal)
         self.model["fog"]["revealed"] = sorted(revealed)
-        return before != len(revealed) or True
+        return len(revealed ^ before)
 
     def place_pin(self, cell):
         if len(self.model["pins"]) >= MAX_LAYOUT_PINS:
             self.message.emit(f"At most {MAX_LAYOUT_PINS} pins in a layout.")
             return
-        if self.model["tiles"].get(f"{cell[0]},{cell[1]}") == "WALL":
+        if self.model["tiles"].get(f"{cell[0]},{cell[1]}") in BLOCKING_TILES:
             self.message.emit("A pin can't stand on a wall.")
             return
         if self.pin_at(cell) >= 0:
@@ -305,6 +576,62 @@ class LayoutCanvas(QGraphicsView):
         self.selectionChanged.emit(self.selected)
         self.edited.emit(f"place {label} {number}")
 
+    def free_cell_near(self, cell):
+        """The nearest cell (4 directions) with no wall and no pin."""
+        cols, rows = int(self.model["cols"]), int(self.model["rows"])
+        seen, queue = {tuple(cell)}, deque([tuple(cell)])
+        while queue:
+            x, y = queue.popleft()
+            if self.model["tiles"].get(f"{x},{y}") not in BLOCKING_TILES and self.pin_at((x, y)) < 0:
+                return x, y
+            for nx, ny in ((x + 1, y), (x, y + 1), (x - 1, y), (x, y - 1)):
+                if 0 <= nx < cols and 0 <= ny < rows and (nx, ny) not in seen:
+                    seen.add((nx, ny))
+                    queue.append((nx, ny))
+        return None
+
+    def duplicate_selected(self):
+        """Ctrl+D: a copy of the selected pin on the nearest free cell (Thug -> Thug 2)."""
+        if not 0 <= self.selected < len(self.model["pins"]):
+            self.message.emit("Select a pin to duplicate (SELECT tool).")
+            return
+        if len(self.model["pins"]) >= MAX_LAYOUT_PINS:
+            self.message.emit(f"At most {MAX_LAYOUT_PINS} pins in a layout.")
+            return
+        pin = self.model["pins"][self.selected]
+        spot = self.free_cell_near((int(pin["x"]), int(pin["y"])))
+        if spot is None:
+            self.message.emit("No free cell left on the map.")
+            return
+        words = pin["name"].split()
+        base = " ".join(words[:-1]) if len(words) > 1 and words[-1].isdigit() else pin["name"]
+        base = base[:36]
+        names, number = {other["name"] for other in self.model["pins"]}, 2
+        while f"{base} {number}" in names:
+            number += 1
+        copy_pin = dict(copy.deepcopy(pin), name=f"{base} {number}", x=spot[0], y=spot[1])   # (own attacks list)
+        self.model["pins"].append(copy_pin)
+        self.selected = len(self.model["pins"]) - 1
+        self.rebuild()
+        self.selectionChanged.emit(self.selected)
+        self.edited.emit(f"duplicate {pin['name']}")
+
+    def nudge_selected(self, dx, dy):
+        """Arrow keys: the selected pin one cell over."""
+        if not 0 <= self.selected < len(self.model["pins"]):
+            return False
+        pin = self.model["pins"][self.selected]
+        x, y = int(pin["x"]) + dx, int(pin["y"]) + dy
+        if not (0 <= x < int(self.model["cols"]) and 0 <= y < int(self.model["rows"])):
+            return True
+        if self.model["tiles"].get(f"{x},{y}") in BLOCKING_TILES or self.pin_at((x, y)) >= 0:
+            self.message.emit("That cell is a wall or taken.")
+            return True
+        pin["x"], pin["y"] = x, y
+        self.rebuild()
+        self.edited.emit(f"move {pin['name']}")
+        return True
+
     def select(self, index):
         self.selected = index
         self.rebuild()
@@ -318,10 +645,30 @@ class LayoutCanvas(QGraphicsView):
             self.selectionChanged.emit(-1)
             self.edited.emit(f"delete {name}")
 
-    def _show_overlay(self, cells, color="#ffd84d"):
+    def _show_overlay(self, cells, color="#ffd84d", label=""):
         for item in self._overlay:
             self._scene.removeItem(item)
         self._overlay = []
+        if label and cells:
+            # The size while dragging (stays readable at any zoom).
+            x, y = max(cells, key=lambda cell: (cell[1], cell[0]))
+            text = QGraphicsSimpleTextItem(label)
+            font = QFont("Segoe UI")
+            font.setPixelSize(12)
+            font.setBold(True)
+            text.setFont(font)
+            text.setBrush(QColor("#06110b"))
+            bounds = text.boundingRect()
+            plate = QGraphicsRectItem(0, 0, bounds.width() + 10, bounds.height() + 4)
+            plate.setBrush(QColor(color))
+            plate.setPen(Qt.PenStyle.NoPen)
+            plate.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+            plate.setPos((x + 1) * CELL + 4, (y + 1) * CELL + 4)
+            plate.setZValue(9)
+            text.setParentItem(plate)
+            text.setPos(5, 2)
+            self._scene.addItem(plate)
+            self._overlay.append(plate)
         pen = QPen(QColor(color), 2)
         pen.setCosmetic(True)
         fill = QColor(color)
@@ -343,14 +690,18 @@ class LayoutCanvas(QGraphicsView):
     # ------------------------------------------------------------- mouse
     def mousePressEvent(self, event):
         button = event.button()
-        if button == Qt.MouseButton.MiddleButton or (self.tool == "pan" and button == Qt.MouseButton.LeftButton):
+        if button == Qt.MouseButton.MiddleButton or ((self.tool == "pan" or self._space)
+                                                     and button == Qt.MouseButton.LeftButton):
             self._pan = event.position().toPoint()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             return
         cell = self.cell_at(self.mapToScene(event.position().toPoint()))
         if cell is None:
             return
+        self.setFocus()
+        self.clear_ghost()
         left = button == Qt.MouseButton.LeftButton
+        right = button == Qt.MouseButton.RightButton
         tool = self.tool
         if tool == "select" and left:
             index = self.pin_at(cell)
@@ -358,23 +709,27 @@ class LayoutCanvas(QGraphicsView):
             self._drag_pin = index if index >= 0 else None
         elif tool == "pin" and left:
             self.place_pin(cell)
+        elif tool == "pin" and right and self.pin_at(cell) >= 0:
+            self.selected = self.pin_at(cell)          # right-click a pin: remove it
+            self.delete_selected()
         elif tool == "pick":
             tile = self.model["tiles"].get(f"{cell[0]},{cell[1]}")
             self.picked.emit(tile or "")
-        elif tool == "fill" and left:
+        elif tool == "fill" and (left or right):
             cells = fill_cells(self.model["tiles"], cell, int(self.model["cols"]), int(self.model["rows"]))
-            if self.set_tiles(cells, self.terrain):
-                self.edited.emit(f"fill {len(cells)} cells")
+            if self.set_tiles(cells, self.terrain if left else None):
+                self.edited.emit(f"fill {len(cells)} cells" if left else f"clear {len(cells)} cells")
         elif tool in ("brush", "erase"):
             self._stroke = {"tool": tool, "start": cell, "changed": 0,
                             "tile": None if tool == "erase" or not left else self.terrain}
             self._stroke["changed"] += self.set_tiles(self._brush_cells(cell), self._stroke["tile"])
         elif tool == "fog":
-            self._stroke = {"tool": tool, "start": cell, "changed": 1, "reveal": left}
-            self.set_fog_cells(self._brush_cells(cell), left)
-        elif tool in ("rect", "room", "line") and left:
-            self._stroke = {"tool": tool, "start": cell, "end": cell}
-            self._show_overlay(self._shape_cells(tool, cell, cell))
+            self._stroke = {"tool": tool, "start": cell, "changed": 0, "reveal": left}
+            self._stroke["changed"] += self.set_fog_cells(self._brush_cells(cell), left)
+        elif tool in ("rect", "room", "line") and (left or right):
+            self._stroke = {"tool": tool, "start": cell, "end": cell, "erase": right}
+            self._show_overlay(self._shape_cells(tool, cell, cell), "#ff6b6b" if right else "#ffd84d",
+                               self._size_label(self._stroke))
 
     def mouseMoveEvent(self, event):
         if self._pan is not None:
@@ -385,18 +740,27 @@ class LayoutCanvas(QGraphicsView):
             return
         cell = self.cell_at(self.mapToScene(event.position().toPoint()))
         self.hovered.emit(*(cell if cell else (-1, -1)))
+        self._hover = cell
         if cell is None or self._stroke is None:
             if cell is not None and self._drag_pin is not None:
                 self._show_overlay([cell], "#ffffff")
+            elif cell is not None and not event.buttons():
+                self.show_ghost(cell)
+            elif cell is None:
+                self.clear_ghost()
             return
         tool = self._stroke["tool"]
         if tool in ("brush", "erase"):
             self._stroke["changed"] += self.set_tiles(self._brush_cells(cell), self._stroke["tile"])
         elif tool == "fog":
-            self.set_fog_cells(self._brush_cells(cell), self._stroke["reveal"])
+            self._stroke["changed"] += self.set_fog_cells(self._brush_cells(cell), self._stroke["reveal"])
         elif tool in ("rect", "room", "line"):
             self._stroke["end"] = cell
-            self._show_overlay(self._shape_cells(tool, self._stroke["start"], cell))
+            room = tool == "room" and not self._stroke.get("erase")
+            cells = rect_cells(self._stroke["start"], cell, outline=True) if room else \
+                self._shape_cells(tool, self._stroke["start"], cell)
+            self._show_overlay(cells, "#ff6b6b" if self._stroke.get("erase") else "#ffd84d",
+                               self._size_label(self._stroke))
 
     def mouseReleaseEvent(self, event):
         if self._pan is not None:
@@ -411,7 +775,7 @@ class LayoutCanvas(QGraphicsView):
             pin = self.model["pins"][index]
             if cell is None or cell == (int(pin["x"]), int(pin["y"])):
                 return
-            if self.model["tiles"].get(f"{cell[0]},{cell[1]}") == "WALL" or self.pin_at(cell) >= 0:
+            if self.model["tiles"].get(f"{cell[0]},{cell[1]}") in BLOCKING_TILES or self.pin_at(cell) >= 0:
                 self.message.emit("That cell is a wall or taken.")
                 return
             pin["x"], pin["y"] = cell
@@ -423,11 +787,16 @@ class LayoutCanvas(QGraphicsView):
         tool = stroke["tool"]
         if tool in ("brush", "erase") and stroke["changed"]:
             self.edited.emit("erase" if stroke["tile"] is None else f"paint {stroke['tile']}")
-        elif tool == "fog":
+        elif tool == "fog" and stroke["changed"]:
             self.edited.emit("reveal fog" if stroke["reveal"] else "cover fog")
-        elif tool in ("rect", "line"):
+        elif tool in ("rect", "line") or (tool == "room" and stroke.get("erase")):
             self._show_overlay([])
-            if self.set_tiles(self._shape_cells(tool, stroke["start"], stroke["end"]), self.terrain):
+            cells = rect_cells(stroke["start"], stroke["end"]) if tool == "room" else \
+                self._shape_cells(tool, stroke["start"], stroke["end"])
+            if stroke.get("erase"):
+                if self.set_tiles(cells, None):
+                    self.edited.emit(f"clear {len(cells)} cells")
+            elif self.set_tiles(cells, self.terrain):
                 self.edited.emit(f"{tool} of {self.terrain}")
         elif tool == "room":
             self._show_overlay([])
@@ -435,10 +804,56 @@ class LayoutCanvas(QGraphicsView):
             inside = [cell for cell in rect_cells(stroke["start"], stroke["end"]) if cell not in set(outline)]
             if self.set_tiles(outline, "WALL") + self.set_tiles(inside, None):
                 self.edited.emit("room")
+        if cell is not None:
+            self.show_ghost(cell)
+
+    def mouseDoubleClickEvent(self, event):
+        """Double-click a pin: select it and edit its name. Anywhere else: a normal click."""
+        cell = self.cell_at(self.mapToScene(event.position().toPoint()))
+        if event.button() == Qt.MouseButton.LeftButton and cell is not None and self.pin_at(cell) >= 0 \
+                and self.tool in ("select", "pin"):
+            self.select(self.pin_at(cell))
+            self.pinActivated.emit(self.selected)
+            return
+        self.mousePressEvent(event)
+
+    def enterEvent(self, event):
+        """The keys ([ ], numbers, Space, arrows) work as soon as the mouse is on the map, unless a text
+        box is being typed in."""
+        from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QLineEdit, QPlainTextEdit, QTextEdit
+        focus = QApplication.focusWidget()
+        if not isinstance(focus, (QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox)):
+            self.setFocus()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hover = None
+        self.clear_ghost()
+        self.hovered.emit(-1, -1)
+        super().leaveEvent(event)
+
+    def keyReleaseEvent(self, event):
+        if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
+            self._space = False
+            self.setCursor(self.tool_cursor())
+            if self._hover is not None:
+                self.show_ghost(self._hover)
+            return
+        super().keyReleaseEvent(event)
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
             self.delete_selected()
+            return
+        if event.key() == Qt.Key.Key_Space:
+            if not event.isAutoRepeat():           # hold Space: pan with the left button
+                self._space = True
+                self.clear_ghost()
+                self.setCursor(self.tool_cursor())
+            return
+        arrows = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0), Qt.Key.Key_Up: (0, -1),
+                  Qt.Key.Key_Down: (0, 1)}
+        if event.key() in arrows and self.nudge_selected(*arrows[event.key()]):
             return
         if event.key() == Qt.Key.Key_Escape:
             self._stroke, self._drag_pin = None, None
@@ -492,25 +907,43 @@ class LayoutEditor(QWidget):
         intro.setObjectName("muted")
         intro.setWordWrap(True)
         layout.addWidget(intro)
-        layout.addLayout(self._top_bar())
+        layout.addWidget(self._top_bar())
         body = QHBoxLayout()
         body.setSpacing(10)
-        body.addWidget(self._palette())
+        # The palette scrolls instead of setting the page's height, and the
+        # top bar wraps: this page made the whole window refuse to be
+        # smaller than 1282 x 783 (dragging the window edge "glitched").
+        palette = QScrollArea()
+        palette.setWidget(self._palette())
+        palette.setWidgetResizable(True)
+        palette.setFrameShape(QFrame.Shape.NoFrame)
+        palette.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        palette.setFixedWidth(170 + palette.verticalScrollBar().sizeHint().width() + 2)
+        palette.setMinimumHeight(120)
+        body.addWidget(palette)
         self.canvas = LayoutCanvas()
         self.canvas.edited.connect(self._edited)
         self.canvas.selectionChanged.connect(self._selection_changed)
         self.canvas.hovered.connect(self._hovered)
         self.canvas.picked.connect(self._picked)
         self.canvas.message.connect(self._flash)
+        self.canvas.pinActivated.connect(self._edit_pin_name)
         self.canvas.zoom_changed = lambda percent: self.zoom_label.setText(f"{percent}%")
         body.addWidget(self.canvas, 1)
         body.addWidget(self._side_panel())
         layout.addLayout(body, 1)
         self.status = QLabel("")
         self.status.setObjectName("muted")
+        self.status.setWordWrap(True)          # (the longer hints made the page refuse to shrink)
         layout.addWidget(self.status)
         for keys, action in (("Ctrl+Z", self.undo), ("Ctrl+Y", self.redo), ("Ctrl+Shift+Z", self.redo),
-                             ("Ctrl+S", self.save), ("Ctrl+N", self.new_layout)):
+                             ("Ctrl+S", self.save), ("Ctrl+N", self.new_layout),
+                             # 10.21: brush size, the terrains by number, duplicate a pin
+                             ("[", lambda: self.brush_size.setValue(self.brush_size.value() - 1)),
+                             ("]", lambda: self.brush_size.setValue(self.brush_size.value() + 1)),
+                             ("Ctrl+D", lambda: self.canvas.duplicate_selected()),
+                             *((str(number), lambda n=number: self._terrain_by_number(n))
+                               for number in range(1, 10))):
             shortcut = QShortcut(QKeySequence(keys), self)
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             shortcut.activated.connect(action)
@@ -519,12 +952,15 @@ class LayoutEditor(QWidget):
 
     # ---------------------------------------------------------------- build
     def _top_bar(self):
-        bar = QHBoxLayout()
-        bar.setSpacing(6)
+        try:
+            from .qt_app import FlowLayout
+        except ImportError:
+            from qt_app import FlowLayout
+        holder = QWidget()
+        bar = FlowLayout(holder)
         self.name_label = QLabel("")
         self.name_label.setObjectName("battleMeName")
         bar.addWidget(self.name_label)
-        bar.addStretch(1)
         for text, tip, slot in (("NEW", "New empty map (Ctrl+N)", self.new_layout),
                                 ("SAVE", "Save this layout (Ctrl+S)", self.save),
                                 ("SAVE AS…", "Save a copy under another name", self.save_as)):
@@ -547,9 +983,19 @@ class LayoutEditor(QWidget):
         zoom_in.clicked.connect(lambda: self.canvas.zoom(1.25))
         fit = QPushButton("FIT")
         fit.clicked.connect(lambda: self.canvas.fit())
-        for widget in (zoom_out, self.zoom_label, zoom_in, fit):
-            bar.addWidget(widget)
-        bar.addWidget(QLabel("SIZE"))
+        bar.addWidget(self._group(zoom_out, self.zoom_label, zoom_in, fit))   # wrap as one
+        # 10.21: a ready-made terrain to start from (one undo step; click again for another one).
+        quick = QPushButton("✨ QUICK MAP")
+        quick.setToolTip("Fill the map with a ready-made terrain to start from. Click again for another one; "
+                         "Ctrl+Z puts yours back. Pins stay (one in a new wall moves to the nearest free cell).")
+        menu = QMenu(quick)
+        for key, label, tip in QUICK_MAPS:
+            action = menu.addAction(label, lambda k=key: self.quick_map(k))
+            action.setToolTip(tip)
+        menu.setToolTipsVisible(True)
+        quick.setMenu(menu)
+        self.quick_button = quick
+        bar.addWidget(quick)
         self.cols_spin = QSpinBox()
         self.cols_spin.setRange(MIN_GRID, MAX_COLS)
         self.rows_spin = QSpinBox()
@@ -557,8 +1003,7 @@ class LayoutEditor(QWidget):
         resize = QPushButton("RESIZE")
         resize.setToolTip("Change the map size (what falls off the edge is dropped)")
         resize.clicked.connect(self.resize_map)
-        for widget in (self.cols_spin, QLabel("×"), self.rows_spin, resize):
-            bar.addWidget(widget)
+        bar.addWidget(self._group(QLabel("SIZE"), self.cols_spin, QLabel("×"), self.rows_spin, resize))
         load = QPushButton("▶ LOAD INTO BATTLE")
         load.setObjectName("rollInitiative")
         load.clicked.connect(self._load_menu)
@@ -567,7 +1012,18 @@ class LayoutEditor(QWidget):
         importing.setToolTip("Turn a battle map into a layout")
         importing.clicked.connect(self._import_menu)
         bar.addWidget(importing)
-        return bar
+        return holder
+
+    @staticmethod
+    def _group(*widgets):
+        """Widgets that stay together on one line when the top bar wraps."""
+        holder = QWidget()
+        row = QHBoxLayout(holder)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        for widget in widgets:
+            row.addWidget(widget)
+        return holder
 
     def _palette(self):
         box = QFrame()
@@ -619,12 +1075,24 @@ class LayoutEditor(QWidget):
             self.terrain_buttons[key] = button
             grid.addWidget(button, index // 2, index % 2)
         column.addLayout(grid)
+        self.terrain_buttons["COVER"].setToolTip(
+            "HALF COVER (a fence, crates): attacks go through it, but a straight shot across it rolls its ACERTO "
+            "twice and keeps the worse")
+        for number, key in enumerate(self.terrain_buttons, start=1):
+            tip = self.terrain_buttons[key].toolTip()
+            self.terrain_buttons[key].setToolTip((tip + "\n" if tip else "") + f"Shortcut: {number}")
+        # 10.16: the GM's own difficult terrains (BATTLE > TERRAINS…): 2 blocks per step, like WATER.
+        self.custom_terrain_grid = QGridLayout()
+        self.custom_terrain_grid.setSpacing(3)
+        column.addLayout(self.custom_terrain_grid)
+        self._custom_terrains = []
         size_row = QHBoxLayout()
         size_row.addWidget(QLabel("BRUSH"))
         self.brush_size = QSpinBox()
         self.brush_size.setRange(1, 5)
         self.brush_size.setSuffix(" cell(s)")
-        self.brush_size.valueChanged.connect(lambda value: setattr(self.canvas, "brush_size", value))
+        self.brush_size.setToolTip("How wide the BRUSH / ERASE / FOG paint ( [ smaller · ] bigger )")
+        self.brush_size.valueChanged.connect(self._brush_size_changed)
         size_row.addWidget(self.brush_size, 1)
         column.addLayout(size_row)
         heading = QLabel("PINS")
@@ -650,7 +1118,8 @@ class LayoutEditor(QWidget):
 
     def _side_panel(self):
         tabs = QTabWidget()
-        tabs.setFixedWidth(300)
+        tabs.setMinimumWidth(250)
+        tabs.setMaximumWidth(300)
         # PROPERTIES: the selected pin, or the map.
         properties = QWidget()
         props = QVBoxLayout(properties)
@@ -879,13 +1348,68 @@ class LayoutEditor(QWidget):
     def set_tool(self, key):
         self.canvas.tool = key
         self.tool_buttons[key].setChecked(True)
-        self.canvas.setCursor(Qt.CursorShape.OpenHandCursor if key == "pan" else Qt.CursorShape.CrossCursor
-                              if key != "select" else Qt.CursorShape.ArrowCursor)
+        self.canvas.setCursor(self.canvas.tool_cursor())
+        if self.canvas._hover is not None:
+            self.canvas.show_ghost(self.canvas._hover)
         self._show_status()
+
+    def _terrain_by_number(self, number):
+        keys = list(self.terrain_buttons)
+        if 1 <= number <= len(keys):
+            self.set_terrain(keys[number - 1])
+            self._flash(f"terrain: {self.terrain_buttons[keys[number - 1]].text()}")
+
+    def _edit_pin_name(self, _index):
+        self.side_tabs.setCurrentIndex(0)
+        self.pin_name.setFocus()
+        self.pin_name.selectAll()
+
+    def quick_map(self, kind, seed=None):
+        """✨ QUICK MAP: a ready-made terrain (QUICK_MAPS); pins in a new wall move to a free cell."""
+        cols, rows = int(self.model["cols"]), int(self.model["rows"])
+        tiles = generate_map(kind, cols, rows, random.Random(seed))
+        moved = settle_pins(tiles, self.model["pins"], cols, rows)
+        label = dict((key, text) for key, text, _tip in QUICK_MAPS)[kind].split("  ", 1)[-1]
+        self.model["tiles"] = tiles
+        self._commit(f"quick map: {label}")
+        self.canvas.wave_in()
+        self._flash(f"{label.upper()} // click ✨ QUICK MAP again for another one, Ctrl+Z to undo"
+                    + (f" // moved off the walls: {', '.join(moved)}" if moved else ""))
+
+    def set_custom_terrains(self, terrains):
+        """The GM's terrains as extra TERRAIN buttons (rebuilt when they change)."""
+        terrains = [item for item in terrains or [] if isinstance(item, dict) and item.get("name")]
+        names = [(item["name"], item.get("color")) for item in terrains]
+        if names == self._custom_terrains:
+            return
+        self._custom_terrains = names
+        for key in [key for key in self.terrain_buttons if key not in dict(TERRAINS)]:
+            button = self.terrain_buttons.pop(key)
+            self.terrain_group.removeButton(button)
+            button.deleteLater()
+        TERRAIN_COLORS.update({name: color for name, color in names if color})
+        for index, (name, color) in enumerate(names):
+            button = QToolButton()
+            button.setText(name)
+            button.setCheckable(True)
+            button.setIcon(swatch(tile_color(name)))
+            number = len(TERRAINS) + index + 1
+            button.setToolTip(f"{name}: difficult terrain (2 blocks per step)"
+                              + (f"\nShortcut: {number}" if number <= 9 else ""))
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            button.clicked.connect(lambda _c=False, k=name: self.set_terrain(k))
+            self.terrain_group.addButton(button)
+            self.terrain_buttons[name] = button
+            self.custom_terrain_grid.addWidget(button, index // 2, index % 2)
+        if self.canvas.terrain not in self.terrain_buttons:
+            self.canvas.terrain = "WALL"
+            self.terrain_buttons["WALL"].setChecked(True)
 
     def set_terrain(self, key):
         self.canvas.terrain = key
-        self.terrain_buttons[key].setChecked(True)
+        if key in self.terrain_buttons:
+            self.terrain_buttons[key].setChecked(True)
         if self.canvas.tool not in ("brush", "rect", "line", "fill"):
             self.set_tool("brush")
 
@@ -893,6 +1417,11 @@ class LayoutEditor(QWidget):
         self.canvas.pin_kind = key
         self.kind_buttons[key].setChecked(True)
         self.set_tool("pin")
+
+    def _brush_size_changed(self, value):
+        self.canvas.brush_size = value
+        if self.canvas._hover is not None:
+            self.canvas.show_ghost(self.canvas._hover)
 
     def _picked(self, tile):
         if tile:
@@ -1137,13 +1666,15 @@ class LayoutEditor(QWidget):
         actor = int(self.main.user["id"])
 
         def done(result):
-            self._library, self._sheets, self._sessions = result
+            self._library, self._sheets, self._sessions, terrains = result
+            self.set_custom_terrains(terrains)
             self._show_library()
             if 0 <= self.canvas.selected < len(self.model["pins"]):
                 self._selection_changed(self.canvas.selected)
 
         self.main._run(lambda: (self.main.layouts.list_layouts(actor), self.main.sheets.list_sheets(actor),
-                                self.main.battle.list_sessions()), done, "LOADING LAYOUTS", quiet=True, queue=True)
+                                self.main.battle.list_sessions(), self.main.battle.terrain_types(actor)),
+                       done, "LOADING LAYOUTS", quiet=True, queue=True)
 
     def _show_library(self, *_args):
         text = self.library_filter.text().strip().lower()

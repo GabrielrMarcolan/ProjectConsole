@@ -1,4 +1,8 @@
 """10.13 step 10: the GM's MAP EDITOR templates (save, load into a battle)."""
+try:                                   # never the user's real settings
+    from tests import _sandbox  # noqa: F401
+except ImportError:
+    import _sandbox  # noqa: F401
 import tempfile
 import unittest
 from pathlib import Path
@@ -38,7 +42,7 @@ class CleanLayoutTests(unittest.TestCase):
         for bad, message in (
             ({"name": ""}, "name"),
             ({"cols": 99}, "Width"),
-            ({"tiles": {"1,1": "LAVA"}}, "Unknown tile"),
+            ({"tiles": {"1,1": "LAVA!"}}, "Unknown tile"),           # (10.16: LAVA would be a GM terrain)
             ({"pins": [{"kind": "ENEMY", "name": "A", "x": 3, "y": 3}]}, "wall"),
             ({"pins": [{"kind": "ENEMY", "name": "A", "x": 1, "y": 1},
                        {"kind": "ALLY", "name": "B", "x": 1, "y": 1}]}, "same cell"),

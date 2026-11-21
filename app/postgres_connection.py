@@ -40,7 +40,9 @@ def load_app_preferences():
             "map_key_collapsed": False, "map_key_x": 0.0, "map_key_y": 0.0,
             "crt_sound_power": False, "crt_sound_hum": False,
             "crt_palette": "Classic Green", "custom_themes": {},
-            "map_wheel": "GOOGLE",
+            "map_wheel": "GOOGLE", "confirm_attack": False, "message_popups": True,
+            "battle_animations": True, "smooth_scroll": True,
+            "turn_panel_x": 1.0, "turn_panel_y": 0.0, "turn_panel_collapsed": False,
         }
     # A broken file (cut off, hand-edited, not an object) must not stop the
     # app from starting: it reads as the defaults and the next save fixes it.
@@ -122,6 +124,17 @@ def load_app_preferences():
         # Battle map mouse wheel: GOOGLE = wheel scrolls, Ctrl+wheel zooms;
         # ZOOM = the wheel zooms (how it worked before 10.9.0).
         "map_wheel": "ZOOM" if values.get("map_wheel") == "ZOOM" else "GOOGLE",
+        # Battle: ask "are you sure?" after clicking an attack's target.
+        "confirm_attack": flag("confirm_attack", False),
+        # Messenger: the WhatsApp-like pop-up for a new message.
+        "message_popups": flag("message_popups", True),
+        # 10.18: the battle map's animations, and the gliding wheel in lists and pages.
+        "battle_animations": flag("battle_animations", True),
+        "smooth_scroll": flag("smooth_scroll", True),
+        # Battle: where the floating TURN ORDER sits on the map.
+        "turn_panel_x": _fraction(values.get("turn_panel_x", 1.0)),
+        "turn_panel_y": _fraction(values.get("turn_panel_y", 0.0)),
+        "turn_panel_collapsed": flag("turn_panel_collapsed", False),
     }
 
 

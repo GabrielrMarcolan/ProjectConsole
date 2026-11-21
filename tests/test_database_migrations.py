@@ -83,6 +83,13 @@ class DatabaseMigrationTests(unittest.TestCase):
                 (31, "reactions"),
                 (32, "battle_layouts"),
                 (33, "battle_flags"),
+                (34, "npc_attacks"),
+                (35, "profile_pictures"),
+                (36, "perk_review"),
+                (37, "battle_perks_and_terrains"),
+                (38, "profile_picture_history"),
+                (39, "perks_apply_themselves"),
+                (40, "turn_actions"),
             ],
         )
         self.assertIn("custom_color", plot_columns)

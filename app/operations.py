@@ -23,6 +23,10 @@ MAP_WIDTH = 1374
 _ROMAN = {1: "I", 2: "II", 3: "III", 4: "IV", 5: "V"}
 REACTIONS = ("👍", "❤️", "😂", "😮", "😢", "🔥", "🎲", "💀")
 MAX_ATTACHMENTS = 4
+# Profile pictures: a small square PNG / JPEG (the app sends 160x160).
+AVATAR_MAX_BYTES = 200 * 1024
+AVATAR_HISTORY = 12          # previous profile pictures kept per person (10.17)
+AVATAR_FORMATS = ((b"\x89PNG\r\n\x1a\n", "PNG"), (b"\xff\xd8\xff", "JPEG"))
 MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
 MAP_HEIGHT = 831
 OWNERS = ("NEUTRAL", "LSH", "ENEMY", "GOVERNMENT")
@@ -596,6 +600,7 @@ class OperationService:
             else:
                 con.execute("UPDATE user_loadout SET quantity=quantity-1,updated_at=? WHERE user_id=? AND item_id=?", (now_iso(), int(user_id), int(item_id)))
             return True
+            return True
 
     def create_notification(self, user_id, title, body="", category="GENERAL"):
         with self.db.connect() as con:
@@ -604,7 +609,111 @@ class OperationService:
     def notifications(self, user_id, unread_only=False, limit=50):
         with self.db.connect() as con:
             where = "AND read_at IS NULL" if unread_only else ""
-            return con.execute(f"SELECT id,title,body,category,created_at,read_at FROM user_notifications WHERE user_id=? {where} ORDER BY id DESC LIMIT ?", (int(user_id), max(1, min(int(limit), 100)))).fetchall()
+            return con.execute(f"SELECT id,title,body,category,created_at,read_at,actor_id,(SELECT u.display_name FROM users u WHERE u.id=user_notifications.actor_id) AS actor_name FROM user_notifications WHERE user_id=? {where} ORDER BY id DESC LIMIT ?", (int(user_id), max(1, min(int(limit), 100)))).fetchall()
+
+    # ------------------------------------------------- profile pictures
+    @staticmethod
+    def _clean_avatar(image_b64):
+        import base64
+        import binascii
+        text = "".join(str(image_b64 or "").split())
+        try:
+            data = base64.b64decode(text, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("That picture could not be read.") from None
+        if not data:
+            raise ValueError("That picture is empty.")
+        if len(data) > AVATAR_MAX_BYTES:
+            raise ValueError(f"Profile pictures must be under {AVATAR_MAX_BYTES // 1024} KB.")
+        if not any(data.startswith(magic) for magic, _name in AVATAR_FORMATS):
+            raise ValueError("Profile pictures must be PNG or JPEG.")
+        return base64.b64encode(data).decode("ascii")
+
+    def _store_avatar(self, user_id, image_b64):
+        with self.db.connect() as con:
+            if not con.execute("SELECT 1 FROM users WHERE id=?", (int(user_id),)).fetchone():
+                raise ValueError("That user does not exist.")
+            row = con.execute(
+                """INSERT INTO user_avatars(user_id,version,image_b64,updated_at) VALUES(?,1,?,?)
+                   ON CONFLICT(user_id) DO UPDATE SET version=user_avatars.version+1,
+                       image_b64=excluded.image_b64, updated_at=excluded.updated_at
+                   RETURNING version""",
+                (int(user_id), image_b64, now_iso()),
+            ).fetchone()
+            if image_b64:
+                self._remember_avatar(con, user_id, image_b64)
+            return int(row[0])
+
+    @staticmethod
+    def _remember_avatar(con, user_id, image_b64):
+        """10.17: every picture you set goes on top of your history (the same
+        picture is kept once; the last AVATAR_HISTORY are kept)."""
+        con.execute("DELETE FROM user_avatar_history WHERE user_id=? AND image_b64=?", (int(user_id), image_b64))
+        con.execute("INSERT INTO user_avatar_history(user_id,image_b64,created_at) VALUES(?,?,?)",
+                    (int(user_id), image_b64, now_iso()))
+        old = [int(row["id"]) for row in con.execute(
+            "SELECT id FROM user_avatar_history WHERE user_id=? ORDER BY id DESC", (int(user_id),)).fetchall()
+        ][AVATAR_HISTORY:]
+        for history_id in old:
+            con.execute("DELETE FROM user_avatar_history WHERE id=?", (history_id,))
+
+    def profile_picture_history(self, user_id):
+        """Your previous pictures, newest first: [{id, image_b64, created_at,
+        current}] (only yours)."""
+        with self.db.connect() as con:
+            current = con.execute("SELECT image_b64 FROM user_avatars WHERE user_id=?", (int(user_id),)).fetchone()
+            current = current["image_b64"] if current else ""
+            return [{"id": int(row["id"]), "image_b64": row["image_b64"], "created_at": row["created_at"],
+                     "current": bool(current) and row["image_b64"] == current}
+                    for row in con.execute(
+                        "SELECT id, image_b64, created_at FROM user_avatar_history WHERE user_id=? ORDER BY id DESC",
+                        (int(user_id),)).fetchall()]
+
+    def use_old_profile_picture(self, user_id, history_id):
+        """Put one of your previous pictures back. Returns (version, image_b64)."""
+        with self.db.connect() as con:
+            row = con.execute("SELECT image_b64 FROM user_avatar_history WHERE id=? AND user_id=?",
+                              (int(history_id), int(user_id))).fetchone()
+        if not row:
+            raise ValueError("That picture is not in your history any more.")
+        return self._store_avatar(user_id, row["image_b64"]), row["image_b64"]
+
+    def delete_old_profile_picture(self, user_id, history_id):
+        """Forget one of your previous pictures (your current one stays)."""
+        with self.db.connect() as con:
+            con.execute("DELETE FROM user_avatar_history WHERE id=? AND user_id=?", (int(history_id), int(user_id)))
+
+    def set_profile_picture(self, user_id, image_b64):
+        """Your own picture (PNG / JPEG, base64). Returns its new version."""
+        return self._store_avatar(user_id, self._clean_avatar(image_b64))
+
+    def remove_profile_picture(self, user_id):
+        """Back to the initials. The version still goes up, so everyone's
+        app drops the old picture."""
+        return self._store_avatar(user_id, "")
+
+    def profile_pictures(self, user_ids, known=None):
+        """{user_id: {"version", "image_b64"}} for the given users, leaving
+        out the ones whose version the caller already has (``known`` =
+        {user_id: version}). No row = version 0, no picture."""
+        ids = sorted({int(value) for value in user_ids or () if value is not None})[:500]
+        if not ids:
+            return {}
+        known = {int(key): int(value) for key, value in (known or {}).items()}
+        placeholders = ",".join("?" for _ in ids)
+        with self.db.connect() as con:
+            versions = {int(row["user_id"]): int(row["version"]) for row in con.execute(
+                f"SELECT user_id,version FROM user_avatars WHERE user_id IN ({placeholders})", ids).fetchall()}
+            changed = [uid for uid in ids if known.get(uid, -1) != versions.get(uid, 0)]
+            if not changed:
+                return {}
+            images = {}
+            fetch = [uid for uid in changed if versions.get(uid, 0)]
+            if fetch:
+                marks = ",".join("?" for _ in fetch)
+                images = {int(row["user_id"]): str(row["image_b64"] or "") for row in con.execute(
+                    f"SELECT user_id,image_b64 FROM user_avatars WHERE user_id IN ({marks})", fetch).fetchall()}
+            return {uid: {"version": versions.get(uid, 0), "image_b64": images.get(uid, "")} for uid in changed}
 
     def unread_notification_count(self, user_id):
         with self.db.connect() as con:
@@ -1938,8 +2047,10 @@ class OperationService:
             sender = con.execute("SELECT display_name FROM users WHERE id=?", (int(sender_id),)).fetchone()
             for member in con.execute("SELECT user_id FROM conversation_members WHERE conversation_id=? AND user_id<>?", (int(conversation_id), int(sender_id))).fetchall():
                 con.execute(
-                    "INSERT INTO user_notifications(user_id,title,body,category,created_at) VALUES(?,?,?,?,?)",
-                    (int(member["user_id"]), f"Message from {sender['display_name']}", preview, "MESSAGE", now_iso()),
+                    "INSERT INTO user_notifications(user_id,title,body,category,created_at,actor_id) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (int(member["user_id"]), f"Message from {sender['display_name']}", preview, "MESSAGE", now_iso(),
+                     int(sender_id)),
                 )
             return message_id
 

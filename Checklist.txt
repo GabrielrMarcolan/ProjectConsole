@@ -1,0 +1,394 @@
+LSH DATA BANK — CHECKLIST
+Current build: 10.21.0 (an easier, livelier MAP EDITOR; map bugs)
+!! 10.21.0 does NOT change the database (still migration 40). PCs already on 10.20.x can update one at
+!! a time. A PC still on 10.19.x or older: install 10.21.0 on every PC at the same time. Restart the
+!! Discord bot if it still runs 10.20.0's code (its !reagir messages changed in 10.20.1).
+The old BUG LISTING (1.0 to 10.14.3) is history now: history\BugListing-1.0-to-10.14.txt
+
+HOW TO READ THIS
+  [x] done            [ ] waiting for you (a decision, or a check only you can do)
+  Each item: what it is -> what I did -> what you need to say or do.
+
+====================================================================
+10.21.0  (order.txt: "make the map creation feature a bit more easy to handle and dynamic"; fix bugs)
+====================================================================
+[x] 1. MAP EDITOR: you see what a click will do before clicking. Under the
+    mouse, a dashed preview in the terrain's colour: the BRUSH's size, the
+    whole area FILL would fill, the pin PIN would place (red for ERASE).
+[x] 2. Dragging a RECTANGLE / ROOM / LINE shows its size next to the mouse
+    ("7 × 4", "ROOM 6 × 5", "9 cells"); ROOM previews only its walls.
+[x] 3. The right button clears, with every tool: right-drag a RECTANGLE /
+    ROOM / LINE clears that area, right-click FILL clears the connected
+    area, right-click a pin with PIN removes it (BRUSH already erased).
+[x] 4. Keys (as soon as the mouse is on the map; never while typing a name):
+    [ ] brush size · 1-9 the terrains in the palette's order (the number is
+    in each one's tooltip) · hold Space and drag to pan · arrows nudge the
+    selected pin · Ctrl+D duplicates it on the nearest free cell (Thug ->
+    Thug 2) · double-click a pin to rename it.
+[x] 5. ✨ QUICK MAP (top bar): Arena, Rooms & corridors (closed doors where
+    corridors meet rooms), Street, Wilderness, Clear the terrain. It sweeps
+    in; click again for another one; Ctrl+Z puts yours back. Pins stay (one
+    that lands in a new wall moves to the nearest free cell).
+[x] 6. Painted cells fade in (quick, 0.17 s) instead of popping.
+[x] 7. BATTLE page painting: the brush shows its cell under the mouse; PLACE
+    DOOR shows the whole door (its size and direction).
+[x] 8. Bug: painting WALL on the battle map over a pin
+    walled it in (it couldn't move out). Now those cells stay free and the
+    status bar says how many. (The editor and PLACE DOOR already refused.)
+[x] 9. Bug: a FOG stroke that changed nothing still made an undo step.
+[x] 10. A MAP EDITOR fuzzer (random tools, both buttons, keys, quick maps,
+    undo / redo, resize, save; 6 x 600 steps) found nothing else: the map
+    always stays valid and saveable.
+
+====================================================================
+10.20.2  (order.txt: "as an admin i couldnt react for when the allies got attacked"; more session bugs)
+====================================================================
+[x] 1. The bug: the GM's own attacks (COMMAND, or an NPC's dice) waited for a
+    reaction only when a PLAYER answers for the target. An ally was hit at
+    once: nobody could react for it.
+    Now an enemy's hit on an ALLY (or on a player pin nobody is linked to)
+    waits: its card in REQUESTS & REACTIONS (the old PLAYER REQUESTS box)
+    says "⚔ you react for Rook: pick it below, then ACCEPT", with REACTION
+    (none / ESQUIVA / BLOQUEIO / CONTRA) above ACCEPT. The status bar says
+    "Rook attacked // pick the reaction...". The DANO is rolled after it,
+    like for players.
+[x] 2. An ally with a ficha (on a GM account, with its research): its Pele de
+    Aço is in that list ("½ damage, no roll"), Cálculo Instantâneo / Reação
+    Instintiva are ticks under it, each 1x per battle like a player's.
+[x] 3. Played 8 more whole sessions with enemies attacking the ally too and
+    the GM reacting for it (1 to 7 times each): 0 problems. Perk and reaction
+    fuzzers: 0 problems.
+[ ] 4. Choice I made (say if you want it different): enemies hit by the GM's
+    own attacks (an ally's, or friendly fire) are still hit at once, as
+    before; only the players' side waits. Making enemies wait too would put a
+    click on every ally attack.
+[ ] 5. I can't see today's session from here (the battle log is on your
+    PostgreSQL, which I don't touch). If something else went wrong in it,
+    write what happened in order.txt (who, which perk / button, what the
+    app said).
+
+====================================================================
+10.20.1  (order.txt: a better, more dynamic turn layout; fix the perk / battle bugs before today's session)
+====================================================================
+[x] 1. TURN ORDER panel, redone as cards (a bit wider):
+    - The title says the round: "TURN ORDER · ROUND 2" (or "ROLLING
+      INITIATIVE").
+    - Each pin: a disc with its initials in its side's colour (blue player,
+      green ally, red enemy; the ring is green OK, dashed orange HURT, grey
+      DOWN), the name, the initiative (⚡17, or 🎲 ? if still to roll), its
+      state, an HP bar (only when that viewer may see HP), its conditions.
+    - The one acting: a slow glow, "▶ NOW", and what's left of its turn
+      (⚔ ACTION READY / USED · +1 EXTRA · 👣 4 BLOCKS · RAN).
+    - The next one says NEXT. When the turn passes, the new card flashes and
+      the list scrolls to it. Downed pins are greyed out.
+[x] 2. Bug found: hit twice before reacting, the ⚔ REACT! box offered
+    ESQUIVA / BLOQUEIO / CONTRA / PELE DE AÇO on the 2nd hit too, and they were
+    refused after the 1st reaction. Now the 2nd one says "Already reacted
+    this round: only NO REACTION is left." (or that the 2nd reaction costs
+    2 FV) and only 😶 NO REACTION is pressable. Discord's refusal says to use
+    !reagir nada.
+[x] 3. Before the session, played 8 whole sessions by the rules (2 players,
+    the GM, enemies; moves, CORRER, attacks, free perks, Multimanifestação,
+    reactions, Pele de Aço, Reforço Ósseo, two battles each): 0 problems.
+    Perk, reaction, battle, player-window and whole-app fuzzers: 0 problems.
+
+====================================================================
+10.20.0  (order.txt: 1 movement action, 1 standard action, free actions; balance the perks)
+====================================================================
+[x] 1. THE TURN (players on their own turn; the GM is never blocked, NPC
+    turns are counted too):
+    - 1 MOVEMENT ACTION: walk your MOVIMENTO in blocks, in pieces if you like.
+    - 1 STANDARD ACTION: any attack (any die of yours on a target, healing and
+      items too) or a perk "como ação". A 2nd attack is refused.
+      🏃 CORRER (button, or !correr): spend it on walking all your blocks
+      again instead.
+    - FREE ACTIONS, any number: reactions, the aura, Reforço Ósseo, rolls, a
+      +3 test request, and the perks that only change something.
+    - A denied attack gives the action back; out of your turn an attack is a
+      request to the GM and spends nothing.
+    - The player's panel, the GM's pin details and Discord's "your turn"
+      message show it (⚔ STANDARD: READY / USED · 👣 n BLOCK(S) LEFT).
+[x] 2. THE PERKS, balanced on it:
+    - Cost the standard action, on your own turn: Regeneração de Tecidos,
+      Engenharia Celular, Estabilizar, Pulso Regenerativo, Doação de Fôlego,
+      Simbiose, Reconstrução, Nuvem de Esporos, Purgar, Imunidade
+      Compartilhada (their texts say "como ação" now).
+    - Free: Leitura de Campo, Supressão, Corpo Adaptável, Toxina Celular,
+      Eficiência de Poder, Seleção Genética, Ativação de Potencial, test +3s,
+      Pele de Aço / Reação Instintiva / Cálculo (reactions), the aura, Reforço.
+    - Multimanifestação (1x per battle, free): one more standard action this
+      turn, only for a power. (Before, it did nothing: nothing limited
+      attacks.)
+    - Controle Simultâneo (once per turn, free, 2 FV): one more standard
+      action this turn, only for a weapon or an item: a 2nd weapon attack.
+[ ] 3. Choices I made (say if you want them different):
+    a. Moving is ONE action you may split (walk, attack, walk the rest),
+       not "move once".
+    b. Controle Simultâneo: 2 FV for the 2nd weapon attack, once per turn
+       (every turn without a cost felt too strong for a capstone).
+    c. Corpo Adaptável is free (1x per battle, 3 FV already).
+    d. The GM's own attacks / NPC turns are counted but never refused.
+
+====================================================================
+10.19.3  ("continue solving bugs": texts that told players something else than what happens)
+====================================================================
+[x] 1. The PESQUISA line (FICHAS page, !ficha on Discord) left out 24 research
+    effects: weapon and power damage, damage reduction, ranges, the aura,
+    Intensidade, Olhos de Águia, Órgãos Adaptados... It lists all of them now,
+    and is worked out every time a ficha is read (an old ficha kept an old,
+    shorter line).
+[x] 2. RESEARCH page: Engenharia Celular, Estabilizar, Doação de Fôlego,
+    Simbiose, Reconstrução, Purgar and Imunidade Compartilhada said "PICK THE
+    ENEMY": they are used on an ally. It says who now (THE ALLY NEXT TO YOU,
+    THE ALLY THAT IS DOWN...), and Reconstrução shows "1x PER OPERATION",
+    Estabilizar "ONCE PER ALLY PER BATTLE". README updated.
+[x] 3. ON HIT with a typo (ENVENEADO) did nothing in battle, without a word.
+    Now FICHAS, the GM's saved attacks, an enemy attack and !dados condicao
+    refuse a condition that doesn't exist and list the ones that do (presets +
+    the GM's CONDITIONS).
+
+====================================================================
+10.19.2  ("continue solving bugs")
+====================================================================
+[x] 1. FIXED: the Discord battle channel
+    - Every perk use said "(aprovado pelo mestre)", also the ones the app
+      applies by itself (most of them since 10.16-10.19, Reforço Ósseo's
+      button too). Now only the ones the GM approved say it.
+    - Pele de Aço showed as "BLOQUEIO 14 contra ACERTO 14: deu certo", like
+      a rolled block. Now: "Pele de Aço contra Thug: sem rolar, o dano cai pela
+      metade · dano 6 → 3".
+    - A condition didn't say where it came from (the 10.17 origins): now
+      "Thug está ENVENENADO por 3 rodada(s) — de Kai" / "— de granada de luz".
+[x] 2. CHECKED: the player's side of a battle through the real window (60
+    steps x 4: ✨ USAR PERK picking perks and targets, 🌿 AURA, 🦴 REFORÇO
+    ÓSSEO, the REACT! box with Pele de Aço, enemy attacks, turns): 0 errors,
+    every kind of perk used. The warnings of a full test run were read one by
+    one: only test stand-ins (no app problem).
+
+====================================================================
+10.19.1  ("continue solving bugs": everything run on a real PostgreSQL, like your server)
+====================================================================
+[x] 1. A throwaway PostgreSQL 18 on this PC (its own folder and port, stopped
+    afterwards; your PostgreSQL service was never touched) ran:
+    - the whole test suite: 617 of 623 pass; the 6 others are SQLite-only
+      tests (they write old SQLite files by hand), not the app;
+    - every fuzzer (battle + all the perks, operations, messages, documents,
+      arsenal, research, fichas, pictures, the bot, the UI crawl): 0 problems;
+    - an UPGRADE of a database full of data from 10.14 to 10.19 (migrations
+      36-39): new texts, ENVENENADO, the picture history, the terrains: OK;
+    - 6 people acting on ONE battle at the same moment (720 actions: perks,
+      attacks, reactions, turns, doors, paint, rolls): no deadlock, nothing
+      lost, no 1x perk used twice.
+[x] 2. FIXED
+    - Doors (place / open / close), painting tiles and a battle roll didn't
+      lock the battle: two changes at the same moment could keep only one.
+    - Engenharia Celular took your VIDA even when the ally was at full VIDA
+      (it was lost); now it refuses, and never gives more than the ally can
+      take.
+    - The PostgreSQL connections weren't always closed when the app exited
+      (Python printed "cannot join thread"); now they are, and closing twice
+      is harmless.
+
+====================================================================
+10.19.0  (order.txt: a better USAR PERK window, perks that do what they say, session bugs)
+====================================================================
+[x] 1. THE ✨ USAR PERK WINDOW, redone: perk cards by tree (its colour) with
+    what kind of use it is and if it's still available, a search, and on
+    the right the perk, WHAT HAPPENS, only the choices it needs (who: a list
+    of only the ones that fit; which; how much; which condition; which test),
+    the FV cost and one button. When it can't be used it says why.
+[x] 2. THE PERKS DO WHAT THEY SAY. Every battle perk but one is applied by
+    the app now (75 checked one by one, each against its effect):
+    - Used at once, no GM approval: Regeneração de Tecidos, Engenharia
+      Celular, Estabilizar, Pulso Regenerativo, Doação de Fôlego, Simbiose,
+      Reconstrução, Toxina Celular, Nuvem de Esporos, Purgar, Imunidade
+      Compartilhada, Corpo Adaptável, Eficiência de Poder, Seleção Genética,
+      Ativação de Potencial, Multimanifestação, Controle Simultâneo (+ Leitura
+      de Campo and Supressão from 10.16).
+    - Automatic, no button: Órgãos Adaptados (poison / gas), Olhos de Águia
+      (sees 2 blocks through walls in the fog), Intensidade (+2 damage, +1
+      range on the PODER die picked when researched; "PICK THE POWER" on the
+      RESEARCH page for whoever had it already).
+    - The GM approves, the app adds it: Aprimoramento Estrutural, Adaptação
+      Orgânica and Cálculo Instantâneo give +3 on your next roll of that test
+      (Cálculo's reaction +3 stays 1x per battle in the REACT! box).
+    - Only Aprimoramento de Poder stays with the GM ("combinado com o mestre").
+    - Discord: the !perk menu asks what each perk needs (or uses it at once
+      when it needs nothing); shortcuts like !perk engenharia | Ally 3.
+[x] 3. BATTLE-SESSION BUGS
+    - Fixed: a player at 0 VIDA could still use Supressão (nobody down uses
+      perks now); a "+3 on a test" request was refused when the perk's 1x
+      reaction had been used.
+    - Checked (0 problems): 70 random battles with every perk, pins deleted
+      mid-fight, battles ended and started again, players moving out of
+      turn, pins hidden and shown, and these rules after every step: the
+      turn always on a pin that exists, no GM-only line, hidden pin or hidden
+      pin's name ever reaching a player (log, animations, TV), nothing left
+      pending after END BATTLE, no negative movement or VIDA; reactions,
+      attacks, targeting and layouts fuzzers; a battle refresh still costs
+      the same queries with 26 or 46 pins.
+
+---- Choices I made in 10.19 (say if you want them different) ----
+[ ] a. Heals from perks (Regeneração, Pulso, Engenharia, Estabilizar) stop at
+    max VIDA; a heal DIE can still go over (sobrevida), as before.
+[ ] b. Seleção Genética / Ativação de Potencial work on your LAST HIT THAT
+    LANDED (the target takes the difference / +5) or your LAST ROLL.
+[ ] c. Nuvem de Esporos poisons everyone in the radius, you and allies too
+    ("todos ficam ENVENENADOS"). Pick an enemy away from your side.
+[ ] d. Multimanifestação and Controle Simultâneo are logged for the GM: the
+    app doesn't limit attacks or items per turn, so there is nothing to unlock.
+[ ] e. Corpo Adaptável: FILTROS gives +5 on saves against poison / gas; the
+    other three adaptations show on your pin (the map has no darkness / water
+    breathing rules for the app to change).
+[ ] f. Intensidade follows the die's NAME: renaming that die loses it until
+    you pick again (the GM can change the pick any time).
+
+====================================================================
+10.18.0  (order.txt: animations, ON HIT explained, scroll bars)
+====================================================================
+[x] 1. BATTLE MAP ANIMATIONS (everyone's map, the TV player screen too)
+    - Ranged attack: a shot flies from the attacker to the target; melee
+      (next to it): two slashes. A hit: a burst, the pin shakes and the
+      damage floats up in red ("-7"); healing floats "+3" in green.
+    - Reactions float over who reacted (💨 ESQUIVA ✓, 🛡 BLOQUEIO ✗...).
+    - An attack that waits for a player's reaction: red rings and "⚔ !".
+    - Conditions float their name (ENVENENADO in lime); poison / condition
+      damage each turn floats too and shakes the pin.
+    - Perks: golden sparkles and the perk's name. Defeated: a red burst and
+      "💀 DOWN". A new turn: rings around whoever starts. Initiative "🎲 14",
+      saves "SAVE ✓ / ✗".
+    - Moves glide to the new cell; doors flash when they open / close.
+    - Several things in one update play one after the other. Only what that
+      viewer may see (no hidden or fogged enemies, never a hidden ACERTO).
+    - PREFERENCES > Battle map animations: on / off.
+[x] 2. ON HIT: explained in my answer (and in the README, FICHAS section).
+[x] 3. SCROLL BARS: thin, rounded, in the theme's colour (stronger on hover),
+    no arrow buttons, in every page. The mouse wheel now glides lists,
+    tables, texts and pages (by pixels, not whole rows); more turns while
+    it moves go further. The battle map and MAP EDITOR keep their wheel
+    (zoom / pan); a touchpad is left as it is. PREFERENCES > Smooth
+    scrolling: on / off.
+
+====================================================================
+10.17.0  (order.txt: origins, doors, profile pictures, "keep doing the not done stuff")
+====================================================================
+[x] 1. EVERY CONDITION CAN HAVE AN ORIGIN (your answer to item 4)
+    - From a player: a die's ON HIT (FICHAS / !dados condicao).
+    - From an enemy: the COMMAND box's saved attacks have ON HIT too (the
+      attack editor: "ENVENENADO 2"). Its origin is that enemy.
+    - Added by hand: the ADD CONDITION box has a FROM field: pick someone on
+      the map (their poison counts for Contágio / Necrose), or type your own
+      words (gás tóxico, armadilha, an item) that point to no one.
+    - Shown on the pin (details, the condition's chip and menu, the
+      players' box), in the log ("— from Thug") and on !batalha. A hidden
+      enemy shows as "?" to the players and on the TV screen.
+[x] 2. DOORS
+    - BATTLE brush PLACE DOOR: choose its size (1 to 6 cells) and which
+      way it goes (→ sideways / ↓ downwards), then click where it starts.
+    - Right-click a door cell: 🚪 Open door / Close door (all of the door
+      at once). It can't close on someone standing in the doorway.
+    - Closed: blocks movement, attacks and sight like a wall (solid brown,
+      framed). Open: plain floor (dashed frame); opening it clears the fog
+      the players can see through.
+    - MAP EDITOR: DOOR and OPEN DOOR terrains (paint them with the LINE tool
+      for the size); layouts keep them.
+[x] 3. PROFILE PICTURES
+    - CHOOSE PICTURE… now opens a fitting window like Discord's: drag to
+      move, wheel or ZOOM slider to zoom (up to 5x), what is inside the
+      circle is the picture (a small preview shows it).
+    - PREVIOUS PICTURES under it: your last 12 pictures (the current one has
+      the green ring). Click one to use it again; right-click to forget it.
+      Removing your picture keeps the history. Only you see your history.
+    - Database: migration 38 (the history starts with everyone's picture).
+[x] 4. The 10.16 choices below (1, 2, 3, 5, 6) stay as they are; item 4 is
+    done (above).
+
+====================================================================
+10.16.0  YOUR ANSWERS (A-F of the 10.15 list)
+====================================================================
+[x] A. Recuperação Acelerada: kept as it is (option a).
+[x] B. CONTÁGIO and NECROSE are automatic.
+    - New: a die can say what it does ON HIT (FICHAS page, column ON HIT,
+      e.g. "ENVENENADO 2"; Discord: !dados condicao <ficha> <dado>
+      ENVENENADO 2). When it hits, the target gets that condition and the
+      app remembers WHO caused it.
+    - Contágio: the poison from your attacks lasts +1 round and ticks +2.
+    - Necrose: whoever you poisoned takes +2 from any attack.
+    - Toxina Celular = a melee die with ON HIT "ENVENENADO 2" and FV cost 1.
+[x] C. AURA DE REGENERAÇÃO is switched ON / OFF (button 🌿 AURA, or !aura
+    on / off). A free action, any time in the battle. While ON it heals
+    the allies around at their turn start and costs 1d3 FV at the start
+    of each of your turns; with too little FV it switches itself off.
+[x] D. ANATOMIA SOBRE-HUMANA: the app already adds its 1 on top of the
+    normal failed-block reduction (1 + VIGOR / 2). The text now says so.
+[x] E. TERRAINS: BATTLE > TERRAINS lets the GM make any number (up to
+    20) of difficult terrains, each with a name and a colour (LAMA, GELO,
+    ESCOMBROS...). They paint like any tile (battle brush and MAP EDITOR)
+    and all cost 2 blocks per step, like WATER (that is "half the
+    movement"). Adaptação Orgânica walks them for 1. Renaming one
+    repaints the maps; deleting one turns its tiles back into floor.
+[x] F. NOTHING LEFT ON THE GM:
+    - HALF COVER tile (the old COVER, which did nothing, is now HALF
+      COVER): a straight attack across it rolls its ACERTO twice and keeps
+      the worse. Lobbed attacks (ARCO: grenades) fly over it. Walls still
+      block straight attacks completely.
+    - LEITURA DE CAMPO: in ✨ USAR PERK, pick the enemy and press USE IT
+      (no GM approval). It gets MARCADO until the battle ends: you and
+      your allies have +2 ACERTO against it, and half cover doesn't help it.
+    - REFORÇO ÓSSEO: after you take a hit, a 🦴 button shows how much it
+      undoes (up to 3 × VIGOR of that hit, block and reductions already
+      counted). 1x per battle. Discord: !osseo.
+    - SUPRESSÃO: in ✨ USAR PERK pick the enemy: for 2d2 rounds it deals you
+      half damage (SUPRESSÃO shows on your pin). Not on top of Pele de Aço
+      in the same hit.
+    - PELE DE AÇO: its own button in the REACT! box (Discord: !reagir
+      pele): your reaction, nothing is rolled, the hit's damage is halved.
+      1x per battle.
+    - MARCADO and SUPRESSÃO end with the battle; the aura switches off.
+[x] G. Database (migration 37): the terrain table; the new perk texts (only
+    where the GM never edited the perk); everyone's perks worked out again.
+
+---- Choices I made in 10.16 (kept; say if you want them different) ----
+[x] 1. Supressão: the PLAYER picks the enemy when using it ("half the damage
+    from 1 target"). It doesn't pick itself (e.g. "the next one who hits
+    you").
+[x] 2. Reforço Ósseo works on your LAST hit, until the next one replaces it.
+[x] 3. Pele de Aço halves the rolled damage; armour (RESISTÊNCIA) and
+    Reforço Corporal come off after that, like after a block.
+[x] 4. Origins: DONE in 10.17 (enemy attacks have ON HIT; ADD CONDITION has
+    a FROM field: someone on the map, or your own words).
+[x] 5. Any die can have an ON HIT (not only for players with Toxina
+    Celular): the GM controls the fichas. Want it locked to the perk?
+[x] 6. Old maps: tiles painted COVER now count as HALF COVER.
+
+---- WAITING FOR YOU: checks only you can do ----
+[ ] H. Install 10.21.0 (close the LSH open from dist\ first; PCs on 10.20.x
+    can update one at a time) and restart the Discord bot.
+[ ] I. In a real battle: the new ✨ USAR PERK window and a few perks the app
+    applies (Engenharia Celular, Pulso, Simbiose...), half cover, a poisoning
+    die with Contágio and Necrose, the aura switch, the 🦴 button, Pele de
+    Aço, a terrain, a door opened and closed, a poison with a typed origin,
+    the animations (how fast they feel), smooth scrolling with your mouse; a
+    profile picture fitted and an old one put back.
+[ ] J. Still open: the real window on your screen, several real people on
+    your PostgreSQL at once (a throwaway PostgreSQL with 6 at once passed in
+    10.19.1), the bot live on its server.
+[ ] K. Security: rotate the Discord bot token (Developer Portal > Bot >
+    Reset Token) and keep discord-bot\.env out of anything you share.
+
+====================================================================
+10.15.0  PERK REVIEW (order.txt) — done
+====================================================================
+[x] Leitura de Campo, Recuperação Acelerada (+VIGOR on every heal),
+    Eficiência Regenerativa (+ half FV), Reforço Ósseo, ENVENENADO = 2 per
+    turn (a GM condition type), Toxina Celular, Pulso Regenerativo, Aura de
+    Regeneração (2 blocks, 1 + MENTE/2), Controle Neural +2, Adaptação
+    Orgânica (water 1), the 15 text-only perks, migration 36, the RESEARCH
+    page says how each perk is used.
+
+TESTS: 653 OK (12 new in tests\test_map_editor_1021.py: every QUICK MAP on every map size, pins moved
+off new walls, the preview and brush size keys, right-button clearing and the shape size, Ctrl+D /
+arrows / right-click removal, number keys not firing while typing, Space pan, quick map as one undo
+step, no empty fog step, the battle brush preview, no wall over a pin in battle). MAP EDITOR, layout,
+battle, perk and whole-app fuzzers: 0 problems.
+Build: dist-10.21.0\LSH.exe + dist-10.21.0\LSH-Setup.exe (starts fine).

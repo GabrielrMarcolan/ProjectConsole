@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import html
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
-    QApplication, QGraphicsItem, QGraphicsPathItem, QGraphicsPixmapItem, QGraphicsPolygonItem,
-    QGraphicsRectItem, QGraphicsScene, QGraphicsView,
+    QApplication, QFrame, QGraphicsItem, QGraphicsPathItem, QGraphicsPixmapItem, QGraphicsPolygonItem,
+    QGraphicsRectItem, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QToolButton, QVBoxLayout,
 )
 
 CELL = 48.0
@@ -15,13 +15,34 @@ KIND_COLORS = {"PLAYER": "#2f7fe0", "ALLY": "#2fa866", "ENEMY": "#d03a3a"}
 STATE_COLORS = {"INTACT": None, "HURT": "#ff9d45", "DEFEATED": "#6f7d74"}
 TILE_COLORS = {
     "WALL": "#3b403b",
+    "DOOR": "#8a5a24",          # closed: blocks like a wall
+    "DOOR_OPEN": "#3a2d1c",     # open: walk through
     "COVER": "#6b5a3a",
     "WATER": "#1f4f7a",
     "HAZARD": "#7a1f2a",
 }
+# 10.16: the GM's own terrains (TERRAIN TYPES): their colours come with the battle state.
+TERRAIN_COLORS = {}
+CUSTOM_TERRAIN_COLOR = "#5f6b3a"
+TILE_LABELS = {"WALL": "WALL", "COVER": "HALF COVER", "WATER": "WATER", "HAZARD": "HAZARD", "DOOR": "DOOR (closed)",
+               "DOOR_OPEN": "DOOR (open)"}
+
+
+def tile_color(tile):
+    """The colour a tile is painted with (built-in, the GM's terrain, or a
+    plain olive for a terrain this map doesn't know any more)."""
+    return TILE_COLORS.get(tile) or TERRAIN_COLORS.get(tile) or CUSTOM_TERRAIN_COLOR
+
+
+def remember_terrains(terrains):
+    """Keep the GM's terrain colours from a battle state."""
+    for item in terrains or []:
+        if isinstance(item, dict) and item.get("name") and item.get("color"):
+            TERRAIN_COLORS[str(item["name"])] = str(item["color"])
 FLOOR = QColor("#0f1a14")
 GRID_LINE = QColor("#22392c")
 FOG_BRUSHES = ("FOG_REVEAL", "FOG_COVER")
+PLACE_DOOR = "PLACE_DOOR"     # brush: a door of the chosen size from the clicked cell
 # Targeting mode's visual states (the FICHAS attack preview uses them too).
 TARGET_COLORS = {
     "valid": "#4da3ff",          # 1. tiles you may aim at
@@ -43,10 +64,12 @@ def _color(name, alpha):
 
 try:
     from .battle import DEFAULT_SPEED, fog_of, movement_blockers, parse_cell, reachable_cells
-    from .targeting import Board, clean_ability, effect_cells, resolve, target_tiles
+    from .qt_fx import FX_TAG, BoardFx
+    from .targeting import BLOCKING_TILES, Board, clean_ability, effect_cells, resolve, target_tiles
 except ImportError:
     from battle import DEFAULT_SPEED, fog_of, movement_blockers, parse_cell, reachable_cells
-    from targeting import Board, clean_ability, effect_cells, resolve, target_tiles
+    from qt_fx import FX_TAG, BoardFx
+    from targeting import BLOCKING_TILES, Board, clean_ability, effect_cells, resolve, target_tiles
 
 
 def _font(size, weight=QFont.Weight.Bold):
@@ -190,6 +213,147 @@ class TokenItem(QGraphicsItem):
         )
 
 
+class FloatingPanel(QFrame):
+    """A small panel floating over a map (like the admin map's MAP KEY):
+    drag it by its header, fold it with the - button. Its place is kept as a
+    fraction of the map so it stays put when the window resizes;
+    ``stateChanged(collapsed, x, y)`` fires after a move or fold."""
+
+    stateChanged = Signal(bool, float, float)
+
+    def __init__(self, title, content, parent, width=236):
+        super().__init__(parent)
+        self.setObjectName("floatingPanel")
+        self.setStyleSheet(
+            "QFrame#floatingPanel { background: rgba(5, 9, 8, 228); border: 1px solid rgba(255, 255, 255, 46);"
+            " border-radius: 6px; }"
+            " QLabel#floatingTitle { color: #9fb3a6; font-size: 8pt; font-weight: 700; letter-spacing: 1px;"
+            " background: transparent; border: 0; }"
+            " QToolButton#floatingFold { color: #eef4ef; background: rgba(255,255,255,18);"
+            " border: 1px solid rgba(255,255,255,70); border-radius: 3px; padding: 0; }")
+        self.content = content
+        self.collapsed = False
+        self.fraction = (1.0, 0.0)          # top-right of the map by default
+        self._drag_offset = None
+        self._drag_moved = False
+        self._width = width
+        self._content_height = 200
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 3, 6, 6)
+        layout.setSpacing(3)
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        self.title = QLabel(f"⠿  {title}")
+        self.title.setObjectName("floatingTitle")
+        self.title.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.title.setToolTip("Drag to move · click - to fold")
+        header.addWidget(self.title, 1)
+        self.fold = QToolButton()
+        self.fold.setObjectName("floatingFold")
+        self.fold.setText("–")
+        self.fold.setFixedSize(18, 16)
+        self.fold.setToolTip("Fold / unfold")
+        self.fold.clicked.connect(lambda: self.set_collapsed(not self.collapsed))
+        header.addWidget(self.fold)
+        layout.addLayout(header)
+        layout.addWidget(content)
+        self.title.installEventFilter(self)
+        # The map's viewport is resized after the view itself: follow it.
+        viewport = getattr(parent, "viewport", None)
+        self._watched = viewport() if callable(viewport) else parent
+        self._watched.installEventFilter(self)
+        self._apply_size()
+        self.raise_()
+
+    # ------------------------------------------------------------- size
+    HEADER = 24
+
+    def set_content_height(self, height):
+        """How tall the content wants to be (capped by the map's height)."""
+        self._content_height = max(40, int(height))
+        self._apply_size()
+
+    def _apply_size(self):
+        if self.collapsed:
+            self.setFixedSize(max(120, self.title.sizeHint().width() + 44), self.HEADER)
+        else:
+            area = self._area()
+            room = max(80, area.height() - 16)
+            self.setFixedSize(self._width, min(room, self.HEADER + 9 + self._content_height))
+        self.content.setVisible(not self.collapsed)
+        self.fold.setText("+" if self.collapsed else "–")
+        self.place()
+
+    def set_collapsed(self, collapsed, notify=True):
+        collapsed = bool(collapsed)
+        if collapsed == self.collapsed:
+            return
+        self.collapsed = collapsed
+        self._apply_size()
+        if notify:
+            self.stateChanged.emit(self.collapsed, *self.fraction)
+
+    # ------------------------------------------------------------ place
+    def _area(self):
+        parent = self.parentWidget()
+        if parent is None:
+            return self.rect()
+        viewport = getattr(parent, "viewport", None)
+        return viewport().geometry() if callable(viewport) else parent.rect()
+
+    def place(self):
+        area = self._area().adjusted(6, 6, -6, -6)
+        free_x, free_y = max(0, area.width() - self.width()), max(0, area.height() - self.height())
+        self.move(area.left() + round(free_x * self.fraction[0]), area.top() + round(free_y * self.fraction[1]))
+
+    def set_fraction(self, x_fraction, y_fraction):
+        self.fraction = (min(1.0, max(0.0, float(x_fraction))), min(1.0, max(0.0, float(y_fraction))))
+        self.place()
+
+    def eventFilter(self, watched, event):
+        if watched is self._watched and event.type() == QEvent.Type.Resize:
+            self._apply_size()
+            return False
+        if watched is self.title:
+            kind = event.type()
+            if kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+                self._drag_offset = event.globalPosition().toPoint() - self.pos()
+                self._drag_moved = False
+                self.title.setCursor(Qt.CursorShape.ClosedHandCursor)
+                return True
+            if kind == QEvent.Type.MouseMove and self._drag_offset is not None:
+                area = self._area().adjusted(6, 6, -6, -6)
+                target = event.globalPosition().toPoint() - self._drag_offset
+                target.setX(min(max(area.left(), target.x()), max(area.left(), area.right() - self.width())))
+                target.setY(min(max(area.top(), target.y()), max(area.top(), area.bottom() - self.height())))
+                if target != self.pos():
+                    self._drag_moved = True
+                    self.move(target)
+                return True
+            if kind == QEvent.Type.MouseButtonRelease and self._drag_offset is not None:
+                self._drag_offset = None
+                self.title.setCursor(Qt.CursorShape.OpenHandCursor)
+                if self._drag_moved:
+                    area = self._area().adjusted(6, 6, -6, -6)
+                    free_x = max(1, area.width() - self.width())
+                    free_y = max(1, area.height() - self.height())
+                    self.fraction = (min(1.0, max(0.0, (self.x() - area.left()) / free_x)),
+                                     min(1.0, max(0.0, (self.y() - area.top()) / free_y)))
+                    self.stateChanged.emit(self.collapsed, *self.fraction)
+                return True
+            if kind == QEvent.Type.MouseButtonDblClick:
+                self.set_collapsed(not self.collapsed)
+                return True
+        return super().eventFilter(watched, event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._apply_size()
+
+    def wheelEvent(self, event):
+        event.accept()                       # never zoom the map under the panel
+
+
 class BattleBoard(QGraphicsView):
     """Grid map. Left-drag moves pins (when allowed) or paints with a brush."""
 
@@ -202,6 +366,7 @@ class BattleBoard(QGraphicsView):
     attackRequested = Signal(int, int)   # a valid tile was clicked while aiming
     moveRequested = Signal(int, int, int)  # a player's move out of turn (the GM decides)
     targetingCancelled = Signal()
+    pinDoubleClicked = Signal(int)       # a pin's details (the PIN pop-up)
 
     # PREFERENCES > BATTLE MAP MOUSE WHEEL (shared by every battle map).
     WHEEL_MODES = {
@@ -226,6 +391,9 @@ class BattleBoard(QGraphicsView):
         self.admin = False
         self.viewer_id = None
         self.brush = None
+        self.door_shape = (2, False)     # PLACE DOOR: (cells, downwards) — the GM's door boxes
+        self._brush_ghost = None         # 10.21: what the brush would paint, under the mouse
+        self.context_cell = None
         self.selected_pin = None
         self.current_turn = None
         self._drag = None
@@ -249,6 +417,8 @@ class BattleBoard(QGraphicsView):
         self.phase = "SETUP"
         self.setMouseTracking(True)
         self.viewport().setMouseTracking(True)
+        self.fx = BoardFx(self)          # 10.18: attacks, hits, reactions... animate
+        self._fx_session = None
 
     # -------------------------------------------------------------- state
     def set_background(self, pixmap, opacity=70):
@@ -257,11 +427,14 @@ class BattleBoard(QGraphicsView):
         self.background_opacity = max(0.1, min(1.0, int(opacity) / 100))
     def set_state(self, state, viewer_id):
         session = state["session"]
+        old_pins, old_tiles = [dict(pin) for pin in self.pins], dict(self.tiles)
+        same_battle = self._fx_session is not None and self._fx_session == session.get("id")
         self.admin = bool(state.get("admin"))
         self.viewer_id = viewer_id
         resized = (self.cols, self.rows) != (int(session["grid_cols"]), int(session["grid_rows"]))
         self.cols, self.rows = int(session["grid_cols"]), int(session["grid_rows"])
         self.tiles = dict(session.get("tiles") or {})
+        remember_terrains(session.get("terrains"))
         self.fog = fog_of(session)
         self.current_turn = session.get("turn_pin_id") if session.get("status") == "BATTLE" else None
         self.phase = session.get("phase") or ("BATTLE" if session.get("status") == "BATTLE" else "SETUP")
@@ -271,8 +444,13 @@ class BattleBoard(QGraphicsView):
         self._rebuild(self.pins)
         if resized or not self._fitted:
             self.fit()
+        if same_battle and not resized:
+            self.fx.changed(old_pins, old_tiles, CELL)
+        self._fx_session = session.get("id")
+        self.fx.play(session.get("id"), session.get("fx"))
 
     def clear_board(self):
+        self.fx.stop()
         self._scene.clear()
         self.tokens, self._tile_items = {}, {}
         self._fog_items, self._range_items, self.pins = {}, [], []
@@ -303,7 +481,10 @@ class BattleBoard(QGraphicsView):
         return self.admin or (pin.get("own") and pin.get("kind") == "PLAYER")
 
     def _rebuild(self, pins):
-        self._scene.clear()
+        # Everything but the animations playing right now (they finish on their own).
+        for item in self._scene.items():
+            if item.parentItem() is None and item.data(0) != FX_TAG:
+                self._scene.removeItem(item)
         self.tokens, self._tile_items = {}, {}
         self._fog_items, self._range_items = {}, []
         self._attack_items, self._preview_items, self._effect_items = [], [], []
@@ -404,6 +585,7 @@ class BattleBoard(QGraphicsView):
             here, self.move_budget(pin, on_turn), self.cols, self.rows,
             self.walk_tiles(), blockers, occupied,
             diagonal_parity=int(pin.get("move_diag") or 0) if on_turn else 0, with_parity=with_parity,
+            free_terrain=bool(pin.get("free_terrain")),
         )
 
     # ------------------------------------------------------------- attack
@@ -566,7 +748,7 @@ class BattleBoard(QGraphicsView):
             self._preview_items.append(self._cell_rect(x, y, 4, hit_fill, hit_pen, 2.7))
         path_fill = _color(TARGET_COLORS["trajectory"], 150)
         lobbed = shot["ability"]["trajetoria"] == "ARCO"
-        for (x, y) in ([] if lobbed else shot["path"]):
+        for (x, y) in ([] if lobbed else sorted(set(shot["path"]) | set(shot.get("swept") or ()))):
             if (x, y) not in shot["area"]:
                 self._preview_items.append(self._cell_rect(x, y, CELL * 0.36, path_fill, Qt.PenStyle.NoPen, 2.75))
         start = self.cell_center(int(caster["grid_x"]), int(caster["grid_y"]))
@@ -667,11 +849,19 @@ class BattleBoard(QGraphicsView):
         if not tile or tile == "FLOOR":
             return
         item = QGraphicsRectItem(x * CELL, y * CELL, CELL, CELL)
-        color = QColor(TILE_COLORS.get(tile, "#555555"))
+        color = QColor(tile_color(tile))
         if self.background is not None:
             color.setAlpha(170)  # let the floor plan show through
         item.setBrush(QBrush(color, Qt.BrushStyle.Dense3Pattern if tile == "HAZARD" else Qt.BrushStyle.SolidPattern))
         item.setPen(Qt.PenStyle.NoPen)
+        if tile in ("DOOR", "DOOR_OPEN"):
+            # A door: solid and framed when closed, just a dashed frame when open.
+            pen = QPen(QColor("#d9a35b"), 3, Qt.PenStyle.SolidLine if tile == "DOOR" else Qt.PenStyle.DashLine)
+            item.setPen(pen)
+            if tile == "DOOR_OPEN":
+                color.setAlpha(90)
+                item.setBrush(QBrush(color))
+            item.setToolTip("Door (closed): blocks like a wall" if tile == "DOOR" else "Door (open)")
         item.setZValue(1)
         self._scene.addItem(item)
         self._tile_items[(x, y)] = item
@@ -731,6 +921,15 @@ class BattleBoard(QGraphicsView):
             bar.setValue(bar.value() - int((delta.y() or delta.x()) / 120 * 60))
         event.accept()
 
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and not self.aiming():
+            pin_id = self.token_at(self.mapToScene(event.position().toPoint()))
+            if pin_id is not None:
+                self.pinDoubleClicked.emit(pin_id)
+                event.accept()
+                return
+        super().mouseDoubleClickEvent(event)
+
     def mousePressEvent(self, event):
         point = self.mapToScene(event.position().toPoint())
         pin_id = self.token_at(point)
@@ -739,6 +938,7 @@ class BattleBoard(QGraphicsView):
             event.accept()
             return
         if event.button() == Qt.MouseButton.RightButton:
+            self.context_cell = self.cell_at(point)        # (a door there: open / close it)
             if pin_id is not None:
                 self.select_pin(pin_id)
                 self.pinSelected.emit(pin_id)
@@ -780,7 +980,48 @@ class BattleBoard(QGraphicsView):
                 self._aim_at(cell)   # live preview follows the mouse
         elif self.admin and self.brush and event.buttons() & Qt.MouseButton.LeftButton:
             self._paint_at(point)
+        if self.admin and self.brush and self._drag is None and not self.aiming():
+            self.show_brush_ghost(self.cell_at(point))
+        elif self._brush_ghost is not None:
+            self.show_brush_ghost(None)
         super().mouseMoveEvent(event)
+
+    def brush_cells(self, cell):
+        """The cells a click of the current brush changes at ``cell``."""
+        if cell is None or not self.brush:
+            return []
+        if self.brush == PLACE_DOOR:
+            size, down = self.door_shape
+            cells = [(cell[0], cell[1] + step) if down else (cell[0] + step, cell[1]) for step in range(int(size))]
+            return [(x, y) for x, y in cells if 0 <= x < self.cols and 0 <= y < self.rows]
+        return [tuple(cell)]
+
+    def show_brush_ghost(self, cell):
+        """10.21: the brush's cells outlined under the mouse (GM, painting the battle map)."""
+        if self._brush_ghost is not None:
+            try:
+                self._scene.removeItem(self._brush_ghost)
+            except RuntimeError:          # (the scene was rebuilt)
+                pass
+            self._brush_ghost = None
+        cells = self.brush_cells(cell)
+        if not cells:
+            return
+        color = QColor({"FLOOR": "#ff6b6b", "FOG_REVEAL": "#d8e6dc", "FOG_COVER": "#6f7d8c",
+                        PLACE_DOOR: TILE_COLORS.get("DOOR", "#8a5a2b")}.get(self.brush) or tile_color(self.brush))
+        path = QPainterPath()
+        for x, y in cells:
+            path.addRect(QRectF(x * CELL + 1, y * CELL + 1, CELL - 2, CELL - 2))
+        item = QGraphicsPathItem(path.simplified())
+        pen = QPen(color.lighter(130), 1.5, Qt.PenStyle.DashLine)
+        pen.setCosmetic(True)
+        fill = QColor(color)
+        fill.setAlpha(70)
+        item.setPen(pen)
+        item.setBrush(fill)
+        item.setZValue(8)
+        self._scene.addItem(item)
+        self._brush_ghost = item
 
     def mouseReleaseEvent(self, event):
         point = self.mapToScene(event.position().toPoint())
@@ -796,14 +1037,14 @@ class BattleBoard(QGraphicsView):
                 # Out of your turn the move goes to the GM as a request.
                 if pin_id != self.current_turn:
                     token.setPos(self.cell_center(*start))
-                    if self.tiles.get(f"{cell[0]},{cell[1]}") != "WALL" and cell not in self.barrier_cells():
+                    if self.tiles.get(f"{cell[0]},{cell[1]}") not in BLOCKING_TILES and cell not in self.barrier_cells():
                         self.moveRequested.emit(pin_id, cell[0], cell[1])
                     super().mouseReleaseEvent(event)
                     return
                 if cell not in self.reach_for(token.pin)[1]:
                     left = self.move_budget(token.pin, True)
                     rejected = f"TOO FAR // {left} of {int(token.pin.get('move_speed') or 0)} blocks left this turn"
-            if rejected or cell is None or self.tiles.get(f"{cell[0]},{cell[1]}") == "WALL":
+            if rejected or cell is None or self.tiles.get(f"{cell[0]},{cell[1]}") in BLOCKING_TILES:
                 token.setPos(self.cell_center(*start))
                 if rejected:
                     self.moveRejected.emit(rejected)
@@ -839,6 +1080,8 @@ class BattleBoard(QGraphicsView):
         super().keyPressEvent(event)
 
     def leaveEvent(self, event):
+        if self._brush_ghost is not None:
+            self.show_brush_ghost(None)
         if self.aiming() and self.aim is not None:
             self.aim = None
             self._show_preview()
@@ -849,6 +1092,13 @@ class BattleBoard(QGraphicsView):
         cell = self.cell_at(point)
         if cell is None or list(cell) in self._painted:
             return
+        if self.brush == PLACE_DOOR:
+            if not self._painted:          # a door is placed from the first cell (its size is the GM's)
+                self._painted.append(list(cell))
+            return
+        if self.brush in BLOCKING_TILES and any((int(pin["grid_x"]), int(pin["grid_y"])) == tuple(cell)
+                                                for pin in self.pins):
+            return                                # (the server keeps a pin's cell free of walls too)
         self._painted.append(list(cell))
         if self.brush in FOG_BRUSHES:
             key = f"{cell[0]},{cell[1]}"

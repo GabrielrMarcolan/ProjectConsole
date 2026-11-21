@@ -13,17 +13,17 @@ try:
     from .qt_session import EFFECT_COLORS, TARGET_COLORS
     from .targeting import (
         AFFECT_LABELS, AFFECTS, AIM_LABELS, AIM_MODES, AOE_LABELS, AOE_SHAPES, BASE, COLLISION_LABELS,
-        COLLISIONS, EFFECT_LABELS, EFFECTS, KIND_LABELS, KINDS, MAX_DURATION, MAX_JUMPS, MAX_RANGE, MAX_SIZE,
-        PRESETS, TRAJECTORIES, TRAJECTORY_LABELS, Board, ability_text, clean_ability, effect_cells, resolve,
-        target_tiles,
+        COLLISIONS, EFFECT_LABELS, EFFECTS, KIND_FIELDS, KIND_LABELS, KINDS, MAX_DURATION, MAX_JUMPS, MAX_RANGE,
+        MAX_SIZE, MAX_WIDTH, PRESETS, TRAJECTORIES, TRAJECTORY_LABELS, Board, ability_text, clean_ability,
+        effect_cells, resolve, target_tiles,
     )
 except ImportError:
     from qt_session import EFFECT_COLORS, TARGET_COLORS
     from targeting import (
         AFFECT_LABELS, AFFECTS, AIM_LABELS, AIM_MODES, AOE_LABELS, AOE_SHAPES, BASE, COLLISION_LABELS,
-        COLLISIONS, EFFECT_LABELS, EFFECTS, KIND_LABELS, KINDS, MAX_DURATION, MAX_JUMPS, MAX_RANGE, MAX_SIZE,
-        PRESETS, TRAJECTORIES, TRAJECTORY_LABELS, Board, ability_text, clean_ability, effect_cells, resolve,
-        target_tiles,
+        COLLISIONS, EFFECT_LABELS, EFFECTS, KIND_FIELDS, KIND_LABELS, KINDS, MAX_DURATION, MAX_JUMPS, MAX_RANGE,
+        MAX_SIZE, MAX_WIDTH, PRESETS, TRAJECTORIES, TRAJECTORY_LABELS, Board, ability_text, clean_ability,
+        effect_cells, resolve, target_tiles,
     )
 
 PRACTICE_COLS, PRACTICE_ROWS = 15, 11
@@ -37,6 +37,26 @@ PRACTICE_PINS = [
 ]
 PRACTICE_WALLS = {"6,6": "WALL", "6,7": "WALL", "6,8": "WALL", "11,2": "WALL", "12,2": "WALL"}
 PIN_COLORS = {"PLAYER": "#2f7fe0", "ALLY": "#2fa866", "ENEMY": "#d03a3a"}
+KIND_HINTS = {
+    "PROJETIL": "A shot from your pin to a tile: stops at the first one it meets (or goes through). WIDTH makes it "
+                "a wide shot; AREA makes it explode where it lands.",
+    "LINHA": "A beam or a wave in the mouse's direction, up to RANGE blocks: hits everyone in its path. WIDTH 3+ "
+             "= a wave (e.g. a water wave: RANGE 6, WIDTH 3).",
+    "CONE": "Opens from you in the mouse's direction. SIZE = how far it reaches; RANGE = how far from you it "
+            "starts (0 = from your own tile).",
+    "AREA": "Lands on a tile in range and hits a shape around it (circle, square, cross ...) of SIZE.",
+    "CORRENTE": "Hits someone in range, then jumps to the nearest others (JUMPS times, each up to JUMP DISTANCE).",
+    "COLOCACAO": "Puts something on the map for some rounds: a zone, a trap or a barrier.",
+}
+# Settings that only matter for some values of another one.
+FIELD_NEEDS = {
+    "perfura": lambda spec: spec["colisao"] == "ATRAVESSA",
+    "raio": lambda spec: spec["aoe"] not in ("UNICO", "TRAJETO") or spec["tipo"] == "CONE",
+    "efeito": lambda spec: spec["duracao"] > 0,
+    "colisao": lambda spec: spec["trajetoria"] == "RETA",
+    "largura": lambda spec: spec["tipo"] in ("LINHA", "PROJETIL") or spec["aoe"] == "TRAJETO",
+    "alcance_min": lambda spec: spec["mira"] != "DIRECAO",
+}
 
 
 def _alpha(name, alpha):
@@ -121,7 +141,8 @@ class TargetPreview(QWidget):
             if shot["ability"]["tipo"] != "COLOCACAO":
                 for cell in shot["area"]:
                     painter.fillRect(rect(cell, 3), _alpha(TARGET_COLORS["affected"], 130))
-            for cell in ([] if shot["ability"]["trajetoria"] == "ARCO" else shot["path"]):
+            for cell in ([] if shot["ability"]["trajetoria"] == "ARCO"
+                         else sorted(set(shot["path"]) | set(shot.get("swept") or ()))):
                 if cell not in shot["area"]:
                     painter.fillRect(rect(cell, size * 0.36), _alpha(TARGET_COLORS["trajectory"], 170))
             start, end = center(PRACTICE_ORIGIN), center(shot["impact"])
@@ -195,14 +216,37 @@ class AttackDialog(QDialog):
         self.jump_distance = self._spin(0, MAX_RANGE, "Chain: blocks each jump may go")
         self.duration = self._spin(0, MAX_DURATION, "Rounds it stays on the map (0 = instant)")
         self.effect = self._combo(EFFECTS, EFFECT_LABELS)
-        for label, widget in (("TYPE", self.kind), ("AIM", self.aim), ("RANGE", self.range_spin),
-                              ("MIN RANGE", self.range_min), ("TRAJECTORY", self.trajectory),
+        self.width_spin = self._spin(1, MAX_WIDTH, "Width of the shot in tiles: 1 = a line, 3 = a wave 3 tiles "
+                                                   "wide (odd numbers, centred on the line)")
+        self.width_spin.setSingleStep(2)
+        self.kind_hint = QLabel("")
+        self.kind_hint.setWordWrap(True)
+        self.kind_hint.setObjectName("muted")
+        self.fields = {"mira": self.aim, "alcance": self.range_spin, "alcance_min": self.range_min,
+                       "trajetoria": self.trajectory, "largura": self.width_spin, "colisao": self.collision,
+                       "perfura": self.pierce, "aoe": self.aoe, "raio": self.size_spin, "afeta": self.affects,
+                       "saltos": self.jumps, "distancia_salto": self.jump_distance, "duracao": self.duration,
+                       "efeito": self.effect}
+        self.form = form
+        form.addRow("TYPE", self.kind)
+        form.addRow(self.kind_hint)
+        for label, widget in (("AIM", self.aim), ("RANGE", self.range_spin), ("MIN RANGE", self.range_min),
+                              ("TRAJECTORY", self.trajectory), ("WIDTH", self.width_spin),
                               ("COLLISION", self.collision), ("PIERCES", self.pierce), ("AREA", self.aoe),
-                              ("AREA SIZE", self.size_spin), ("AFFECTS", self.affects), ("CHAIN JUMPS", self.jumps),
+                              ("SIZE", self.size_spin), ("AFFECTS", self.affects), ("CHAIN JUMPS", self.jumps),
                               ("JUMP DISTANCE", self.jump_distance), ("LASTS (ROUNDS)", self.duration),
                               ("LEAVES", self.effect)):
             form.addRow(label, widget)
         left.addLayout(form)
+        self.all_options = QCheckBox("ALL OPTIONS (mix the types: every setting)")
+        self.all_options.setToolTip("Off = only the settings this TYPE uses. On = every setting, to build "
+                                    "something unusual (e.g. a projectile that leaves a zone).")
+        self.all_options.setStyleSheet(
+            "QCheckBox::indicator { width: 14px; height: 14px; border: 2px solid #4da3ff; "
+            "border-radius: 3px; background: #050806; }"
+            "QCheckBox::indicator:checked { background: #4da3ff; }"
+        )
+        left.addWidget(self.all_options)
         self.summary = QLabel("")
         self.summary.setWordWrap(True)
         self.summary.setObjectName("muted")
@@ -229,12 +273,16 @@ class AttackDialog(QDialog):
         layout.addLayout(right, 1)
         self.enabled.setChecked(bool(ability))
         self._fill(ability or clean_ability({"tipo": "PROJETIL"}))
+        # A saved attack that changed a setting its type doesn't show opens
+        # with every setting visible (nothing hidden that is in use).
+        self.all_options.setChecked(bool(ability) and self._uses_hidden(ability))
         self.enabled.toggled.connect(self._changed)
+        self.all_options.toggled.connect(self._changed)
         self.kind.currentIndexChanged.connect(self._preset)
         for widget in (self.aim, self.trajectory, self.collision, self.aoe, self.affects, self.effect):
             widget.currentIndexChanged.connect(self._field_changed)
         for widget in (self.range_spin, self.range_min, self.pierce, self.size_spin, self.jumps, self.jump_distance,
-                       self.duration):
+                       self.duration, self.width_spin):
             widget.valueChanged.connect(self._field_changed)
         self._loading = False
         self._changed()
@@ -268,7 +316,7 @@ class AttackDialog(QDialog):
             box.setCurrentIndex(max(0, box.findData(ability[key])))
         for spin, key in ((self.range_spin, "alcance"), (self.range_min, "alcance_min"), (self.pierce, "perfura"),
                           (self.size_spin, "raio"), (self.jumps, "saltos"), (self.jump_distance, "distancia_salto"),
-                          (self.duration, "duracao")):
+                          (self.duration, "duracao"), (self.width_spin, "largura")):
             spin.setValue(int(ability[key]))
         self._loading = False
 
@@ -289,8 +337,22 @@ class AttackDialog(QDialog):
             "colisao": self.collision.currentData(), "perfura": self.pierce.value(), "aoe": self.aoe.currentData(),
             "raio": self.size_spin.value(), "afeta": self.affects.currentData(), "saltos": self.jumps.value(),
             "distancia_salto": self.jump_distance.value(), "duracao": self.duration.value(),
-            "efeito": self.effect.currentData(),
+            "efeito": self.effect.currentData(), "largura": self.width_spin.value(),
         })
+
+    @staticmethod
+    def _uses_hidden(ability):
+        preset = clean_ability({"tipo": ability["tipo"]})
+        shown = set(KIND_FIELDS[ability["tipo"]])
+        return any(ability[key] != preset[key] for key in preset if key not in shown and key not in ("tipo", "origem"))
+
+    def _visible_fields(self, spec):
+        """The settings shown for this ability (its type's, minus the ones
+        that do nothing with the other values)."""
+        if self.all_options.isChecked():
+            return set(self.fields)
+        shown = set(KIND_FIELDS[spec["tipo"]])
+        return {key for key in shown if FIELD_NEEDS.get(key, lambda _spec: True)(spec)}
 
     def _field_changed(self, *_args):
         """Editing any property means this die is an attack."""
@@ -305,16 +367,15 @@ class AttackDialog(QDialog):
     def _changed(self, *_args):
         if self._loading:
             return
-        # Fields never get disabled (a greyed-out form looked frozen); the
-        # ones that don't apply to this type are only dimmed with a hint.
-        chain = self.kind.currentData() == "CORRENTE"
-        unused = {
-            self.aim: chain, self.jumps: not chain, self.jump_distance: not chain,
-            self.pierce: self.collision.currentData() != "ATRAVESSA",
-            self.effect: self.duration.value() <= 0,
-        }
-        for widget, dim in unused.items():
-            widget.setStyleSheet("color: #6f7f76;" if dim else "")
+        # Each type shows the settings it uses (a beam: range, width,
+        # collision ...); ALL OPTIONS shows everything.
+        kind = self.kind.currentData()
+        self.kind_hint.setText(KIND_HINTS.get(kind, ""))
+        current = self.spec() or clean_ability({"tipo": kind})
+        current = clean_ability({**current, "tipo": kind})
+        visible = self._visible_fields(current)
+        for key, widget in self.fields.items():
+            self.form.setRowVisible(widget, key in visible)
         spec = self.spec()
         if spec and spec["mira"] != self.aim.currentData():
             # The engine changed the aim (e.g. a range-0 cone aims by the

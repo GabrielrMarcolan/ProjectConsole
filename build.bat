@@ -4,7 +4,7 @@ pushd "%~dp0" || exit /b 1
 
 rem Version this script builds. Keep in sync with BUILD in app\qt_main.py
 rem and AppVersion in LSH-Installer.iss (the version check enforces it).
-set "BUILD_VERSION=10.13.0"
+set "BUILD_VERSION=10.21.0"
 
 echo.
 echo ==========================================

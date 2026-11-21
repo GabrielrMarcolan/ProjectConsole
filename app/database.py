@@ -65,6 +65,13 @@ def now_iso():
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
+def _local_zone():
+    """This PC's UTC offset right now. (``naive.astimezone()`` asks Windows,
+    which refuses dates before 1970: a lore document dated 1950 couldn't be
+    saved -- "[Errno 22] Invalid argument".)"""
+    return datetime.now().astimezone().tzinfo
+
+
 def normalize_document_timestamp(value):
     """Validate a UI timestamp and store it in the database's ISO format."""
     value = str(value or "").strip()
@@ -72,7 +79,7 @@ def normalize_document_timestamp(value):
         raise ValueError("Document timestamp is required.")
     for fmt in ("%d/%m/%Y %I:%M %p", "%d/%m/%Y %H:%M"):
         try:
-            parsed = datetime.strptime(value, fmt).astimezone()
+            parsed = datetime.strptime(value, fmt).replace(tzinfo=_local_zone())
             return parsed.isoformat(timespec="seconds")
         except ValueError:
             continue
@@ -81,7 +88,7 @@ def normalize_document_timestamp(value):
     except ValueError as exc:
         raise ValueError("Timestamp must use DD/MM/YYYY HH:MM AM/PM format.") from exc
     if parsed.tzinfo is None:
-        parsed = parsed.astimezone()
+        parsed = parsed.replace(tzinfo=_local_zone())
     return parsed.isoformat(timespec="seconds")
 
 
@@ -106,6 +113,11 @@ def hash_password(password: str, salt: bytes | None = None) -> tuple[bytes, byte
 def verify_password(password: str, salt: bytes, expected: bytes) -> bool:
     actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 310_000)
     return hmac.compare_digest(actual, expected)
+
+def _like_text(text):
+    """``text`` for LIKE ... ESCAPE '!': its % and _ match themselves."""
+    return str(text).replace("!", "!!").replace("%", "!%").replace("_", "!_")
+
 
 class _DatabaseRow(dict):
     def __init__(self, columns, values):
@@ -258,6 +270,14 @@ class LSHDatabase:
                 conninfo=self.dsn, kwargs=options, min_size=1, max_size=6,
                 timeout=10, open=True,
             )
+            # Closed on exit too: a pool left to Python's shutdown printed
+            # "cannot join thread at interpreter shutdown" (its workers were
+            # still running). A weak reference: an old database can still go.
+            import atexit
+            import weakref
+
+            owner = weakref.ref(self)
+            atexit.register(lambda: owner() is not None and owner().close())
         return self._pg_pool
 
     @contextmanager
@@ -331,9 +351,12 @@ class LSHDatabase:
 
     def close(self):
         """Release pooled PostgreSQL connections when the application exits."""
-        if self._pg_pool is not None:
-            self._pg_pool.close()
-            self._pg_pool = None
+        pool, self._pg_pool = self._pg_pool, None
+        if pool is not None:
+            try:
+                pool.close()
+            except Exception:       # (already closed / a broken connection: nothing to release)
+                pass
 
     def _initialize(self):
         with self.connect() as con:
@@ -777,8 +800,11 @@ class LSHDatabase:
             sql += " AND template_name=? COLLATE NOCASE"
             params.append(template_name.strip())
         if query:
-            sql += " AND (title LIKE ? OR body LIKE ? OR legacy_name LIKE ?)"
-            like = f"%{query}%"
+            # % and _ are searched for as typed (they were wildcards: "_"
+            # or "100%" listed nearly every document).
+            sql += (" AND (title LIKE ? ESCAPE '!' OR body LIKE ? ESCAPE '!'"
+                    " OR legacy_name LIKE ? ESCAPE '!')")
+            like = "%" + _like_text(query) + "%"
             params.extend([like, like, like])
         sql += " ORDER BY id DESC"
         if limit is not None:
@@ -825,6 +851,9 @@ class LSHDatabase:
         the editor opened it (``expected_updated_at``), else None. The save
         still happens (refusing would throw away what was typed); the other
         version stays in the document's history."""
+        if not str(title or "").strip() or not str(body or "").strip():
+            # (an edit could empty them; a new document already refused it)
+            raise ValueError("Title and document body are required.")
         with self.connect() as con:
             doc = con.execute("SELECT * FROM documents WHERE id=? AND deleted_at IS NULL", (doc_id,)).fetchone()
             if not doc:
@@ -1056,8 +1085,11 @@ class LSHDatabase:
             sql += " AND template_name=? COLLATE NOCASE"
             params.append(template_name.strip())
         if query:
-            sql += " AND (title LIKE ? OR body LIKE ? OR legacy_name LIKE ?)"
-            like = f"%{query}%"
+            # % and _ are searched for as typed (they were wildcards: "_"
+            # or "100%" listed nearly every document).
+            sql += (" AND (title LIKE ? ESCAPE '!' OR body LIKE ? ESCAPE '!'"
+                    " OR legacy_name LIKE ? ESCAPE '!')")
+            like = "%" + _like_text(query) + "%"
             params.extend([like, like, like])
         sql += " ORDER BY id DESC"
         with self.connect() as con:

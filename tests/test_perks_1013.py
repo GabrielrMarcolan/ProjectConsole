@@ -1,4 +1,5 @@
 """10.13: research perks applied by the app (main ficha + battle)."""
+import random
 import tempfile
 import unittest
 from pathlib import Path
@@ -33,9 +34,10 @@ class PerkTableTests(unittest.TestCase):
         totals = perk_totals([("pod_estimulo", ""), ("pod_amplificacao", ""), ("bio_recuperacao", ""),
                               ("bio_eficiencia", ""), ("bio", ""), ("bsh", "")])
         self.assertEqual(totals["dano_poder"], 2)                       # +2 replaces +1
-        self.assertEqual(totals["cura_fim"], [2, "2d4+VIGOR*2"])         # Eficiência replaces Recuperação
+        self.assertEqual(totals["cura_fim"], [2, "2d4+VIGOR*2"])         # (10.15: Recuperação has no end heal)
         self.assertEqual((totals["vida"], totals["fv"]), (7, 2))         # sums
-        self.assertTrue(is_applied("bio") and is_applied("bio_osseo") and not is_applied("bio_tecidos"))
+        self.assertTrue(is_applied("bio") and is_applied("bio_recuperacao") and not is_applied("bio_tecidos"))
+        self.assertTrue(is_applied("bio_osseo"))                         # 10.16: the player's own button
 
 
 class PerksOnTheFichaTests(unittest.TestCase):
@@ -133,7 +135,8 @@ class PerksInBattleTests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_initiative_fv_regen_and_healing_after_the_battle(self):
-        battle = BattleService(self.db, rng=_Dice(12, 1, 2, 3))   # 1: turn-start regen (FV 20 of 25)
+        ResearchService(self.db).grant_research(self.kai, "bio_eficiencia", self.gm)
+        battle = BattleService(self.db, rng=_Dice(12, 1, 2, 3, 4))   # 1: turn-start regen (FV 20 of 25)
         session = battle.create_session("Docas", 8, 8, self.gm)
         pin = battle.add_pin(session, "PLAYER", "Kai", self.gm, sheet_id=self.sheet)
         battle.add_pin(session, "ENEMY", "Thug", self.gm, max_hp=20, preset_initiative=1)
@@ -147,8 +150,10 @@ class PerksInBattleTests(unittest.TestCase):
             events = []
             battle._regen_fv(con, session, battle._pin(con, pin), events)       # 1d2 (2) + NÚCLEO/2 (1) + 1
         self.assertEqual(self.sheets.get_sheet(self.sheet, self.gm)["data"]["forca_vontade_atual"], 9)
-        battle.end_battle(session, self.gm)                             # 1d4 (3) + VIGOR 2
-        self.assertEqual(self.sheets.get_sheet(self.sheet, self.gm)["data"]["vida_atual"], 10)
+        battle.end_battle(session, self.gm)          # Eficiência 2d4 (3+4) + 2 × VIGOR 2, + VIGOR (Recuperação)
+        data = self.sheets.get_sheet(self.sheet, self.gm)["data"]
+        self.assertEqual(data["vida_atual"], 5 + 7 + 4 + 2)
+        self.assertEqual(data["forca_vontade_atual"], 9 + data["forca_vontade"] // 2)   # + half the max FV
 
 
 class UsarPerkTests(unittest.TestCase):
@@ -185,18 +190,27 @@ class UsarPerkTests(unittest.TestCase):
         self.assertIsNone(options["bio_estrutural"]["left"])
         with self.assertRaises(PermissionError):
             self.battle.perk_options(self.pin, self.other)
-        asked = self.battle.request_perk(self.pin, "bsh_selecao", "rerolling my VIGOR test", self.kai)
+        # A test bonus: the GM approves it (10.19: then +3 goes on the next VIGOR roll).
+        asked = self.battle.request_perk(self.pin, "bio_estrutural", "resisting the blast", self.kai, choice="vigor")
         self.assertTrue(asked["pending"])
         request = self.battle.pending_requests(self.gm)[0]
-        self.assertEqual((request["kind"], request["label"]), ("PERK", "Seleção Genética"))
+        self.assertEqual((request["kind"], request["label"]), ("PERK", "Aprimoramento Estrutural"))
         self.assertEqual(self.battle.resolve_damage_request(asked["request_id"], True, self.gm), "APPROVED")
-        self.assertIn("Kai uses Seleção Genética: rerolling my VIGOR test (approved by the GM)",
+        self.assertIn("Kai uses Aprimoramento Estrutural: resisting the blast (approved by the GM)",
                       "\n".join(self.battle.session_state(self.session, self.gm)["session"]["log"]))
         with self.db.connect() as con:
             kinds = [row["kind"] for row in con.execute("SELECT kind FROM battle_events").fetchall()]
         self.assertIn("PERK", kinds)
+        # Seleção Genética: the app applies it (10.19), 1x per battle.
+        with self.assertRaisesRegex(ValueError, "haven't rolled"):
+            self.battle.request_perk(self.pin, "bsh_selecao", "", self.kai, choice="rolagem")
+        self.battle.rng = random.Random(3)                       # (the fixed dice above are used up)
+        self.battle.roll_for_pin(self.pin, "vigor", self.kai)
+        used = self.battle.request_perk(self.pin, "bsh_selecao", "", self.kai, choice="rolagem")
+        self.assertFalse(used["pending"])
+        self.assertIn("rerolled", used["text"])
         with self.assertRaisesRegex(ValueError, "already used"):
-            self.battle.request_perk(self.pin, "bsh_selecao", "", self.kai)
+            self.battle.request_perk(self.pin, "bsh_selecao", "", self.kai, choice="rolagem")
         denied = self.battle.request_perk(self.pin, "bio_estrutural", "", self.kai)       # no limit
         self.assertIsNone(self.battle.resolve_damage_request(denied["request_id"], False, self.gm))
         again = self.battle.request_perk(self.pin, "bio_estrutural", "", self.kai)
@@ -226,9 +240,10 @@ class UsarPerkTests(unittest.TestCase):
         self.battle.start_battle(self.session, self.gm)
         tree = self.battle.discord_perks("42")
         self.assertEqual((tree["battle"]["pin"], len(tree["battle"]["options"])), ("Kai", 2))
-        asked = self.battle.request_perk_for_discord("42", "bsh_selecao", "rerolling")
+        asked = self.battle.request_perk_for_discord("42", "bio_estrutural", "vigor falling")
         self.assertEqual((asked["pending"], asked["pin"]), (True, "Kai"))
-        self.assertEqual(self.battle.pending_requests(self.gm)[0]["payload"]["note"], "rerolling")
+        payload = self.battle.pending_requests(self.gm)[0]["payload"]
+        self.assertEqual((payload["note"], payload["teste"]), ("vigor falling", "vigor"))
         with self.assertRaisesRegex(ValueError, "Ligue sua conta"):
             self.battle.request_perk_for_discord("999", "bsh_selecao")
 

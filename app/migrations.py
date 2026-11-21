@@ -1,6 +1,7 @@
 """Versioned, transactional database schema migrations."""
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable
@@ -1432,6 +1433,148 @@ def _add_battle_flags(connection, is_postgres):
     _add_columns(connection, is_postgres, "battle_pins", [("flags_json", "TEXT NOT NULL DEFAULT '{}'")])
 
 
+def _add_npc_attacks(connection, is_postgres):
+    """10.13.1: the GM's saved attacks on a pin without a ficha (an enemy's
+    Garra / Tiro), aimed on the map like a player's dice."""
+    _add_columns(connection, is_postgres, "battle_pins", [("attacks_json", "TEXT NOT NULL DEFAULT '[]'")])
+
+
+def _add_profile_pictures(connection, is_postgres):
+    """10.14: profile pictures (PREFERENCES), shown in the messenger and on
+    message notifications. Their own table (the users table is read all the
+    time); ``version`` goes up on every change so clients only download a
+    picture that changed. A message notification remembers who sent it."""
+    connection.execute("""CREATE TABLE IF NOT EXISTS user_avatars (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id),
+        version INTEGER NOT NULL DEFAULT 0,
+        image_b64 TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL
+    )""")
+    _add_columns(connection, is_postgres, "user_notifications", [("actor_id", "INTEGER")])
+
+
+# 10.15: poison is a rule now (ENVENENADO = 2 VIDA at the start of each of its turns).
+POISON_CONDITION = {"efeito": "DANO", "fixo": 2, "dados": "", "modo": "quantitativo", "turnos": None, "save": None}
+
+
+def _perk_review(connection, is_postgres):
+    """10.15.0: the players' perk review. The changed perks get their new
+    name / text (only where the GM never edited the node: it still shows
+    the 10.14 text), every ficha's research perks are worked out again (they
+    are stored in the ficha: Reforço Ósseo's −5, Recuperação Acelerada's
+    end-of-battle heal...), and ENVENENADO becomes a condition type that
+    takes 2 VIDA per turn (unless the GM already made one)."""
+    try:
+        from .fichas import sync_owner_perks
+        from .research import RESEARCH_NODES
+        from .research_texts_1014 import TEXTS_10_14
+    except ImportError:
+        from fichas import sync_owner_perks
+        from research import RESEARCH_NODES
+        from research_texts_1014 import TEXTS_10_14
+    for key, _tree, _parent, _tier, name, effect in RESEARCH_NODES:
+        if key not in TEXTS_10_14:
+            continue
+        row = connection.execute("SELECT name, effect FROM research_nodes WHERE node_key=?", (key,)).fetchone()
+        if row is not None and (row["name"], row["effect"]) == TEXTS_10_14[key]:
+            connection.execute("UPDATE research_nodes SET name=?, effect=? WHERE node_key=?", (name, effect, key))
+    if not connection.execute("SELECT 1 FROM battle_condition_types WHERE name='ENVENENADO'").fetchone():
+        connection.execute(
+            "INSERT INTO battle_condition_types(name,config_json,updated_at,updated_by) VALUES(?,?,?,NULL)",
+            ("ENVENENADO", json.dumps(POISON_CONDITION), datetime.now(timezone.utc).isoformat(timespec="seconds")),
+        )
+    for row in connection.execute(
+        """SELECT DISTINCT u.discord_id FROM users u JOIN user_research r ON r.user_id=u.id
+           WHERE u.discord_id IS NOT NULL AND u.discord_id<>'' AND r.status='DONE'"""
+    ).fetchall():
+        sync_owner_perks(connection, row["discord_id"], "PERK REVIEW (10.15)")
+
+
+def _battle_perks_and_terrains(connection, is_postgres):
+    """10.16.0: the GM's own difficult terrains (TERRAIN TYPES: a name and a
+    colour; every one costs 2 blocks per step), and the perks the app now
+    applies by itself (Contágio, Necrose, Reforço Ósseo's button, Pele de
+    Aço's reaction, Supressão / Leitura de Campo on a target, the aura
+    switch): new texts where the GM never edited them, fichas worked out
+    again."""
+    try:
+        from .fichas import sync_owner_perks
+        from .research import RESEARCH_NODES
+        from .research_texts_1015 import TEXTS_10_15
+    except ImportError:
+        from fichas import sync_owner_perks
+        from research import RESEARCH_NODES
+        from research_texts_1015 import TEXTS_10_15
+    connection.execute("""CREATE TABLE IF NOT EXISTS battle_terrain_types (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE,
+        color TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        updated_by INTEGER
+    )""")
+    for key, _tree, _parent, _tier, name, effect in RESEARCH_NODES:
+        if key not in TEXTS_10_15:
+            continue
+        row = connection.execute("SELECT name, effect FROM research_nodes WHERE node_key=?", (key,)).fetchone()
+        if row is not None and (row["name"], row["effect"]) == TEXTS_10_15[key]:
+            connection.execute("UPDATE research_nodes SET name=?, effect=? WHERE node_key=?", (name, effect, key))
+    for row in connection.execute(
+        """SELECT DISTINCT u.discord_id FROM users u JOIN user_research r ON r.user_id=u.id
+           WHERE u.discord_id IS NOT NULL AND u.discord_id<>'' AND r.status='DONE'"""
+    ).fetchall():
+        sync_owner_perks(connection, row["discord_id"], "BATTLE PERKS (10.16)")
+
+
+def _profile_picture_history(connection, is_postgres):
+    """10.17.0: your previous profile pictures (PREFERENCES), to put an old
+    one back. It starts with everyone's current picture."""
+    connection.execute("""CREATE TABLE IF NOT EXISTS user_avatar_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        image_b64 TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )""")
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_avatar_history_user ON user_avatar_history(user_id, id)")
+    for row in connection.execute(
+            "SELECT user_id, image_b64, updated_at FROM user_avatars WHERE image_b64<>''").fetchall():
+        connection.execute("INSERT INTO user_avatar_history(user_id,image_b64,created_at) VALUES(?,?,?)",
+                           (int(row["user_id"]), row["image_b64"], row["updated_at"]))
+
+
+def _perks_apply_themselves(connection, is_postgres):
+    """10.19.0: the battle perks the app now applies (Órgãos Adaptados,
+    Olhos de Águia seeing through walls, Intensidade on a chosen power...):
+    everyone's perks on their ficha are worked out again."""
+    try:
+        from .fichas import sync_owner_perks
+    except ImportError:
+        from fichas import sync_owner_perks
+    for row in connection.execute(
+        """SELECT DISTINCT u.discord_id FROM users u JOIN user_research r ON r.user_id=u.id
+           WHERE u.discord_id IS NOT NULL AND u.discord_id<>'' AND r.status='DONE'"""
+    ).fetchall():
+        sync_owner_perks(connection, row["discord_id"], "PERKS (10.19)")
+
+
+def _turn_actions(connection, is_postgres):
+    """10.20.0: a turn has 1 movement action, 1 standard action and free
+    actions. The perks that cost the standard action say "como ação";
+    Multimanifestação / Controle Simultâneo give one more (texts only where
+    the GM never edited them)."""
+    try:
+        from .research import RESEARCH_NODES
+        from .research_texts_1019 import TEXTS_10_19
+    except ImportError:
+        from research import RESEARCH_NODES
+        from research_texts_1019 import TEXTS_10_19
+    for key, _tree, _parent, _tier, name, effect in RESEARCH_NODES:
+        if key not in TEXTS_10_19:
+            continue
+        row = connection.execute("SELECT name, effect FROM research_nodes WHERE node_key=?", (key,)).fetchone()
+        if row is not None and (row["name"], row["effect"]) == TEXTS_10_19[key]:
+            connection.execute("UPDATE research_nodes SET name=?, effect=? WHERE node_key=?", (name, effect, key))
+
+
 def _add_discord_link_codes(connection, is_postgres):
     """10.12.0: players link their Discord account with a one-use code they
     type on Discord (!vincular): only the bot knows who really typed it, so
@@ -1563,6 +1706,13 @@ MIGRATIONS = (
     Migration(31, "reactions", _reactions),
     Migration(32, "battle_layouts", _add_battle_layouts),
     Migration(33, "battle_flags", _add_battle_flags),
+    Migration(34, "npc_attacks", _add_npc_attacks),
+    Migration(35, "profile_pictures", _add_profile_pictures),
+    Migration(36, "perk_review", _perk_review),
+    Migration(37, "battle_perks_and_terrains", _battle_perks_and_terrains),
+    Migration(38, "profile_picture_history", _profile_picture_history),
+    Migration(39, "perks_apply_themselves", _perks_apply_themselves),
+    Migration(40, "turn_actions", _turn_actions),
 )
 
 

@@ -23,6 +23,9 @@ colisao         when the straight trajectory meets someone: PARA (stops at
                 the first one), ATRAVESSA (goes through, hitting each, up
                 to ``perfura``; 0 = no limit), IGNORA (passes untouched;
                 only the area at the end hits)
+largura         width of the trajectory in tiles (1, 3, 5 ... odd): a wave
+                or a wide beam sweeps a band, not a line. Who is in the band
+                counts for the collision and for a TRAJETO area
 aoe / raio      affected tiles at the impact: UNICO, CIRCULO, QUADRADO,
                 CRUZ, CONE, TRAJETO (every tile it travelled), PERPENDICULAR
                 (a line across the direction, e.g. a barrier). ``raio`` is
@@ -51,10 +54,14 @@ AOE_SHAPES = ("UNICO", "CIRCULO", "QUADRADO", "CRUZ", "CONE", "TRAJETO", "PERPEN
 AFFECTS = ("TODOS", "INIMIGOS", "ALIADOS")
 EFFECTS = ("ZONA", "ARMADILHA", "BARREIRA")
 
-MAX_RANGE = 40
+# Tiles that block like a wall: walls and CLOSED doors (10.17; an open door
+# is "DOOR_OPEN" and blocks nothing).
+BLOCKING_TILES = ("WALL", "DOOR")
+MAX_RANGE = 60          # the biggest map (40 x 30) is 53 blocks corner to corner
 MAX_SIZE = 10
 MAX_JUMPS = 10
 MAX_DURATION = 20
+MAX_WIDTH = 9
 
 KIND_LABELS = {
     "PROJETIL": "PROJECTILE", "LINHA": "LINE / BEAM", "CONE": "CONE", "AREA": "GROUND AREA",
@@ -86,7 +93,20 @@ PRESETS = {
     "COLOCACAO": {"mira": "CELULA", "alcance": 4, "alcance_min": 1, "trajetoria": "ARCO", "colisao": "IGNORA",
                   "perfura": 0, "aoe": "UNICO", "raio": 0, "duracao": 3, "efeito": "ARMADILHA"},
 }
-BASE = {"origem": "PIN", "afeta": "TODOS", "saltos": 0, "distancia_salto": 0, "duracao": 0, "efeito": "ZONA"}
+BASE = {"origem": "PIN", "afeta": "TODOS", "saltos": 0, "distancia_salto": 0, "duracao": 0, "efeito": "ZONA",
+        "largura": 1}
+
+# The properties each delivery type really uses (the FICHAS editor shows
+# these; the others keep the preset unless "all options" is on).
+KIND_FIELDS = {
+    "PROJETIL": ("mira", "alcance", "alcance_min", "trajetoria", "largura", "colisao", "perfura", "aoe", "raio",
+                 "afeta", "duracao", "efeito"),
+    "LINHA": ("mira", "alcance", "alcance_min", "largura", "colisao", "perfura", "afeta", "duracao", "efeito"),
+    "CONE": ("alcance", "raio", "afeta", "duracao", "efeito"),
+    "AREA": ("mira", "alcance", "alcance_min", "trajetoria", "aoe", "raio", "afeta", "duracao", "efeito"),
+    "CORRENTE": ("alcance", "alcance_min", "trajetoria", "saltos", "distancia_salto", "afeta"),
+    "COLOCACAO": ("alcance", "alcance_min", "trajetoria", "aoe", "raio", "afeta", "duracao", "efeito"),
+}
 
 DIRECTIONS = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
 
@@ -161,7 +181,10 @@ def clean_ability(spec):
         "distancia_salto": _int(get("distancia_salto"), 0, MAX_RANGE, base["distancia_salto"]),
         "duracao": _int(get("duracao"), 0, MAX_DURATION, base["duracao"]),
         "efeito": _choice(get("efeito"), EFFECTS, base["efeito"]),
+        "largura": _int(get("largura"), 1, MAX_WIDTH, base["largura"]),
     }
+    if ability["largura"] % 2 == 0:
+        ability["largura"] += 1     # centred on the line: 1, 3, 5 ... (2 -> 3)
     # Order matters: cleaning an already clean ability must change nothing.
     if kind == "CORRENTE":
         ability["mira"] = "ALVO"
@@ -198,6 +221,8 @@ def ability_text(spec):
         parts.append("a partir de si")
     if ability["trajetoria"] == "ARCO":
         parts.append("por cima")
+    if ability["largura"] > 1:
+        parts.append(f"largura {ability['largura']}")
     if ability["colisao"] == "PARA" and ability["trajetoria"] == "RETA" and ability["aoe"] != "TRAJETO":
         parts.append("para no 1º")
     elif ability["colisao"] == "ATRAVESSA":
@@ -288,6 +313,37 @@ def _ray_coords(direction, vx, vy):
     return max(a, b), abs(a - b)
 
 
+def _band(origin, planned, width, board):
+    """Slices of a ``width``-tile band around the trajectory ``planned``:
+    one set of tiles per planned tile (its own tile and the ones beside
+    it), so the shot meets them in order. Width 1 = just the line."""
+    if width <= 1 or not planned:
+        return [{cell} for cell in planned]
+    ox, oy = origin
+    vx, vy = planned[-1][0] - ox, planned[-1][1] - oy
+    length = (vx * vx + vy * vy) ** 0.5 or 1.0
+    ux, uy = vx / length, vy / length
+    along = [(cell[0] - ox) * ux + (cell[1] - oy) * uy for cell in planned]
+    half = (width - 1) / 2 + 1e-9
+    slices = [{cell} for cell in planned]
+    reach = int(half) + 1
+    xs = [cell[0] for cell in planned] + [ox]
+    ys = [cell[1] for cell in planned] + [oy]
+    for x in range(min(xs) - reach, max(xs) + reach + 1):
+        for y in range((min(ys) - reach), max(ys) + reach + 1):
+            cell = (x, y)
+            if cell == origin or cell in planned or not board.inside(cell) or board.wall(cell):
+                continue
+            t = (x - ox) * ux + (y - oy) * uy
+            side = abs((x - ox) * uy - (y - oy) * ux)
+            if side > half or t <= 0 or t > along[-1] + 0.5:
+                continue
+            index = min(range(len(planned)), key=lambda i: (abs(along[i] - t), i))
+            if board.clear_between(planned[index], cell):
+                slices[index].add(cell)
+    return slices
+
+
 class Board:
     """What the engine needs to know about the map: its size, the walls
     (map walls + barriers) and the pins: dicts with id, grid_x, grid_y,
@@ -297,7 +353,7 @@ class Board:
         self.cols, self.rows = int(cols), int(rows)
         tiles = tiles or {}
         self.walls = {
-            tuple(int(part) for part in key.split(",")) for key, tile in tiles.items() if tile == "WALL"
+            tuple(int(part) for part in key.split(",")) for key, tile in tiles.items() if tile in BLOCKING_TILES
         }
         self.walls |= {(int(x), int(y)) for x, y in barriers}
         self.pins = list(pins)
@@ -465,7 +521,7 @@ def resolve(origin, spec, aim, board, caster=None, ignore_range=False):
     origin = (int(origin[0]), int(origin[1]))
     caster = caster or {"id": None, "kind": "PLAYER"}
     result = {"ok": False, "error": "", "ability": ability, "aim": None, "path": [], "impact": None,
-              "area": set(), "hits": [], "chain": []}
+              "area": set(), "hits": [], "chain": [], "swept": set()}
     if not ability:
         result["error"] = "That die is not an attack."
         return result
@@ -501,19 +557,26 @@ def resolve(origin, spec, aim, board, caster=None, ignore_range=False):
         planned = _ray(origin, aim, ability["alcance"])
     else:
         planned = line(origin, aim) if aim != origin else []
-    path, pierced = [], []
+    path, pierced, swept = [], [], set()
+    inside = []
     for cell in planned:
         if not board.inside(cell):
             break   # a direction shot stops at the edge of the map
         if ability["trajetoria"] == "RETA" and board.wall(cell):
             break
+        inside.append(cell)
+    slices = _band(origin, inside, ability["largura"], board)
+    for cell, around in zip(inside, slices):
         path.append(cell)
+        swept |= {spot for spot in around if not board.wall(spot)}   # (a lobbed shot flies over walls)
         if ability["trajetoria"] != "RETA" or ability["colisao"] == "IGNORA":
             continue
-        here = [pin for pin in board.pins_at(cell) if affectable(ability, caster, pin)]
+        here = [pin for spot in sorted(around, key=lambda c: (distance(cell, c), c[1], c[0]))
+                for pin in board.pins_at(spot) if affectable(ability, caster, pin)]
         if not here:
             continue
         if ability["colisao"] == "PARA":
+            pierced.extend(here)     # everyone in the front row of a wide shot
             break
         pierced.extend(here)
         if ability["perfura"] and len(pierced) >= ability["perfura"]:
@@ -523,9 +586,10 @@ def resolve(origin, spec, aim, board, caster=None, ignore_range=False):
     if ability["mira"] != "DIRECAO" and ability["trajetoria"] == "ARCO":
         impact = aim
     result["path"], result["impact"] = path, impact
+    result["swept"] = swept
 
     # 2. affected tiles
-    area = area_shape(ability, impact, origin, direction, path, board)
+    area = area_shape(ability, impact, origin, direction, sorted(swept) if ability["largura"] > 1 else path, board)
     if impact == origin and ability["aoe"] in ("UNICO", "TRAJETO") and ability["mira"] == "DIRECAO":
         area = set()
     result["area"] = area

@@ -251,7 +251,8 @@ def _post(url, payload):
 def build_developer_payload(event, mission):
     """Separate developer-facing status summary; never reuse the player announcement payload."""
     if event == "operation_briefing":
-        missions = mission.get("missions") or []
+        missions = mission.get("missions") if isinstance(mission.get("missions"), list) else []
+        missions = [item for item in missions if isinstance(item, dict)]      # (broken data: skip, don't crash)
         summary = "\n".join(f"• [{item.get('briefing_type', 'PENDING')}] {item.get('title', 'Untitled')} // plot {item.get('plot_name', '?')}" for item in missions[:30])
         if not summary: summary = "No mission reports were available for this operation."
         return {"embeds": [{"title": "LSH DEV UPDATE // OPERATION BRIEFING PUBLISHED",
@@ -445,8 +446,11 @@ def build_battle_payload(event):
             content = ping
             mentions = [str(data.get("mention"))]
         icon = _KIND_ICON.get(data.get("kind"), "⚪")
+        reminder = ("\n👣 1 ação de movimento · ⚔ 1 ação padrão (um ataque; ou `!correr`: andar de novo) · "
+                    "✨ ações livres") if data.get("kind") == "PLAYER" else ""
         embed = {"title": f"🎯 Rodada {data.get('round', 1)} — vez de {data.get('name')}",
-                 "description": f"{icon} {_KIND_PT.get(data.get('kind'), '')}".strip(), "color": 0x54F5A1}
+                 "description": (f"{icon} {_KIND_PT.get(data.get('kind'), '')}".strip() + reminder)[:4000],
+                 "color": 0x54F5A1}
     elif kind == "ROLL":
         details = ", ".join(str(item) for item in data.get("details") or [])
         embed = {"description": (f"🎲 **{data.get('name')}** — Rolagem de **{data.get('label')}** "
@@ -476,7 +480,8 @@ def build_battle_payload(event):
         embed = {"description": f"💀 **{data.get('name')}** foi derrotado(a)!", "color": 0x6F7D74}
     elif kind == "CONDITION":
         rounds = f" por {data.get('rounds')} rodada(s)" if data.get("rounds") else ""
-        embed = {"description": f"🩸 **{data.get('name')}** está **{data.get('condition')}**{rounds}",
+        source = f" — de **{data.get('source')}**" if data.get("source") else ""      # (10.17: its origin)
+        embed = {"description": f"🩸 **{data.get('name')}** está **{data.get('condition')}**{rounds}{source}"[:4000],
                  "color": 0xFF9D45}
     elif kind == "CONDITION_TICK":
         state = {"HURT": " · ferido", "DEFEATED": " · 💀 derrotado"}.get(str(data.get("state") or ""), "")
@@ -494,7 +499,9 @@ def build_battle_payload(event):
                  "color": 0x45DB88 if data.get("passed") else 0x95A5A6}
     elif kind == "PERK":
         note = f"\n_{data.get('note')}_" if data.get("note") else ""
-        embed = {"description": (f"✨ **{data.get('name')}** usou **{data.get('perk')}** (aprovado pelo mestre)"
+        # (10.16+: most perks are applied by the app, no GM approval)
+        how = "" if data.get("app") else " (aprovado pelo mestre)"
+        embed = {"description": (f"✨ **{data.get('name')}** usou **{data.get('perk')}**{how}"
                                  f"\n{data.get('effect') or ''}{note}")[:4000],
                  "color": 0xA66EF0}
     elif kind == "REACT":
@@ -504,8 +511,7 @@ def build_battle_payload(event):
             mentions = [str(data.get("mention"))]
         embed = {"description": (f"⚔️ **{data.get('name')}** ataca **{data.get('target')}**"
                                  + (f" com **{data.get('label')}**" if data.get("label") else "")
-                                 + f" — ACERTO **{data.get('acerto')}**\n"
-                                 "Reaja no LSH ou aqui: `!reagir esquiva`, `!reagir bloqueio`, "
+                                 + "\nOuça a descrição do mestre e reaja no LSH ou aqui: `!reagir esquiva`, `!reagir bloqueio`, "
                                  "`!reagir contra <seu dado>` ou `!reagir nada`.")[:4000],
                  "color": 0xF0A030}
     elif kind == "REACTION":
@@ -515,6 +521,9 @@ def build_battle_payload(event):
                     f"contra **{data.get('attacker')}**")
         elif data.get("reaction") == "NENHUMA":
             text = f"😶 **{data.get('name')}** não reagiu a **{data.get('attacker')}**"
+        elif "Pele de Aço" in (data.get("perks") or []):
+            text = (f"🛡️ **{data.get('name')}** — Pele de Aço contra **{data.get('attacker')}**: sem rolar, "
+                    "o dano cai pela metade")
         elif data.get("instinct"):
             text = (f"⚡ **{data.get('name')}** — {data.get('reaction')} sem rolar (Reação Instintiva) contra "
                     f"**{data.get('attacker')}**")
@@ -522,7 +531,7 @@ def build_battle_payload(event):
             verdict = "deu certo" if data.get("won") else "falhou"
             text = (f"{icon} **{data.get('name')}** — {data.get('reaction')} **{data.get('value')}** contra "
                     f"ACERTO **{data.get('acerto')}** de **{data.get('attacker')}**: {verdict}")
-        extras = [str(name) for name in data.get("perks") or [] if name != "Reação Instintiva"]
+        extras = [str(name) for name in data.get("perks") or [] if name not in ("Reação Instintiva", "Pele de Aço")]
         if data.get("second"):
             extras.append("2ª reação (−2 FV)")
         if extras:

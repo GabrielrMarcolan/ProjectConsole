@@ -513,9 +513,11 @@ class BattleUpgradeTests(FichaBattleIntegrationTests):
         self.battle.rng.values = [10, 3, 2]                   # an attack: ACERTO 10 first, then 2d3
         with self.assertRaisesRegex(ValueError, "custom dice"):
             self.battle.damage_roll(pin, "vigor", enemy, self.raiva)
-        roll = self.battle.damage_roll(pin, "fogo", enemy, self.raiva)  # 2d3 -> 3 + 2
+        roll = self.battle.damage_roll(pin, "fogo", enemy, self.raiva)
         self.assertTrue(roll["pending"])                      # waits for the GM
-        self.assertEqual(roll["total"], 5)
+        self.assertEqual(roll["acerto"], 10)
+        self.assertIsNone(roll["total"])                      # the 2d3 is rolled after Thug's reaction
+        self.assertTrue(roll["damage_after_reaction"])
         gm_state = self.battle.session_state(self.session, self.gm)
         self.assertEqual(next(p for p in gm_state["pins"] if p["id"] == enemy)["hp"], 20)
         self.assertEqual([r["target_name"] for r in gm_state["requests"]], ["Thug"])

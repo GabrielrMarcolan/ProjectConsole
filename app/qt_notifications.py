@@ -33,6 +33,24 @@ def category_style(category, accent="#54f5a1"):
 
 
 # ------------------------------------------------------------------ time
+def local_zone():
+    """This PC's UTC offset right now (a fixed zone)."""
+    return datetime.now().astimezone().tzinfo
+
+
+def to_local(moment):
+    """``moment`` in this PC's time. Windows refuses dates before 1970 (and
+    very far ones) when asked for local time ("[Errno 22] Invalid
+    argument"): those use today's offset instead."""
+    try:
+        return moment.astimezone() if moment.tzinfo else moment.replace(tzinfo=local_zone())
+    except (OSError, OverflowError, ValueError):
+        try:
+            return moment.astimezone(local_zone()) if moment.tzinfo else moment.replace(tzinfo=local_zone())
+        except (OverflowError, ValueError):
+            return moment
+
+
 def parse_time(value):
     try:
         moment = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
@@ -52,7 +70,7 @@ def relative_time(value, now=None):
         return "just now"
     if seconds < 3600:
         return f"{int(seconds // 60)} min"
-    local, today = moment.astimezone(), now.astimezone().date()
+    local, today = to_local(moment), to_local(now).date()
     if local.date() == today:
         return f"{int(seconds // 3600)} h"
     if local.date() == today - timedelta(days=1):
@@ -66,8 +84,8 @@ def day_group(value, now=None):
     moment = parse_time(value)
     if moment is None:
         return "EARLIER"
-    today = (now or datetime.now(timezone.utc)).astimezone().date()
-    day = moment.astimezone().date()
+    today = to_local(now or datetime.now(timezone.utc)).date()
+    day = to_local(moment).date()
     if day >= today:
         return "TODAY"
     if day == today - timedelta(days=1):
@@ -82,7 +100,7 @@ def full_time(value, now=None):
     moment = parse_time(value)
     if moment is None:
         return str(value or "")
-    stamp = moment.astimezone().strftime("%b %d, %Y · %I:%M %p")
+    stamp = to_local(moment).strftime("%b %d, %Y · %I:%M %p")
     ago = relative_time(value, now)
     if ago in ("just now", "yesterday") or ago.endswith(("min", "h")):
         return f"{stamp} ({ago}{' ago' if ago.endswith(('min', 'h')) else ''})"
@@ -197,9 +215,12 @@ class NotificationDelegate(QStyledItemDelegate):
     ROW_HEIGHT = 64
     HEADER_HEIGHT = 30
 
-    def __init__(self, theme, parent=None):
+    def __init__(self, theme, parent=None, avatar=None):
         super().__init__(parent)
         self.theme = theme            # callable -> current theme dict
+        # callable(note, size) -> the sender's round picture (QPixmap) or
+        # None: a message shows who sent it, like WhatsApp.
+        self.avatar = avatar
 
     def sizeHint(self, option, index):
         width = option.rect.width() or 300
@@ -241,13 +262,23 @@ class NotificationDelegate(QStyledItemDelegate):
             painter.setBrush(QColor(color))
             painter.drawRoundedRect(QRectF(card.left(), card.top() + 6, 3.5, card.height() - 12), 1.5, 1.5)
         badge = QRectF(card.left() + 12, card.center().y() - 17, 34, 34)
-        fill = QColor(color)
-        fill.setAlphaF(0.18 if unread else 0.08)
-        painter.setPen(QPen(QColor(color) if unread else _mix(color, theme["bg"], 0.45), 1.2))
-        painter.setBrush(fill)
-        painter.drawEllipse(badge)
-        draw_category_icon(painter, note.get("category"), badge.adjusted(8, 8, -8, -8),
-                           color if unread else _mix(color, theme["muted"], 0.4))
+        picture = self.avatar(note, 34) if self.avatar is not None else None
+        if picture is not None and not picture.isNull():
+            painter.drawPixmap(badge.topLeft(), picture)
+            # the category on a small dot at the picture's corner
+            dot = QRectF(badge.right() - 13, badge.bottom() - 13, 16, 16)
+            painter.setPen(QPen(QColor(theme["panel"]), 2))
+            painter.setBrush(QColor(color) if unread else _mix(color, theme["muted"], 0.4))
+            painter.drawEllipse(dot)
+            draw_category_icon(painter, note.get("category"), dot.adjusted(4, 4, -4, -4), QColor("#ffffff"))
+        else:
+            fill = QColor(color)
+            fill.setAlphaF(0.18 if unread else 0.08)
+            painter.setPen(QPen(QColor(color) if unread else _mix(color, theme["bg"], 0.45), 1.2))
+            painter.setBrush(fill)
+            painter.drawEllipse(badge)
+            draw_category_icon(painter, note.get("category"), badge.adjusted(8, 8, -8, -8),
+                               color if unread else _mix(color, theme["muted"], 0.4))
         left = badge.right() + 12
         right = card.right() - 12
         # time (and the unread dot) on the right of the first line

@@ -1,9 +1,11 @@
 """PySide6 desktop interface using the existing database and operation services."""
 from __future__ import annotations
 
+import base64
 import html
 import json
 import math
+import sys
 import random
 import re
 from pathlib import Path
@@ -17,7 +19,7 @@ from PySide6.QtCore import (
     QVariantAnimation, Signal,
 )
 from PySide6.QtGui import (
-    QKeySequence, QShortcut,
+    QIcon, QKeySequence, QShortcut,
     QColor, QFont, QFontMetrics, QFontMetricsF, QImage, QLinearGradient, QPainter,
     QPainterPath, QPen, QPixmap,
     QRadialGradient, QRegion,
@@ -54,6 +56,7 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QSpinBox,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSplitter,
     QStackedWidget,
@@ -62,6 +65,7 @@ from PySide6.QtWidgets import (
     QTextEdit,
     QTableWidget,
     QTableWidgetItem,
+    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QTextBrowser,
@@ -87,13 +91,20 @@ try:
         ATTRIBUTE_BUTTONS, CONDITION_PRESETS, BattleService, clean_condition_config, condition_summary,
         players_view,
     )
-    from .fichas import ATTRIBUTE_LABELS, ATTRIBUTES, SheetService, attack_text, clean_attack
-    from .perks import AUTO, PEDIDO, is_applied, needs_choice, perk_of
+    from .fichas import ATTRIBUTE_LABELS, ATTRIBUTES, SheetService, attack_text, clean_attack, on_hit_text
+    from .perks import AUTO, PEDIDO, battle_mode, is_applied, needs_choice, perk_of, use_limit, use_spec
+    from . import reactions as rx
     from .qt_fichas import FichasView
     from .qt_soundboard import SoundboardView
+    from .qt_session import FloatingPanel
+    from .qt_avatars import AvatarCache, CropDialog, MessageToast, prepare_picture, round_avatar
+    from .qt_fx import BoardFx
+    from .qt_perks import PerkDialog
+    from .qt_turnorder import TurnCard, TurnPulse
+    from . import qt_smooth as smooth_scroll
     from .qt_notifications import (
         ROLE_HEADER, ROLE_NOTIFICATION, NotificationDelegate, category_badge, category_style, day_group,
-        full_time,
+        full_time, to_local,
     )
     from .qt_research import (
         WARN_COLOR, ResearchBadge, ResearchHud, ResearchTreeCanvas, ResearchTreeTabs, node_kind, tree_color,
@@ -123,13 +134,20 @@ except ImportError:
         ATTRIBUTE_BUTTONS, CONDITION_PRESETS, BattleService, clean_condition_config, condition_summary,
         players_view,
     )
-    from fichas import ATTRIBUTE_LABELS, ATTRIBUTES, SheetService, attack_text, clean_attack
-    from perks import AUTO, PEDIDO, is_applied, needs_choice, perk_of
+    from fichas import ATTRIBUTE_LABELS, ATTRIBUTES, SheetService, attack_text, clean_attack, on_hit_text
+    from perks import AUTO, PEDIDO, battle_mode, is_applied, needs_choice, perk_of, use_limit, use_spec
+    import reactions as rx
     from qt_fichas import FichasView
     from qt_soundboard import SoundboardView
+    from qt_session import FloatingPanel
+    from qt_avatars import AvatarCache, CropDialog, MessageToast, prepare_picture, round_avatar
+    from qt_fx import BoardFx
+    from qt_perks import PerkDialog
+    from qt_turnorder import TurnCard, TurnPulse
+    import qt_smooth as smooth_scroll
     from qt_notifications import (
         ROLE_HEADER, ROLE_NOTIFICATION, NotificationDelegate, category_badge, category_style, day_group,
-        full_time,
+        full_time, to_local,
     )
     from qt_research import (
         WARN_COLOR, ResearchBadge, ResearchHud, ResearchTreeCanvas, ResearchTreeTabs, node_kind, tree_color,
@@ -483,10 +501,21 @@ class FlowLayout(QLayout):
         super().__init__(parent)
         self._items = []
         self._spacing = spacing
+        # Qt asks heightForWidth many times per layout pass (for every
+        # width it tries): each answer is kept until the items change.
+        # Re-arranging on every ask made dragging the window edge crawl.
+        self._height_cache = {}
+        self._arranged_rect = None
         self.setContentsMargins(0, 0, 0, 0)
+
+    def invalidate(self):
+        self._height_cache.clear()
+        self._arranged_rect = None
+        super().invalidate()
 
     def addItem(self, item):
         self._items.append(item)
+        self._height_cache.clear()
 
     def count(self):
         return len(self._items)
@@ -495,6 +524,8 @@ class FlowLayout(QLayout):
         return self._items[index] if 0 <= index < len(self._items) else None
 
     def takeAt(self, index):
+        self._height_cache.clear()
+        self._arranged_rect = None
         return self._items.pop(index) if 0 <= index < len(self._items) else None
 
     def expandingDirections(self):
@@ -504,10 +535,16 @@ class FlowLayout(QLayout):
         return True
 
     def heightForWidth(self, width):
-        return self._arrange(QRect(0, 0, width, 0), apply=False)
+        height = self._height_cache.get(width)
+        if height is None:
+            height = self._height_cache[width] = self._arrange(QRect(0, 0, width, 0), apply=False)
+        return height
 
     def setGeometry(self, rect):
         super().setGeometry(rect)
+        if rect == self._arranged_rect:
+            return                                   # same place, same items: nothing moves
+        self._arranged_rect = QRect(rect)
         self._arrange(rect, apply=True)
 
     def _visible_items(self):
@@ -820,6 +857,9 @@ class CRTMonitorFrame(QWidget):
 
     MARGINS_ON = (26, 4, 26, 50)
     RECESS = 9
+    # True while the window edge is being dragged: the casing skips its
+    # anti-aliasing and glow so each step of the drag paints fast.
+    live_resize = False
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -861,12 +901,18 @@ class CRTMonitorFrame(QWidget):
 
     def paintEvent(self, _event):
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, not self.live_resize)
         if not self.monitor:
             painter.fillRect(self.rect(), self.background)
             return
         bounds = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         radius = self._corner_radius()
+        inside = self.screen_rect()
+        if not inside.isEmpty():
+            # The screen itself is covered by the window's content: only the
+            # bezel ring is painted (filling the whole window with gradients
+            # on every step made dragging the window size slow).
+            painter.setClipRegion(QRegion(self.rect()).subtracted(QRegion(inside.toRect())))
 
         # Plastic case: charcoal with a faint lift from the theme background.
         tint = QColor(self.background)
@@ -904,7 +950,7 @@ class CRTMonitorFrame(QWidget):
         painter.drawRoundedRect(screen.adjusted(-3, -3, 3, 3), 18, 18)
         # Light from the phosphor spilling onto the inside of the recess.
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        for spread in range(1, 7):
+        for spread in range(1, 7 if not self.live_resize else 1):
             spill = QColor(self.accent)
             spill.setAlpha(round(22 * (1 - spread / 7)))
             painter.setPen(QPen(spill, 1))
@@ -1051,6 +1097,14 @@ class CRTOverlay(QWidget):
         self.timer = QTimer(self)
         self.timer.setInterval(90)
         self.timer.timeout.connect(self._advance_effect)
+        # Rebuilding the glass (hundreds of curved scanlines) on every step
+        # of a window resize made dragging the edge glitch: while the size
+        # keeps changing the old layer is stretched, and it is rebuilt once
+        # the drag pauses.
+        self._rebuild_timer = QTimer(self)
+        self._rebuild_timer.setSingleShot(True)
+        self._rebuild_timer.setInterval(120)
+        self._rebuild_timer.timeout.connect(self._rebuild_after_resize)
         self.hide()
 
     # ------------------------------------------------------------ animation
@@ -1109,7 +1163,14 @@ class CRTOverlay(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if self._static_layer.isNull() or not self.isVisible():
+            self._rebuild_static_layer()
+        else:
+            self._rebuild_timer.start()          # restarts on every step of the drag
+
+    def _rebuild_after_resize(self):
         self._rebuild_static_layer()
+        self.update()
 
     # -------------------------------------------------------- static layer
     def _radius(self):
@@ -1392,7 +1453,11 @@ class CRTOverlay(QWidget):
         painter.setClipping(False)
         painter.setClipRect(rect)
         painter.setOpacity(strength)
-        painter.drawPixmap(rect, self._static_layer, rect)
+        if self._static_layer.size() == self.size():
+            painter.drawPixmap(rect, self._static_layer, rect)
+        else:
+            painter.drawPixmap(QRectF(self.rect()), self._static_layer,
+                               QRectF(self._static_layer.rect()))   # stretched while resizing
         if self._radius():
             # Corners are the physical tube edge: always fully opaque.
             painter.setOpacity(1.0)
@@ -1775,6 +1840,11 @@ class LoginWindow(QWidget):
             )
 
 
+# A custom die without an attack shape is still aimed on the map: a click
+# on someone (any distance, over walls), then it rolls on them.
+PICK_SOMEONE = {"tipo": "PROJETIL", "mira": "ALVO", "alcance": 60, "alcance_min": 1, "trajetoria": "ARCO",
+                "colisao": "IGNORA", "aoe": "UNICO", "raio": 0}
+
 class MainWindow(QMainWindow):
     webhookError = Signal(str)
 
@@ -1803,10 +1873,13 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"LSH DATA BANK // OPERATIONS TERMINAL // v{app_version()}")
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
         self.setObjectName("lshMainWindow")
-        # The monitor casing has rounded, anti-aliased corners, so the window
-        # itself must be able to be transparent outside them.
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        # The window is opaque: a translucent one is a "layered" window on
+        # Windows, redrawn in software on every step of a resize (it lagged,
+        # flashed and jumped). The monitor's rounded corners are a window
+        # mask instead (see _update_window_mask).
         self.resize(1280, 820)
+        self._resize_cursor_edges = None
+        self._overlays_pending = False
         self.monitor_frame = CRTMonitorFrame()
         monitor_layout = QVBoxLayout(self.monitor_frame)
         monitor_layout.setContentsMargins(0, 0, 0, 0)
@@ -1860,7 +1933,10 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         preferences = load_app_preferences()
         self._display_preferences = preferences
+        self._avatars = AvatarCache()             # profile pictures (messenger, notifications)
         BattleBoard.wheel_mode = preferences.get("map_wheel", "GOOGLE")
+        BoardFx.enabled = bool(preferences.get("battle_animations", True))
+        smooth_scroll.install(QApplication.instance()).enabled = bool(preferences.get("smooth_scroll", True))
         self.themes = {**THEMES, **preferences.get("custom_themes", {})}
         self._current_theme = preferences.get("crt_palette", "Classic Green")
         self.page_names = [
@@ -2828,6 +2904,23 @@ class MainWindow(QMainWindow):
             "Battle map: " + ("the wheel zooms." if mode == "ZOOM" else "the wheel scrolls, Ctrl+wheel zooms."),
             4000)
 
+    def _set_confirm_attack(self, value):
+        self._display_preferences["confirm_attack"] = bool(value)
+        try:
+            save_app_preferences(confirm_attack=bool(value))
+        except (OSError, ValueError) as exc:
+            self.app_status_bar.showMessage(f"Preference not saved: {exc}", 5000)
+
+    def _confirm_attack(self, label, names):
+        """The optional 'are you sure?' before an attack rolls (PREFERENCES)."""
+        if not self._display_preferences.get("confirm_attack"):
+            return True
+        who = ", ".join(names) if names else "nobody (it only leaves its effect)"
+        answer = QMessageBox.question(self, "Attack", f"Use {label} on {who}?",
+                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                      QMessageBox.StandardButton.Yes)
+        return answer == QMessageBox.StandardButton.Yes
+
     def _set_sound_pref(self, key, value):
         try:
             save_app_preferences(**{key: bool(value)})
@@ -2843,6 +2936,9 @@ class MainWindow(QMainWindow):
     def _position_crt_overlays(self, _index=None):
         if not hasattr(self, "crt_overlays"):
             return
+        cover = getattr(self, "_resize_cover", None)
+        if cover is not None and cover.isVisible():
+            return                                # the pages are frozen for a resize
         screen = self.crt_screen_rect()
         for overlay in self.crt_overlays:
             needs_raise = False
@@ -2907,7 +3003,7 @@ class MainWindow(QMainWindow):
             self.window_shell.setStyleSheet("")
             self.title_bar.setFixedHeight(38)
             self.title_bar.setStyleSheet("")
-        self.clearMask()
+        self._update_window_mask()
         self.monitor_frame.update()
         if hasattr(self, "map_canvas"):
             self.map_canvas.set_accent(theme["accent"])
@@ -2922,8 +3018,18 @@ class MainWindow(QMainWindow):
                 view.viewport().update()
         QTimer.singleShot(0, self._position_crt_overlays)
 
+    _FILTERED_EVENTS = frozenset((
+        QEvent.Type.Show, QEvent.Type.WindowStateChange, QEvent.Type.Resize, QEvent.Type.Move,
+        QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove, QEvent.Type.Leave,
+    ))
+
     def eventFilter(self, watched, event):
-        if watched is self and event.type() == QEvent.Type.Show:
+        kind = event.type()  # (every event of the app passes here: read it once)
+        if kind not in self._FILTERED_EVENTS:
+            # Paints, layout requests... (hundreds per step of a window
+            # resize): none of them is handled here.
+            return False
+        if watched is self and kind == QEvent.Type.Show:
             QTimer.singleShot(
                 0, lambda: self._apply_crt_text_chroma(
                     self._crt_text_chroma_amount()
@@ -2932,42 +3038,47 @@ class MainWindow(QMainWindow):
             if self._crt_enabled and not getattr(self, "_powered_on", False):
                 self._powered_on = True
                 QTimer.singleShot(60, self._crt_power_on)
-        if watched is self and event.type() == QEvent.Type.WindowStateChange:
+        if watched is self and kind == QEvent.Type.WindowStateChange:
             self.monitor_frame.update()
-        if watched is self.window_shell and event.type() in (
+        if watched is self.window_shell and kind in (
             QEvent.Type.Resize, QEvent.Type.Move
         ):
-            QTimer.singleShot(0, self._position_crt_overlays)
+            self._queue_crt_overlays()
         if (
             isinstance(watched, QWidget)
             and (
                 watched is self
                 or (not watched.isWindow() and self.isAncestorOf(watched))
             )
-            and event.type() in (
+            and kind in (
                 QEvent.Type.MouseButtonPress,
                 QEvent.Type.MouseMove,
             )
         ):
+            resizable = not (self.isMaximized() or self.isFullScreen())
             position = self.mapFromGlobal(event.globalPosition().toPoint())
-            edges = self._resize_edges_at(position, self.size())
-            if event.type() == QEvent.Type.MouseButtonPress and (
+            edges = self._resize_edges_at(position, self.size()) if resizable else Qt.Edge(0)
+            if kind == QEvent.Type.MouseButtonPress and (
                 event.button() == Qt.MouseButton.LeftButton
             ) and edges:
                 handle = self.windowHandle()
                 if handle and handle.startSystemResize(edges):
+                    self._set_resize_cursor(Qt.Edge(0))
+                    self._edge_drag = True           # the next size steps are a drag: freeze the pages
                     return True
-            if event.type() == QEvent.Type.MouseMove:
+            if kind == QEvent.Type.MouseMove and event.buttons() == Qt.MouseButton.NoButton:
                 self._set_resize_cursor(edges)
+        if watched is self and kind == QEvent.Type.Leave:
+            self._set_resize_cursor(Qt.Edge(0))
         if watched in (
             self.workspace_tabs.widget(0), self.workspace_tabs.widget(1)
-        ) and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+        ) and kind in (QEvent.Type.Resize, QEvent.Type.Show):
             QTimer.singleShot(0, self._position_crt_overlays)
-        if event.type() == QEvent.Type.Resize and watched in (
+        if kind == QEvent.Type.Resize and watched in (
             getattr(self, "_economy_viewports", {})
         ):
             QTimer.singleShot(0, self, lambda target=self._economy_viewports[watched]: self._fit_economy_rows(target))
-        if watched in self._map_detail_splitters and event.type() == QEvent.Type.Resize:
+        if watched in self._map_detail_splitters and kind == QEvent.Type.Resize:
             info = self._map_detail_splitters[watched]
             self._fit_info_panel(watched, info, info.toPlainText())
         return super().eventFilter(watched, event)
@@ -2985,23 +3096,31 @@ class MainWindow(QMainWindow):
             edges |= Qt.Edge.BottomEdge
         return edges
 
+    @staticmethod
+    def _resize_cursor_shape(edges):
+        horizontal = bool(edges & (Qt.Edge.LeftEdge | Qt.Edge.RightEdge))
+        vertical = bool(edges & (Qt.Edge.TopEdge | Qt.Edge.BottomEdge))
+        if horizontal and vertical:
+            falling = edges in (Qt.Edge.TopEdge | Qt.Edge.LeftEdge, Qt.Edge.BottomEdge | Qt.Edge.RightEdge)
+            return Qt.CursorShape.SizeFDiagCursor if falling else Qt.CursorShape.SizeBDiagCursor
+        if horizontal:
+            return Qt.CursorShape.SizeHorCursor
+        if vertical:
+            return Qt.CursorShape.SizeVerCursor
+        return None
+
     def _set_resize_cursor(self, edges):
-        if edges in (Qt.Edge.LeftEdge | Qt.Edge.RightEdge,):
-            self.setCursor(Qt.CursorShape.SizeHorCursor)
-        elif edges in (Qt.Edge.TopEdge | Qt.Edge.BottomEdge,):
-            self.setCursor(Qt.CursorShape.SizeVerCursor)
-        elif edges in (
-            Qt.Edge.TopEdge | Qt.Edge.LeftEdge,
-            Qt.Edge.BottomEdge | Qt.Edge.RightEdge,
-        ):
-            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
-        elif edges in (
-            Qt.Edge.TopEdge | Qt.Edge.RightEdge,
-            Qt.Edge.BottomEdge | Qt.Edge.LeftEdge,
-        ):
-            self.setCursor(Qt.CursorShape.SizeBDiagCursor)
-        else:
-            self.unsetCursor()
+        """The resize arrows near an edge, as an override cursor so a child
+        widget's own cursor can't flicker against it. Only touched when the
+        edge under the mouse changes."""
+        shape = self._resize_cursor_shape(edges)
+        if shape == self._resize_cursor_edges:
+            return
+        if self._resize_cursor_edges is not None:
+            QApplication.restoreOverrideCursor()
+        if shape is not None:
+            QApplication.setOverrideCursor(shape)
+        self._resize_cursor_edges = shape
 
     def _update_sidebar_density(self):
         """Short windows: one-line logo and tighter rows so every page fits."""
@@ -3020,9 +3139,143 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        toast = getattr(self, "_message_toast", None)
+        if toast is not None and toast.isVisible():
+            toast.place()
+        if self.isVisible() and event.oldSize().isValid() and event.oldSize() != event.size():
+            self._live_resize_step()
         self._update_sidebar_density()
+        self._update_window_mask()
         self._position_crt_overlays()
-        QTimer.singleShot(0, self._position_crt_overlays)
+        self._queue_crt_overlays()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self._update_window_mask()        # maximized: square, no mask
+
+    @staticmethod
+    def _left_button_down():
+        """The real state of the left mouse button (Qt's own can be stale
+        after Windows' resize loop, which eats the release)."""
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                return bool(ctypes.windll.user32.GetAsyncKeyState(0x01) & 0x8000)
+            except (AttributeError, OSError):
+                return False
+        return False
+
+    def _freeze_pages(self):
+        """Dragging the window edge: show a snapshot of the screen instead
+        of the pages, so each step only paints a picture (laying every page
+        out again on each step, with toolbars re-wrapping as it shrank, made
+        the drag jump and lag). The pages come back once, at the end."""
+        if getattr(self, "_resize_cover", None) is not None and self._resize_cover.isVisible():
+            return
+        shell = self.window_shell
+        layout = self.monitor_frame.layout()
+        if layout is None or not shell.isVisible() or shell.width() < 2 or shell.height() < 2:
+            return
+        cover = getattr(self, "_resize_cover", None)
+        if cover is None:
+            cover = self._resize_cover = QLabel(self.monitor_frame)
+            cover.setObjectName("resizeCover")
+            cover.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+            cover.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        theme = self.themes.get(self._current_theme, THEMES["Classic Green"])
+        cover.setStyleSheet(f"QLabel#resizeCover {{ background: {theme['bg']}; }}")
+        cover.setPixmap(shell.grab())
+        # Same smallest size as the pages: the window can't shrink below
+        # what they need and then jump when they come back.
+        cover.setMinimumSize(shell.minimumSizeHint())
+        self._resize_focus = QApplication.focusWidget()
+        layout.replaceWidget(shell, cover)
+        self.monitor_frame.screen_widget = cover
+        cover.show()
+        shell.hide()
+        for overlay in getattr(self, "crt_overlays", ()):
+            overlay.hide()
+
+    def _thaw_pages(self):
+        cover = getattr(self, "_resize_cover", None)
+        if cover is None or not cover.isVisible():
+            return
+        layout = self.monitor_frame.layout()
+        layout.replaceWidget(cover, self.window_shell)
+        self.monitor_frame.screen_widget = self.window_shell
+        self.window_shell.show()
+        cover.hide()
+        cover.clear()
+        focus = getattr(self, "_resize_focus", None)
+        self._resize_focus = None
+        if focus is not None:
+            try:
+                if focus.isVisible():
+                    focus.setFocus()
+            except RuntimeError:          # gone meanwhile
+                pass
+        self._position_crt_overlays()
+
+    def _live_resize_step(self):
+        """A step of dragging the window edge: until it pauses, paint light
+        (no phosphor text fringe -- it re-renders every label off-screen on
+        each step -- and a plain casing), then everything comes back."""
+        if getattr(self, "_edge_drag", False):
+            self._freeze_pages()
+        timer = getattr(self, "_live_resize_timer", None)
+        if timer is None:
+            timer = self._live_resize_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(300)
+            timer.timeout.connect(self._live_resize_done)
+        if not self.monitor_frame.live_resize:
+            self.monitor_frame.live_resize = True
+            for effect in tuple(getattr(self, "_crt_text_chroma_effects", {}).values()):
+                try:
+                    effect.setEnabled(False)
+                except RuntimeError:          # its widget is gone
+                    pass
+        timer.start()
+
+    def _live_resize_done(self):
+        if getattr(self, "_edge_drag", False) and self._left_button_down():
+            self._live_resize_timer.start()      # still holding the edge: not the end yet
+            return
+        self._edge_drag = False
+        self._thaw_pages()
+        self.monitor_frame.live_resize = False
+        for effect in tuple(getattr(self, "_crt_text_chroma_effects", {}).values()):
+            try:
+                effect.setEnabled(True)
+            except RuntimeError:          # its widget is gone
+                pass
+        self.monitor_frame.update()
+
+    def _update_window_mask(self):
+        """Rounded corners of the CRT monitor casing (normal window only)."""
+        frame = getattr(self, "monitor_frame", None)
+        if frame is None or not frame.monitor or self.isMaximized() or self.isFullScreen():
+            if not self.mask().isEmpty():
+                self.clearMask()
+            return
+        radius = frame._corner_radius()
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(self.rect()), radius, radius)
+        self.setMask(QRegion(path.toFillPolygon().toPolygon()))
+
+    def _queue_crt_overlays(self):
+        """One overlay re-layout per batch of resize events (a drag sends
+        dozens; each used to queue its own)."""
+        if self._overlays_pending:
+            return
+        self._overlays_pending = True
+
+        def run():
+            self._overlays_pending = False
+            self._position_crt_overlays()
+
+        QTimer.singleShot(0, self, run)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -3082,7 +3335,7 @@ class MainWindow(QMainWindow):
         self.overview_notifications.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.overview_notifications.setItemDelegate(
             NotificationDelegate(lambda: self.themes.get(self._current_theme, THEMES["Classic Green"]),
-                                 self.overview_notifications))
+                                 self.overview_notifications, avatar=self._notification_avatar))
         self.overview_notifications.itemDoubleClicked.connect(
             lambda _item: self.nav.setCurrentRow(6)
         )
@@ -3510,6 +3763,7 @@ class MainWindow(QMainWindow):
         self.conversation_list.setObjectName("messengerContactList")
         self.conversation_list.currentRowChanged.connect(self.open_conversation)
         self.conversation_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.conversation_list.setIconSize(QSize(34, 34))           # everyone's picture
         self.conversation_list.verticalScrollBar().setSingleStep(18)
         self._contact_scroller = SmoothScroller(self.conversation_list, step=90)
         contact_layout.addWidget(self.conversation_list, 1)
@@ -4547,11 +4801,258 @@ class MainWindow(QMainWindow):
 
         self._run(lambda: _plain(self.db.get_user(user_id)), linked, "CHECKING DISCORD LINK", quiet=True)
 
+    # ----------------------------------------------- profile pictures
+    def _absorb_pictures(self, user_ids):
+        """(database worker) Download the pictures of these users that
+        changed since the last look. Never breaks the load it rides on."""
+        try:
+            return self._avatars.absorb(self.operations.profile_pictures(user_ids, self._avatars.known()))
+        except Exception:                                    # noqa: BLE001 (a picture is never worth an error)
+            return False
+
+    def _avatar(self, user_id, name, size, ring=None):
+        dpr = self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else 1.0
+        return self._avatars.pixmap(user_id, name, size, ring, dpr)
+
+    def _own_name(self):
+        return str(self.user.get("display_name") or self.user.get("username") or "?")
+
+    def _show_own_picture(self):
+        preview = getattr(self, "profile_picture_preview", None)
+        if preview is None:
+            return
+        user_id = int(self.user["id"])
+        preview.setPixmap(self._avatar(user_id, self._own_name(), 84, "#54f5a1"))
+        self.remove_picture_button.setEnabled(self._avatars.image(user_id) is not None)
+
+    def choose_profile_picture(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Profile picture", "", "Pictures (*.png *.jpg *.jpeg *.bmp *.gif *.webp)")
+        if not path:
+            return
+        image = QImage(path)
+        if image.isNull():
+            QMessageBox.warning(self, "Profile picture",
+                                "That file is not a picture LSH can read (PNG, JPEG, BMP, GIF, WEBP).")
+            return
+        if max(image.width(), image.height()) > 2000:            # (a huge photo: smooth to move around)
+            image = image.scaled(2000, 2000, Qt.AspectRatioMode.KeepAspectRatio,
+                                 Qt.TransformationMode.SmoothTransformation)
+        # Fit it under the circle first (move / zoom), like Discord.
+        crop = CropDialog(image, self)
+        if crop.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            data = prepare_picture(crop.picture())
+        except ValueError as exc:
+            QMessageBox.warning(self, "Profile picture", str(exc))
+            return
+        user_id = int(self.user["id"])
+
+        def saved(version):
+            self._avatars.put(user_id, version, data)
+            self._refresh_avatar_views()
+            self._load_picture_history()
+            self.app_status_bar.showMessage("PROFILE PICTURE SAVED // everyone sees it in the messenger", 5000)
+
+        self._run(lambda: self.operations.set_profile_picture(user_id, data), saved, "SAVING PROFILE PICTURE")
+
+    # 10.17: your previous pictures (click one to use it again).
+    def _load_picture_history(self):
+        if getattr(self, "picture_history_layout", None) is None:
+            return
+        user_id = int(self.user["id"])
+        self._run(lambda: self.operations.profile_picture_history(user_id), self._show_picture_history,
+                  "LOADING YOUR PICTURES", quiet=True)
+
+    def _show_picture_history(self, history):
+        self._clear_layout(self.picture_history_layout)
+        history = list(history or [])
+        self.picture_history_title.setVisible(bool(history))
+        for entry in history:
+            image = QImage.fromData(base64.b64decode(entry["image_b64"] or ""))
+            button = QToolButton()
+            button.setIcon(QIcon(round_avatar(image, self._own_name(), 44,
+                                              "#54f5a1" if entry.get("current") else None)))
+            button.setIconSize(QSize(44, 44))
+            button.setAutoRaise(True)
+            button.setToolTip(("YOUR PICTURE NOW" if entry.get("current") else "Click: use this picture again")
+                              + f"\n{self._message_time(entry.get('created_at'))} · right-click: forget it")
+            button.clicked.connect(lambda _c=False, item=entry: self._use_old_picture(item))
+            button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            button.customContextMenuRequested.connect(
+                lambda _pos, item=entry, widget=button: self._old_picture_menu(item, widget))
+            self.picture_history_layout.addWidget(button)
+
+    def _use_old_picture(self, entry):
+        if entry.get("current"):
+            return
+        user_id = int(self.user["id"])
+
+        def used(result):
+            version, data = result
+            self._avatars.put(user_id, version, data)
+            self._refresh_avatar_views()
+            self._load_picture_history()
+            self.app_status_bar.showMessage("PROFILE PICTURE // an old one is back", 5000)
+
+        self._run(lambda: self.operations.use_old_profile_picture(user_id, entry["id"]), used,
+                  "USING AN OLD PICTURE")
+
+    def _old_picture_menu(self, entry, widget):
+        menu = QMenu(self)
+        use = menu.addAction("Use this picture", lambda: self._use_old_picture(entry))
+        use.setEnabled(not entry.get("current"))
+        user_id = int(self.user["id"])
+        menu.addAction("Forget it (remove from the history)", lambda: self._run(
+            lambda: self.operations.delete_old_profile_picture(user_id, entry["id"]),
+            lambda _result: self._load_picture_history(), "FORGETTING A PICTURE"))
+        menu.exec(widget.mapToGlobal(widget.rect().bottomLeft()))
+
+    def remove_profile_picture(self):
+        user_id = int(self.user["id"])
+
+        def removed(version):
+            self._avatars.put(user_id, version, "")
+            self._refresh_avatar_views()
+            self.app_status_bar.showMessage("PROFILE PICTURE REMOVED // your initials show", 5000)
+
+        self._run(lambda: self.operations.remove_profile_picture(user_id), removed, "REMOVING PROFILE PICTURE")
+
+    def _set_flag_preference(self, key, value, apply):
+        """An on / off preference: used at once, saved for next time."""
+        apply()
+        self._display_preferences[key] = bool(value)
+        try:
+            save_app_preferences(**{key: bool(value)})
+        except (OSError, ValueError) as exc:
+            self.app_status_bar.showMessage(f"Preference not saved: {exc}", 5000)
+
+    def _set_message_popups(self, value):
+        self._display_preferences["message_popups"] = bool(value)
+        try:
+            save_app_preferences(message_popups=bool(value))
+        except (OSError, ValueError) as exc:
+            self.app_status_bar.showMessage(f"Preference not saved: {exc}", 5000)
+
+    def _refresh_avatar_views(self):
+        """A picture changed (or arrived): redraw everywhere it shows."""
+        self._show_own_picture()
+        if hasattr(self, "conversation_list"):
+            rows = {int(row["id"]): row for row in getattr(self, "_conversation_rows", [])}
+            for index in range(self.conversation_list.count()):
+                item = self.conversation_list.item(index)
+                row = rows.get(int(item.data(Qt.ItemDataRole.UserRole)))
+                if row:
+                    item.setIcon(QIcon(self._conversation_avatar(row)))
+            if self._selected_conversation is not None:
+                self._set_chat_header(self._selected_conversation)
+        for label, user_id, name in list(getattr(self, "_bubble_avatars", [])):
+            try:
+                label.setPixmap(self._avatar(user_id, name, 30))
+            except RuntimeError:                              # its chat was closed meanwhile
+                pass
+        for widget in (getattr(self, "notification_list", None), getattr(self, "overview_notifications", None)):
+            if widget is not None:
+                widget.viewport().update()
+        if hasattr(self, "notification_list") and self.notification_list.currentRow() >= 0:
+            self._show_notification_detail(self.notification_list.currentRow())
+
+    def _conversation_avatar(self, row, size=34):
+        """A DM: the other person's picture (green ring = online). A group /
+        squad: its initials."""
+        if row.get("conversation_type") == "DM" and row.get("dm_user_id") is not None:
+            online = int(row["dm_user_id"]) in getattr(self, "_online_user_ids", set())
+            return self._avatar(int(row["dm_user_id"]), row.get("dm_name") or "?", size,
+                                "#54f5a1" if online else None)
+        return self._avatar(None, self._conversation_name(row), size)
+
+    def _notification_avatar(self, note, size):
+        """A message's notification: its sender's picture."""
+        if not note or note.get("actor_id") is None:
+            return None
+        return self._avatar(int(note["actor_id"]), note.get("actor_name") or "?", size)
+
+    def _maybe_message_toast(self):
+        """WhatsApp-like: a new message pops up with the sender's picture
+        (unless you're reading the messenger, or turned it off)."""
+        rows = list(getattr(self, "_notification_rows", []))
+        newest = max((int(note["id"]) for note in rows), default=0)
+        seen = getattr(self, "_toast_seen_id", None)
+        self._toast_seen_id = max(newest, seen or 0)
+        if seen is None:
+            return                                   # first look after login: what was there, not new
+        fresh = [note for note in rows if int(note["id"]) > seen and not note.get("read_at")
+                 and str(note.get("category") or "").upper() in ("MESSAGE", "SQUAD")]
+        if not fresh:
+            return
+        if not self.isActiveWindow():
+            QApplication.alert(self, 0)                     # the taskbar button flashes
+        if not self._display_preferences.get("message_popups", True):
+            return
+        if self.nav.currentRow() == 4 and self.isActiveWindow():
+            return                                   # already in the messenger
+        note = max(fresh, key=lambda item: int(item["id"]))
+        title = str(note.get("actor_name") or note.get("title") or "New message")
+        if len(fresh) > 1:
+            title += f"  (+{len(fresh) - 1} more)"
+        picture = (self._notification_avatar(note, 46)
+                   or self._avatar(None, title, 46))
+        toast = getattr(self, "_message_toast", None)
+        if toast is None:
+            toast = self._message_toast = MessageToast(self)
+            toast.clicked.connect(lambda: self.nav.setCurrentRow(4))
+        toast.show_message(picture, title, note.get("body") or note.get("title"))
+
     def _preferences_page(self):
         page, layout = self._page(
             "PREFERENCES",
             "Choose your visual theme and tune the full-window CRT display.",
         )
+        # Your profile picture: everyone sees it in the messenger and on
+        # your messages' notifications (like WhatsApp).
+        picture_box = QFrame()
+        picture_box.setObjectName("settingsPanel")
+        picture_layout = QHBoxLayout(picture_box)
+        self.profile_picture_preview = QLabel()
+        self.profile_picture_preview.setObjectName("profilePicturePreview")
+        self.profile_picture_preview.setFixedSize(84, 84)
+        picture_layout.addWidget(self.profile_picture_preview, 0, Qt.AlignmentFlag.AlignTop)
+        picture_text = QVBoxLayout()
+        picture_text.addWidget(QLabel("PROFILE PICTURE"))
+        picture_hint = QLabel("Shown next to your name in the messenger and on the notifications of your "
+                              "messages. Without one, your initials show.")
+        picture_hint.setObjectName("muted")
+        picture_hint.setWordWrap(True)
+        picture_text.addWidget(picture_hint)
+        picture_buttons = QHBoxLayout()
+        choose_picture = QPushButton("CHOOSE PICTURE…")
+        choose_picture.setToolTip("PNG, JPEG, BMP, GIF or WEBP: the middle square is used")
+        choose_picture.clicked.connect(self.choose_profile_picture)
+        picture_buttons.addWidget(choose_picture)
+        self.remove_picture_button = QPushButton("REMOVE")
+        self.remove_picture_button.clicked.connect(self.remove_profile_picture)
+        picture_buttons.addWidget(self.remove_picture_button)
+        picture_buttons.addStretch(1)
+        picture_text.addLayout(picture_buttons)
+        self.message_popups_box = QCheckBox("Pop-up with the sender's picture when a message arrives")
+        self.message_popups_box.setChecked(bool(self._display_preferences.get("message_popups", True)))
+        self.message_popups_box.toggled.connect(self._set_message_popups)
+        picture_text.addWidget(self.message_popups_box)
+        self.picture_history_title = QLabel("PREVIOUS PICTURES  ·  click one to use it again")
+        self.picture_history_title.setObjectName("muted")
+        self.picture_history_title.hide()
+        picture_text.addWidget(self.picture_history_title)
+        history_row = QWidget()
+        self.picture_history_layout = QHBoxLayout(history_row)
+        self.picture_history_layout.setContentsMargins(0, 0, 0, 0)
+        self.picture_history_layout.setSpacing(4)
+        self.picture_history_layout.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        picture_text.addWidget(history_row)
+        picture_layout.addLayout(picture_text, 1)
+        layout.addWidget(picture_box)
+        self._show_own_picture()
+        QTimer.singleShot(0, self._load_picture_history)
         discord_box = QFrame()
         discord_box.setObjectName("settingsPanel")
         discord_layout = QVBoxLayout(discord_box)
@@ -4621,6 +5122,25 @@ class MainWindow(QMainWindow):
             max(0, self.map_wheel_selector.findData(BattleBoard.wheel_mode)))
         self.map_wheel_selector.currentIndexChanged.connect(self._set_map_wheel)
         wheel_layout.addWidget(self.map_wheel_selector)
+        self.confirm_attack_box = QCheckBox("Ask \"are you sure?\" after clicking an attack's target")
+        self.confirm_attack_box.setToolTip("On: clicking a target on the battle map asks before rolling. "
+                                           "Off: the click rolls at once.")
+        self.confirm_attack_box.setChecked(bool(self._display_preferences.get("confirm_attack", False)))
+        self.confirm_attack_box.toggled.connect(self._set_confirm_attack)
+        wheel_layout.addWidget(self.confirm_attack_box)
+        self.battle_animations_box = QCheckBox("Battle map animations (attacks fly, hits shake, numbers float)")
+        self.battle_animations_box.setChecked(BoardFx.enabled)
+        self.battle_animations_box.toggled.connect(
+            lambda value: self._set_flag_preference("battle_animations", value, lambda: setattr(BoardFx, "enabled",
+                                                                                                bool(value))))
+        wheel_layout.addWidget(self.battle_animations_box)
+        self.smooth_scroll_box = QCheckBox("Smooth scrolling (the mouse wheel glides lists and pages)")
+        self.smooth_scroll_box.setChecked(smooth_scroll.install(QApplication.instance()).enabled)
+        self.smooth_scroll_box.toggled.connect(
+            lambda value: self._set_flag_preference(
+                "smooth_scroll", value,
+                lambda: setattr(smooth_scroll.install(QApplication.instance()), "enabled", bool(value))))
+        wheel_layout.addWidget(self.smooth_scroll_box)
         layout.addWidget(wheel_box)
 
         crt_box = QFrame()
@@ -4931,6 +5451,10 @@ class MainWindow(QMainWindow):
         banner.addLayout(banner_text, 1)
         fit = QPushButton("FIT MAP")
         banner.addWidget(fit, 0, Qt.AlignmentFlag.AlignTop)
+        log_button = QPushButton("📜 LOG")
+        log_button.setToolTip("Everything that happened in this battle")
+        log_button.clicked.connect(self._open_battle_log)
+        banner.addWidget(log_button, 0, Qt.AlignmentFlag.AlignTop)
         layout.addWidget(self.battle_banner)
 
         # GM: sessions toolbar.
@@ -4948,6 +5472,7 @@ class MainWindow(QMainWindow):
             ("BACKGROUND", self._battle_background_menu),
             ("FOG OF WAR", self._battle_fog_menu),
             ("CONDITIONS", self._condition_types_dialog),
+            ("TERRAINS", self._terrain_types_dialog),
             ("DELETE SESSION", self.delete_session),
         ):
             button = QPushButton(text)
@@ -4981,13 +5506,35 @@ class MainWindow(QMainWindow):
         self.session_buttons["missing"].setToolTip("Roll 1d20 for every player who has not rolled yet")
         self.session_brush = QComboBox()
         for label, value in (
-            ("MOVE PINS", None), ("PAINT WALL", "WALL"), ("PAINT COVER", "COVER"),
-            ("PAINT WATER", "WATER"), ("PAINT HAZARD", "HAZARD"), ("ERASE TILES", "FLOOR"),
+            ("MOVE PINS", None), ("PAINT WALL", "WALL"), ("PAINT HALF COVER", "COVER"),
+            ("PAINT WATER", "WATER"), ("PAINT HAZARD", "HAZARD"), ("PLACE DOOR", "PLACE_DOOR"),
+            ("ERASE TILES", "FLOOR"),
             ("REVEAL FOG", "FOG_REVEAL"), ("COVER WITH FOG", "FOG_COVER"),
         ):
             self.session_brush.addItem(label, value)
+        self._brush_base = self.session_brush.count()
+        self.session_brush.setItemData(2, "HALF COVER (a fence, crates): attacks go through it, but a straight shot "
+                                          "across it rolls its ACERTO twice and keeps the worse",
+                                       Qt.ItemDataRole.ToolTipRole)
         _hide_unless(self.session_brush, admin)
         bar.addWidget(self.session_brush)
+        # 10.17: a door of 1-6 cells, sideways or downwards; right-click it to open / close.
+        self.door_size = QSpinBox()
+        self.door_size.setRange(1, 6)
+        self.door_size.setValue(2)
+        self.door_size.setPrefix("DOOR ")
+        self.door_size.setSuffix(" cell(s)")
+        self.door_size.setToolTip("PLACE DOOR: how many cells long the door is")
+        self.door_vertical = QComboBox()
+        self.door_vertical.addItem("→ sideways", False)
+        self.door_vertical.addItem("↓ downwards", True)
+        self.door_vertical.setToolTip("PLACE DOOR: it goes from the clicked cell to the right, or down")
+        for widget in (self.door_size, self.door_vertical):
+            widget.setVisible(False)
+            bar.addWidget(widget)
+        self.session_brush.currentIndexChanged.connect(
+            lambda _index: [widget.setVisible(admin and self.session_brush.currentData() == "PLACE_DOOR")
+                            for widget in (self.door_size, self.door_vertical)])
         _hide_unless(self.session_controls, admin)
         layout.addWidget(self.session_controls)
 
@@ -4996,13 +5543,21 @@ class MainWindow(QMainWindow):
         self.battle_board = BattleBoard()
         fit.clicked.connect(self.battle_board.fit)
         self.session_brush.currentIndexChanged.connect(
-            lambda _index: setattr(self.battle_board, "brush", self.session_brush.currentData())
+            lambda _index: (setattr(self.battle_board, "brush", self.session_brush.currentData()),
+                            self.battle_board.show_brush_ghost(None))
         )
+        # 10.21: the brush preview draws the whole door (its size / direction).
+        door_shape = lambda *_a: setattr(self.battle_board, "door_shape",  # noqa: E731
+                                         (self.door_size.value(), bool(self.door_vertical.currentData())))
+        self.door_size.valueChanged.connect(door_shape)
+        self.door_vertical.currentIndexChanged.connect(door_shape)
+        door_shape()
         self.battle_board.pinSelected.connect(self._show_battle_pin)
         self.battle_board.pinMoved.connect(self._battle_pin_moved)
         self.battle_board.moveRequested.connect(self._battle_pin_moved)
         self.battle_board.tilesPainted.connect(self._battle_tiles_painted)
         self.battle_board.pinContextRequested.connect(self._battle_pin_menu)
+        self.battle_board.pinDoubleClicked.connect(self._open_pin_window)
         self.battle_board.moveRejected.connect(self._battle_move_rejected)
         split.addWidget(self.battle_board)
 
@@ -5010,7 +5565,7 @@ class MainWindow(QMainWindow):
         side_layout = QVBoxLayout(side_panel)
         side_layout.setContentsMargins(0, 0, 0, 0)
         side_layout.setSpacing(8)
-        side_panel.setMinimumWidth(280)
+        side_panel.setMinimumWidth(270)
 
         # GM: players' damage rolls waiting for ACCEPT / DENY.
         self.battle_requests_box = QFrame()
@@ -5029,6 +5584,83 @@ class MainWindow(QMainWindow):
         self.battle_requests_box.hide()
         side_layout.addWidget(self.battle_requests_box)
         self._seen_request_ids = set()
+
+        # GM: COMMAND -- act with any pin (the GM has no character of their
+        # own): pick it on the map or in the list (or follow the turn), then
+        # pick an attack and click the target. A pin without a ficha uses
+        # attacks the GM saves on it.
+        self.battle_cmd_box = QFrame()
+        self.battle_cmd_box.setObjectName("battleMeBox")
+        command = QVBoxLayout(self.battle_cmd_box)
+        command.setContentsMargins(12, 10, 12, 10)
+        command.setSpacing(6)
+        command_head = QHBoxLayout()
+        command_title = QLabel("⚔ COMMAND")
+        command_title.setObjectName("battleMeName")
+        command_head.addWidget(command_title)
+        self.battle_cmd_follow = QCheckBox("Follow the turn")
+        self.battle_cmd_follow.setChecked(True)
+        self.battle_cmd_follow.setToolTip("When an enemy's or ally's turn starts, command it")
+        command_head.addStretch(1)
+        command_head.addWidget(self.battle_cmd_follow)
+        command.addLayout(command_head)
+        self.battle_cmd_pick = QComboBox()
+        self.battle_cmd_pick.setToolTip("The pin you act with (or click it on the map)")
+        self.battle_cmd_pick.activated.connect(self._command_picked)
+        command.addWidget(self.battle_cmd_pick)
+        self.battle_cmd_card = QLabel("Click a pin on the map to command it.")
+        self.battle_cmd_card.setWordWrap(True)
+        self.battle_cmd_card.setTextFormat(Qt.TextFormat.RichText)
+        command.addWidget(self.battle_cmd_card)
+        self.battle_cmd_hp = QWidget()
+        hp_quick = FlowLayout(self.battle_cmd_hp, spacing=3)       # wraps instead of being cut off
+        hp_label = QLabel("HP")
+        hp_label.setObjectName("muted")
+        hp_quick.addWidget(hp_label)
+        for delta in (-10, -5, -1, 1, 5, 10):
+            button = QPushButton(f"{delta:+d}")
+            button.setObjectName("vitalButton")
+            button.clicked.connect(lambda _c=False, value=delta: self._battle_quick_hp(value))
+            hp_quick.addWidget(button)
+        command.addWidget(self.battle_cmd_hp)
+        self.battle_cmd_rolls, self._update_cmd_rolls = self._build_roll_bar(
+            lambda: self.battle_board.selected_pin
+        )
+        command.addWidget(self.battle_cmd_rolls)
+        self.battle_cmd_attacks = QWidget()
+        attacks_layout = QVBoxLayout(self.battle_cmd_attacks)
+        attacks_layout.setContentsMargins(0, 0, 0, 0)
+        attacks_layout.setSpacing(4)
+        attacks_title = QLabel("ATTACKS — pick one, then click the target on the map")
+        attacks_title.setObjectName("muted")
+        attacks_title.setWordWrap(True)
+        attacks_layout.addWidget(attacks_title)
+        self.battle_cmd_attack_list = QWidget()
+        self.battle_cmd_attack_layout = QVBoxLayout(self.battle_cmd_attack_list)
+        self.battle_cmd_attack_layout.setContentsMargins(0, 0, 0, 0)
+        self.battle_cmd_attack_layout.setSpacing(3)
+        attacks_layout.addWidget(self.battle_cmd_attack_list)
+        new_attack = QPushButton("+ NEW ATTACK")
+        new_attack.setToolTip("Save an attack on this pin: name, ACERTO, DANO, type and an optional shape")
+        new_attack.clicked.connect(lambda _c=False: self._edit_npc_attack(None))
+        attacks_layout.addWidget(new_attack)
+        self.battle_cmd_aim_info = QLabel("")
+        self.battle_cmd_aim_info.setWordWrap(True)
+        self.battle_cmd_aim_info.setObjectName("muted")
+        attacks_layout.addWidget(self.battle_cmd_aim_info)
+        command.addWidget(self.battle_cmd_attacks)
+        command_turn = QPushButton("⏭  NEXT TURN")
+        command_turn.clicked.connect(self.next_battle_turn)
+        command.addWidget(command_turn)
+        self.battle_cmd_next = command_turn
+        self.battle_cmd_box.hide()
+        side_layout.addWidget(self.battle_cmd_box)
+        self._npc_aim = None                 # {"pin": id, "attack": saved attack} while aiming one
+        self._cmd_last_turn = None
+        self._cmd_pick_signature = None
+        self.battle_board.attackRequested.connect(self._npc_fire)
+        self.battle_board.targetingCancelled.connect(self._npc_cancelled)
+        self.battle_board.aimChanged.connect(self._npc_aim_preview)
 
         # Player: attacks on your pin waiting for your reaction (10.13).
         self.battle_react_box = QFrame()
@@ -5097,6 +5729,28 @@ class MainWindow(QMainWindow):
         self.battle_use_perk.clicked.connect(self.use_my_perk)
         self.battle_use_perk.hide()
         me.addWidget(self.battle_use_perk)
+        # 10.16: perks the player uses without the GM.
+        self.battle_dash = QPushButton("🏃  CORRER (STANDARD ACTION: MOVE AGAIN)")
+        self.battle_dash.setObjectName("vitalButton")
+        self.battle_dash.setToolTip("Spend your standard action on moving: all your blocks once more this turn "
+                                    "(no attack then).")
+        self.battle_dash.clicked.connect(self.run_my_pin)
+        self.battle_dash.hide()
+        me.addWidget(self.battle_dash)
+        self.battle_aura = QPushButton("🌿  AURA: OFF")
+        self.battle_aura.setObjectName("vitalButton")
+        self.battle_aura.setCheckable(True)
+        self.battle_aura.setToolTip("Aura de Regeneração: a free action. While ON, allies up to 2 blocks away heal "
+                                    "at their turn start, and it costs you 1d3 FV at the start of each of your turns.")
+        self.battle_aura.clicked.connect(self.toggle_my_aura)
+        self.battle_aura.hide()
+        me.addWidget(self.battle_aura)
+        self.battle_reforco = QPushButton("🦴  REFORÇO ÓSSEO")
+        self.battle_reforco.setObjectName("vitalButton")
+        self.battle_reforco.setToolTip("Reforço Ósseo (1x per battle): undo up to 3 × VIGOR of the last hit you took")
+        self.battle_reforco.clicked.connect(self.use_my_reforco)
+        self.battle_reforco.hide()
+        me.addWidget(self.battle_reforco)
         self.battle_me_rolls, self._update_me_rolls = self._build_roll_bar(
             lambda: (self._own_battle_pin() or {}).get("id")
         )
@@ -5104,15 +5758,29 @@ class MainWindow(QMainWindow):
         self.battle_me_box.hide()
         side_layout.addWidget(self.battle_me_box)
 
-        side = QTabWidget()
-        side.setObjectName("mapSideTabs")
+        # TURN ORDER: a panel floating over the map (drag it, fold it).
         self.turn_order_list = QListWidget()
         self.turn_order_list.setWordWrap(True)
+        self.turn_order_list.setFrameShape(QFrame.Shape.NoFrame)
+        self.turn_order_list.setStyleSheet("QListWidget { background: transparent; border: 0; }"
+                                           " QListWidget::item { border: 0; padding: 0; }"
+                                           " QListWidget::item:selected { background: transparent; }")
+        self.turn_order_list.setSpacing(2)
         self.turn_order_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.turn_order_list.setToolTip("Click: find the pin · double-click: its details")
         self.turn_order_list.itemClicked.connect(
             lambda item: self._focus_battle_pin(item.data(Qt.ItemDataRole.UserRole))
         )
-        side.addTab(self.turn_order_list, "TURN ORDER")
+        self.turn_order_list.itemDoubleClicked.connect(
+            lambda item: self._open_pin_window(item.data(Qt.ItemDataRole.UserRole))
+        )
+        self.turn_order_panel = FloatingPanel("TURN ORDER", self.turn_order_list, self.battle_board, width=250)
+        self._turn_pulse = TurnPulse(self)
+        self.turn_order_panel.set_fraction(self._display_preferences.get("turn_panel_x", 1.0),
+                                           self._display_preferences.get("turn_panel_y", 0.0))
+        self.turn_order_panel.set_collapsed(self._display_preferences.get("turn_panel_collapsed", False),
+                                            notify=False)
+        self.turn_order_panel.stateChanged.connect(self._save_turn_panel_state)
         pin_scroll = QScrollArea()
         pin_scroll.setWidgetResizable(True)
         pin_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -5127,34 +5795,6 @@ class MainWindow(QMainWindow):
         )
         self.battle_pin_rolls.hide()
         pin_layout.addWidget(self.battle_pin_rolls)
-        # GM: a pin without a ficha attacks with rolls the GM types (10.13).
-        self.battle_npc_attack = QWidget()
-        npc = QGridLayout(self.battle_npc_attack)
-        npc.setContentsMargins(0, 4, 0, 4)
-        npc.setHorizontalSpacing(4)
-        title = QLabel("⚔ NPC ATTACK — type its rolls")
-        title.setObjectName("muted")
-        npc.addWidget(title, 0, 0, 1, 2)
-        self.battle_npc_label = QLineEdit()
-        self.battle_npc_label.setPlaceholderText("Name (Garra, Tiro...)")
-        self.battle_npc_label.setMaxLength(30)
-        npc.addWidget(self.battle_npc_label, 1, 0, 1, 2)
-        self.battle_npc_acerto = QLineEdit()
-        self.battle_npc_acerto.setPlaceholderText("ACERTO: 1d20+3")
-        self.battle_npc_acerto.setToolTip("To hit: the target reacts against it (blank = 1d20)")
-        npc.addWidget(self.battle_npc_acerto, 2, 0)
-        self.battle_npc_dano = QLineEdit()
-        self.battle_npc_dano.setPlaceholderText("DANO: 2d6+1")
-        self.battle_npc_dano.setToolTip("Damage: a roll or a number")
-        npc.addWidget(self.battle_npc_dano, 2, 1)
-        self.battle_npc_target = QComboBox()
-        self.battle_npc_target.setToolTip("Who it attacks")
-        npc.addWidget(self.battle_npc_target, 3, 0)
-        npc_go = QPushButton("ATTACK")
-        npc_go.clicked.connect(self._npc_attack)
-        npc.addWidget(npc_go, 3, 1)
-        self.battle_npc_attack.hide()
-        pin_layout.addWidget(self.battle_npc_attack)
         self.battle_pin_controls = QWidget()
         controls = QVBoxLayout(self.battle_pin_controls)
         controls.setContentsMargins(0, 0, 0, 0)
@@ -5240,6 +5880,15 @@ class MainWindow(QMainWindow):
         condition_button.clicked.connect(self._add_battle_condition)
         add_condition.addWidget(condition_button)
         controls.addLayout(add_condition)
+        # 10.17: where it came from: someone on the map (their poison counts for Contágio / Necrose)
+        # or the GM's own words (a trap, gas, an item).
+        self.battle_condition_origin = QComboBox()
+        self.battle_condition_origin.setEditable(True)
+        self.battle_condition_origin.addItem("", None)
+        self.battle_condition_origin.lineEdit().setPlaceholderText("FROM: pick someone, or type (gás, armadilha...)")
+        self.battle_condition_origin.setToolTip(
+            "The condition's origin: someone on the map, or type your own (a trap, gas, an item). Optional.")
+        controls.addWidget(self.battle_condition_origin)
         pin_buttons = QHBoxLayout()
         save_pin = QPushButton("SAVE PIN")
         save_pin.clicked.connect(self._save_battle_pin)
@@ -5252,13 +5901,34 @@ class MainWindow(QMainWindow):
         pin_layout.addWidget(self.battle_pin_controls)
         pin_layout.addStretch(1)
         pin_scroll.setWidget(pin_page)
-        side.addTab(pin_scroll, "PIN")
+        # The PIN details: a window of their own (double-click a pin).
+        self._pin_window = QDialog(self)
+        self._pin_window.setWindowTitle("Pin")
+        self._pin_window.setWindowFlag(Qt.WindowType.Tool)
+        pin_window_layout = QVBoxLayout(self._pin_window)
+        pin_window_layout.setContentsMargins(8, 8, 8, 8)
+        pin_window_layout.addWidget(pin_scroll)
+        self._pin_window.resize(340, 560)
         self.battle_log = QListWidget()
         self.battle_log.setWordWrap(True)
-        side.addTab(self.battle_log, "LOG")
-        self.session_side_tabs = side
-        side_layout.addWidget(side, 1)
-        split.addWidget(side_panel)
+        # The LOG: a window of its own (📜 LOG in the banner).
+        self._log_window = QDialog(self)
+        self._log_window.setWindowTitle("Battle log")
+        self._log_window.setWindowFlag(Qt.WindowType.Tool)
+        log_window_layout = QVBoxLayout(self._log_window)
+        log_window_layout.setContentsMargins(8, 8, 8, 8)
+        log_window_layout.addWidget(self.battle_log)
+        self._log_window.resize(460, 520)
+        side_layout.addStretch(1)
+        # The action boxes scroll instead of being cut off.
+        side_scroll = QScrollArea()
+        side_scroll.setWidget(side_panel)
+        side_scroll.setWidgetResizable(True)
+        side_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        side_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        side_scroll.setMinimumWidth(286)
+        self.battle_side_scroll = side_scroll
+        split.addWidget(side_scroll)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 1)
         split.setSizes([900, 340])
@@ -5267,7 +5937,7 @@ class MainWindow(QMainWindow):
         self._battle_version = None
         return page
 
-    def _build_roll_bar(self, pin_getter):
+    def _build_roll_bar(self, pin_getter):  # noqa: C901 (one widget, its closures)
         """Ficha dice buttons (VIGOR / TÉCNICA / MENTE / NÚCLEO, custom dice,
         plain d20) for the pin ``pin_getter()`` returns."""
         box = QWidget()
@@ -5286,14 +5956,21 @@ class MainWindow(QMainWindow):
         layout.addLayout(grid)
         custom_row = QHBoxLayout()
         custom = QComboBox()
-        custom.setToolTip("The ficha's custom dice (!dados add). An attack (⌖) is aimed on the map: "
-                          "choose it, point at the map and click a blue tile.")
+        custom.setToolTip("The ficha's custom dice (!dados add). In battle: choose one, then click the "
+                          "target on the map (an attack ⌖ aims its shape; any other die, someone).")
         custom_row.addWidget(custom, 1)
         roll_custom = QPushButton("ROLL")
         current = {"pin": None, "armed": True}
 
         def chosen_attack():
             return ((current["pin"] or {}).get("attacks") or {}).get(custom.currentData())
+
+        def aim_spec():
+            """What the chosen die aims on the map: its attack shape, or (a
+            die without one) a click on someone, any distance."""
+            if not custom.currentData():
+                return None
+            return chosen_attack() or PICK_SOMEONE
 
         def is_live():
             return (self._battle_state or {}).get("session", {}).get("status") == "BATTLE"
@@ -5304,7 +5981,7 @@ class MainWindow(QMainWindow):
 
         def sync_board():
             """Targeting mode on the map for the chosen attack (if armed)."""
-            pin, attack = current["pin"], chosen_attack()
+            pin, attack = current["pin"], aim_spec()
             board = self.battle_board
             if pin and attack and is_live() and current["armed"] and box.isVisible():
                 if not targeting_here() or board.attack[1] != clean_attack(attack):
@@ -5314,10 +5991,11 @@ class MainWindow(QMainWindow):
             if attack and is_live():
                 roll_custom.setText("✕ CANCEL" if targeting_here() else "🎯 AIM")
                 roll_custom.setToolTip("Leave targeting mode (Esc / right-click on the map)" if targeting_here()
-                                       else "Aim this attack on the map")
+                                       else "Choose the target on the map")
             else:
                 roll_custom.setText("ROLL")
                 roll_custom.setToolTip("")
+            just_roll.setVisible(bool(attack) and is_live() and not chosen_attack())
             legend.setVisible(targeting_here())
             show_area()
 
@@ -5325,7 +6003,7 @@ class MainWindow(QMainWindow):
             key = custom.currentData()
             if not key:
                 return
-            if chosen_attack() and is_live():
+            if aim_spec() and is_live():
                 current["armed"] = not targeting_here()
                 sync_board()
                 if current["armed"]:
@@ -5340,12 +6018,28 @@ class MainWindow(QMainWindow):
             key = custom.currentData()
             if not key:
                 return
-            current["armed"] = False      # one cast, then targeting ends
-            self._battle_roll(pin_getter(), key, result, area=True, aim=(x, y))
+            label = custom.currentText().split("  ")[0].strip() or key
+            if chosen_attack():
+                shot = self.battle_board.preview()
+                names = [other["name"] for other in (shot or {}).get("hits") or []] if shot and shot["ok"] else []
+                if not self._confirm_attack(label, names):
+                    return                    # still aiming: click another target
+                current["armed"] = False      # one cast, then targeting ends
+                self._battle_roll(pin_getter(), key, result, area=True, aim=(x, y))
+            else:
+                caster = current["pin"] or {}
+                picked = [other for other in self.battle_board.engine_board().pins_at((x, y))
+                          if other["id"] != caster.get("id") and other.get("state") != "DEFEATED"]
+                if not picked:
+                    return
+                if not self._confirm_attack(label, [picked[0]["name"]]):
+                    return
+                current["armed"] = False
+                self._battle_roll(pin_getter(), key, result, picked[0]["id"])
             sync_board()
 
         def cancelled():
-            if current["pin"] and chosen_attack():
+            if current["pin"] and aim_spec():
                 current["armed"] = False
                 sync_board()
 
@@ -5353,6 +6047,13 @@ class MainWindow(QMainWindow):
         self.battle_board.targetingCancelled.connect(cancelled)
         roll_custom.clicked.connect(lambda _c=False: roll_chosen())
         custom_row.addWidget(roll_custom)
+        just_roll = QPushButton("🎲")
+        just_roll.setToolTip("Roll this die without a target (no damage)")
+        just_roll.setStyleSheet("QPushButton { padding: 5px 8px; }")
+        just_roll.clicked.connect(lambda _c=False: custom.currentData() and self._battle_roll(
+            pin_getter(), custom.currentData(), result, None))
+        just_roll.hide()
+        custom_row.addWidget(just_roll)
         d20 = QPushButton("d20")
         d20.clicked.connect(lambda _c=False: self._battle_roll(pin_getter(), "d20", result))
         custom_row.addWidget(d20)
@@ -5390,10 +6091,9 @@ class MainWindow(QMainWindow):
         layout.addWidget(result)
 
         def refresh_targets():
-            """Plain custom dice pick a target from the list; attacks are
-            aimed on the map instead."""
+            """In battle every custom die is aimed on the map (the old target
+            list stays hidden; it only keeps the pin list for no-battle rolls)."""
             pin = current["pin"]
-            attack = chosen_attack()
             admin = bool((self._battle_state or {}).get("admin"))
             chosen = target.currentData()
             target.blockSignals(True)
@@ -5407,8 +6107,8 @@ class MainWindow(QMainWindow):
             index = target.findData(chosen)
             target.setCurrentIndex(index if index >= 0 else 0)
             target.blockSignals(False)
-            aimed = bool(attack) and live
-            show_target = custom.count() > 0 and live and target.count() > 1 and not aimed
+            aimed = custom.count() > 0 and live          # every die: the target is clicked on the map
+            show_target = False
             target.setVisible(show_target)
             target_label.setVisible(show_target or aimed)
             area_info.setVisible(aimed)
@@ -5422,7 +6122,15 @@ class MainWindow(QMainWindow):
         def show_area():
             """What the ability under the mouse would do (or how to aim)."""
             attack = chosen_attack()
-            if not attack or not is_live():
+            if not aim_spec() or not is_live():
+                return
+            if not attack:
+                if not targeting_here():
+                    area_info.setText("Press 🎯 AIM, then click who you roll it on.")
+                    return
+                under = [other["name"] for other in self.battle_board.area_targets()]
+                area_info.setText(("ON: " + ", ".join(under) + " — click to roll.") if under
+                                  else "Click someone on the map to roll on them · Esc cancels.")
                 return
             how = attack_text(attack)
             if not targeting_here():
@@ -5451,7 +6159,9 @@ class MainWindow(QMainWindow):
 
         def update(pin):
             if (pin or {}).get("id") != (current["pin"] or {}).get("id"):
-                current["armed"] = True
+                # Not aiming until the player picks a die (or presses AIM):
+                # a click on the map must never roll by surprise.
+                current["armed"] = False
             current["pin"] = pin
             attributes = (pin or {}).get("attributes") or {}
             rolls = (pin or {}).get("attribute_dice") or {}
@@ -5566,6 +6276,7 @@ class MainWindow(QMainWindow):
         )
         self.session_status.setText("NO SESSION // the GM can create one")
         self.turn_order_list.clear()
+        self.turn_order_panel.hide()
         self.battle_log.clear()
         self.battle_me_box.hide()
 
@@ -5683,25 +6394,41 @@ class MainWindow(QMainWindow):
         listed = ordered + [pin for pin in waiting if pin not in ordered]
         if not listed:
             listed = sorted(state["pins"], key=lambda pin: (pin["kind"], pin["name"]))
+        # 10.20.1: cards (qt_turnorder): who acts now glows, NEXT, state / HP / conditions, what's left of the turn.
+        turn = session.get("turn_pin_id") if phase == "BATTLE" else None
+        alive = [pin for pin in listed if pin.get("state") != "DEFEATED"]
+        upcoming = None
+        if turn is not None and any(pin["id"] == turn for pin in alive) and len(alive) > 1:
+            index = next(i for i, pin in enumerate(alive) if pin["id"] == turn)
+            upcoming = alive[(index + 1) % len(alive)]["id"]
+        accent = self.themes.get(self._current_theme, THEMES["Classic Green"]).get("accent", "#54f5a1")
+        cards = []
         for pin in listed:
-            marker = "» " if pin["id"] == session.get("turn_pin_id") and phase == "BATTLE" else "   "
-            if pin.get("awaiting_roll"):
-                initiative = "[ ? ] "
-            else:
-                initiative = f"[{pin['initiative']}] " if pin.get("initiative") is not None else ""
-            details = [pin["kind"], pin["state"]]
-            if pin.get("hp") is not None:
-                details.append(f"{pin['hp']}/{pin['max_hp']} HP")
-            if pin.get("conditions"):
-                details.append(", ".join(entry["name"] for entry in pin["conditions"]))
-            if pin.get("hidden"):
-                details.append("HIDDEN")
-            entry = QListWidgetItem(f"{marker}{initiative}{pin['name']}\n     " + " · ".join(details))
+            entry = QListWidgetItem()
             entry.setData(Qt.ItemDataRole.UserRole, pin["id"])
-            entry.setForeground(QColor(
-                "#6f7d74" if pin["state"] == "DEFEATED" else KIND_COLORS.get(pin["kind"], "#cccccc")
-            ).lighter(130))
+            entry.setToolTip(f"{pin['name']} · {pin['kind']} · {pin['state']}"
+                             + (f" · {pin['hp']}/{pin['max_hp']} HP" if pin.get("hp") is not None else "")
+                             + "\nClick: find the pin · double-click: its details")
+            card = TurnCard(pin, accent, current=pin["id"] == turn, upcoming=pin["id"] == upcoming)
+            entry.setSizeHint(QSize(200, card.height_hint() + 4))
             self.turn_order_list.addItem(entry)
+            self.turn_order_list.setItemWidget(entry, card)
+            cards.append(card)
+        changed = turn is not None and turn != getattr(self, "_turn_card_last", None)
+        self._turn_card_last = turn
+        self._turn_pulse.track(cards, flash=changed)
+        round_now = int(session.get("battle_round") or 0)
+        self.turn_order_panel.title.setText(
+            "⠿  TURN ORDER" + (f"  ·  ROUND {round_now}" if phase == "BATTLE" and round_now else
+                               "  ·  ROLLING INITIATIVE" if phase == "ROLLING" else ""))
+        if changed:
+            current_row = next((row for row, pin in enumerate(listed) if pin["id"] == turn), None)
+            if current_row is not None:
+                self.turn_order_list.scrollToItem(self.turn_order_list.item(current_row),
+                                                  QAbstractItemView.ScrollHint.PositionAtCenter)
+        self.turn_order_panel.show()
+        self.turn_order_panel.raise_()
+        self._fit_turn_order()
         self.battle_log.clear()
         for line in reversed(session.get("log") or []):
             self.battle_log.addItem(line)
@@ -5711,6 +6438,18 @@ class MainWindow(QMainWindow):
         if admin:
             self._battle_condition_types = list(state.get("condition_types") or [])
             self._fill_condition_choices()
+            self._fill_brush_terrains(session.get("terrains") or [])
+            self._fill_condition_origins(state.get("pins") or [])
+            turn = session.get("turn_pin_id") if session.get("status") == "BATTLE" else None
+            if turn != self._cmd_last_turn:
+                self._cmd_last_turn = turn
+                acting = next((pin for pin in state.get("pins") or [] if pin["id"] == turn), None)
+                # An enemy's / ally's turn: the GM commands it (a player's pin is theirs).
+                if acting and acting["kind"] != "PLAYER" and self.battle_cmd_follow.isChecked():
+                    self.battle_board.select_pin(acting["id"])
+                    token = self.battle_board.tokens.get(acting["id"])
+                    if token is not None:
+                        self.battle_board.ensureVisible(token)
         self._show_battle_pin(self.battle_board.selected_pin)
 
     def _your_turn_alert(self, title=""):
@@ -5763,8 +6502,14 @@ class MainWindow(QMainWindow):
         if pin.get("initiative") is not None:
             parts.append(f"INITIATIVE {pin['initiative']}")
         lines = [" · ".join(parts)]
+        actions = pin.get("actions")
+        if actions:
+            # 10.20: 1 movement action, 1 standard action, free actions.
+            lines.append(self._actions_line(actions, pin))
         for entry in pin.get("conditions") or []:
             detail = entry.get("summary") or (f"{entry['rounds']} rd" if entry.get("rounds") else "")
+            if entry.get("from"):
+                detail = (detail + " · " if detail else "") + f"from {entry['from']}"
             lines.append(f"<span style='color:#ffb36b'>{html.escape(entry['name'])}</span>"
                          + (f" <span style='color:#91a99b'>— {html.escape(detail)}</span>" if detail else ""))
         state = self._battle_state or {}
@@ -5777,8 +6522,11 @@ class MainWindow(QMainWindow):
             else:
                 hit = ((request.get("payload") or {}).get("reacao") or {}).get("acerto") \
                     or (request.get("payload") or {}).get("acerto") or {}
+                waits = bool((request.get("payload") or {}).get("rolagem")) \
+                    and not (request.get("payload") or {}).get("dano_rolado")
                 what = (f"{html.escape(request['label'])} → {html.escape(request['target_name'])}: "
-                        + (f"🎯 {int(hit.get('total') or 0)} → " if hit else "") + f"💥 {request['total']}")
+                        + (f"🎯 {int(hit.get('total') or 0)} → " if hit else "")
+                        + ("💥 after the reaction" if waits else f"💥 {request['total']}"))
             late = " (out of turn)" if request.get("kind") in ("MOVE", "ACTION") else ""
             reaction = (request.get("payload") or {}).get("reacao") or {}
             if reaction.get("estado") == "AGUARDANDO" and reaction.get("quem") == "JOGADOR":
@@ -5814,6 +6562,16 @@ class MainWindow(QMainWindow):
             button.setEnabled(stat == "vida" or has_fv)
         self.battle_roll_initiative.setVisible(bool(pin.get("awaiting_roll")) and phase != "SETUP")
         self.battle_use_perk.setVisible(phase == "BATTLE" and bool(pin.get("sheet_id")))
+        self.battle_dash.setVisible(phase == "BATTLE" and bool(actions) and bool(actions.get("standard"))
+                                    and not actions.get("ran") and pin.get("state") != "DEFEATED")
+        aura = pin.get("aura")
+        self.battle_aura.setVisible(phase == "BATTLE" and isinstance(aura, dict))
+        if isinstance(aura, dict):
+            self.battle_aura.setChecked(bool(aura.get("on")))
+            self.battle_aura.setText("🌿  AURA: ON (1d3 FV / turn)" if aura.get("on") else "🌿  AURA: OFF")
+        undo = int(pin.get("reforco") or 0)
+        self.battle_reforco.setVisible(phase == "BATTLE" and undo > 0)
+        self.battle_reforco.setText(f"🦴  REFORÇO ÓSSEO: UNDO {undo} OF THE LAST HIT")
         self._update_me_rolls(pin)
 
     def _load_battle_background(self, session_id):
@@ -5878,10 +6636,42 @@ class MainWindow(QMainWindow):
         state = self._battle_state or {}
         return next((pin for pin in state.get("pins", []) if pin["id"] == pin_id), None)
 
+    def _open_battle_log(self):
+        self._log_window.show()
+        self._log_window.raise_()
+        self._log_window.activateWindow()
+
+    def _open_pin_window(self, pin_id):
+        """The pin's details (and the GM's editor) in a window of its own."""
+        if pin_id is None:
+            return
+        self.battle_board.select_pin(pin_id)
+        self._show_battle_pin(pin_id)
+        pin = self._battle_pin(pin_id) or {}
+        self._pin_window.setWindowTitle(f"Pin // {pin.get('name', '')}")
+        self._pin_window.show()
+        self._pin_window.raise_()
+        self._pin_window.activateWindow()
+
+    def _save_turn_panel_state(self, collapsed, x_fraction, y_fraction):
+        try:
+            save_app_preferences(turn_panel_collapsed=bool(collapsed), turn_panel_x=round(float(x_fraction), 4),
+                                 turn_panel_y=round(float(y_fraction), 4))
+        except (OSError, ValueError) as exc:
+            self.app_status_bar.showMessage(f"Turn order position not saved: {exc}", 5000)
+
+    def _fit_turn_order(self):
+        """The floating TURN ORDER is as tall as its list (up to the map)."""
+        rows = self.turn_order_list.count()
+        self.turn_order_list.doItemsLayout()
+        height = sum(max(self.turn_order_list.sizeHintForRow(index),
+                         self.turn_order_list.visualItemRect(self.turn_order_list.item(index)).height())
+                     for index in range(rows)) + 2 * self.turn_order_list.frameWidth() + 4 * rows + 8
+        self.turn_order_panel.set_content_height(height if rows else 40)
+
     def _focus_battle_pin(self, pin_id):
         self.battle_board.select_pin(pin_id)
         self._show_battle_pin(pin_id)
-        self.session_side_tabs.setCurrentIndex(1)
         token = self.battle_board.tokens.get(pin_id)
         if token is not None:
             self.battle_board.centerOn(token)
@@ -5893,7 +6683,8 @@ class MainWindow(QMainWindow):
             self.battle_pin_card.setText("Select a pin on the map.")
             self.battle_pin_controls.setVisible(False)
             self.battle_pin_rolls.setVisible(False)
-            self.battle_npc_attack.setVisible(False)
+            if admin:
+                self._show_command(None)
             return
         color = KIND_COLORS.get(pin["kind"], "#cccccc")
         state_color = {"INTACT": "#45db88", "HURT": "#ff9d45", "DEFEATED": "#9fb3a6"}[pin["state"]]
@@ -5914,8 +6705,12 @@ class MainWindow(QMainWindow):
         elif pin.get("initiative") is not None:
             roll = f" (rolled {pin['roll']})" if pin.get("roll") is not None else ""
             lines.append(f"<div>Initiative {pin['initiative']}{roll}</div>")
+        if pin.get("actions"):
+            lines.append(f"<div>{self._actions_line(pin['actions'], pin)}</div>")      # its turn: what's left
         for entry in pin.get("conditions") or []:
             detail = entry.get("summary") or (f"{entry['rounds']} rd" if entry.get("rounds") else "")
+            if entry.get("from"):
+                detail = (detail + " · " if detail else "") + f"from {entry['from']}"
             lines.append(f"<div style='color:#ffb36b'>{html.escape(entry['name'])}"
                          + (f" <span style='color:#91a99b'>— {html.escape(detail)}</span>" if detail else "")
                          + "</div>")
@@ -5925,22 +6720,11 @@ class MainWindow(QMainWindow):
             lines.append("<div style='color:#ffd54a'>Your pin: drag it to move.</div>")
         self.battle_pin_card.setText("".join(lines))
         self.battle_pin_controls.setVisible(admin)
-        self.battle_pin_rolls.setVisible(admin)
-        live = (self._battle_state or {}).get("session", {}).get("phase") == "BATTLE"
-        self.battle_npc_attack.setVisible(admin and live and not pin.get("sheet_id"))
-        if admin and live and not pin.get("sheet_id"):
-            chosen = self.battle_npc_target.currentData()
-            self.battle_npc_target.blockSignals(True)
-            self.battle_npc_target.clear()
-            for other in (self._battle_state or {}).get("pins") or []:
-                if other["id"] != pin["id"]:
-                    self.battle_npc_target.addItem(f"{other['name']} ({other['kind'].lower()})", other["id"])
-            index = self.battle_npc_target.findData(chosen)
-            if index >= 0:
-                self.battle_npc_target.setCurrentIndex(index)
-            self.battle_npc_target.blockSignals(False)
         if admin:
-            self._update_pin_rolls(pin)
+            # The GM acts with the COMMAND box; this tab only edits the pin.
+            self.battle_pin_rolls.setVisible(False)
+            self._update_pin_rolls(None)
+            self._show_command(pin)
             self.battle_max_hp.setEnabled(not pin.get("sheet_id"))
             self.battle_preset.setEnabled(pin["kind"] == "ENEMY")
             if getattr(self, "_pin_editor_dirty", None) != pin["id"]:
@@ -5966,7 +6750,8 @@ class MainWindow(QMainWindow):
             for entry in pin.get("conditions") or []:
                 chip = QPushButton(entry["name"] + (f" · {entry['rounds']}" if entry.get("rounds") else " · ∞"))
                 chip.setObjectName("conditionChip")
-                chip.setToolTip(entry.get("summary") or "Click to remove")
+                chip.setToolTip((entry.get("summary") or "Click to remove")
+                                + (f" · from {entry['from']}" if entry.get("from") else ""))
                 chip.clicked.connect(
                     lambda _c=False, pid=pin["id"], item=entry: self._condition_chip_menu(pid, item)
                 )
@@ -5977,6 +6762,9 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         if entry.get("summary"):
             menu.addAction(entry["summary"]).setEnabled(False)
+        if entry.get("from"):
+            menu.addAction(f"From: {entry['from']}").setEnabled(False)
+        if entry.get("summary") or entry.get("from"):
             menu.addSeparator()
         if (entry.get("custom") or {}).get("save"):
             menu.addAction("Roll its save now", lambda: self._roll_condition_save(pin_id, entry["name"]))
@@ -5995,18 +6783,148 @@ class MainWindow(QMainWindow):
 
         self._run(lambda: self.battle.roll_save(pin_id, name, actor), done, "ROLLING SAVE")
 
+    def _fill_brush_terrains(self, terrains):
+        """The GM's terrains as PAINT entries after the built-in ones."""
+        combo = self.session_brush
+        wanted = [str(item.get("name")) for item in terrains if item.get("name")]
+        have = [combo.itemData(index) for index in range(self._brush_base, combo.count())]
+        if have == wanted:
+            return
+        current = combo.currentData()
+        combo.blockSignals(True)
+        while combo.count() > self._brush_base:
+            combo.removeItem(self._brush_base)
+        for name in wanted:
+            combo.addItem(f"PAINT {name}", name)
+            combo.setItemData(combo.count() - 1, f"{name}: difficult terrain (2 blocks per step)",
+                              Qt.ItemDataRole.ToolTipRole)
+        index = combo.findData(current)
+        combo.setCurrentIndex(index if index >= 0 else 0)
+        combo.blockSignals(False)
+        self.battle_board.brush = combo.currentData()
+
+    def _terrain_types_dialog(self):
+        """GM: the difficult terrains (LAMA, GELO, ESCOMBROS...): a name and a
+        colour; all cost 2 blocks per step (Adaptação Orgânica: 1)."""
+        actor = int(self.user["id"])
+        dialog = QDialog(self)
+        dialog.setWindowTitle("TERRAIN TYPES")
+        dialog.resize(440, 380)
+        layout = QVBoxLayout(dialog)
+        intro = QLabel("Your own difficult terrains. Each one is painted with its colour and costs 2 blocks per "
+                       "step, like WATER (Adaptação Orgânica walks them for 1).")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        listing = QListWidget()
+        layout.addWidget(listing, 1)
+        row = QHBoxLayout()
+        name = QLineEdit()
+        name.setMaxLength(20)
+        name.setPlaceholderText("Name (e.g. LAMA)")
+        row.addWidget(name, 1)
+        color = QPushButton()
+        color.chosen = "#6b8e23"
+
+        def show_color():
+            color.setText(color.chosen)
+            color.setStyleSheet(f"background: {color.chosen}; color: #ffffff;")
+
+        def pick_color():
+            picked = QColorDialog.getColor(QColor(color.chosen), dialog, "Terrain colour")
+            if picked.isValid():
+                color.chosen = picked.name()
+                show_color()
+
+        color.clicked.connect(pick_color)
+        show_color()
+        row.addWidget(color)
+        layout.addLayout(row)
+        buttons = QHBoxLayout()
+        new = QPushButton("NEW")
+        new.setToolTip("Start a new terrain (nothing selected)")
+        add = QPushButton("SAVE")
+        add.setToolTip("Saves the selected terrain, or adds a new one when none is selected")
+        remove = QPushButton("DELETE")
+        remove.setToolTip("Deletes the selected terrain: the tiles painted with it become floor")
+        close = QPushButton("CLOSE")
+        for button in (new, add, remove, close):
+            buttons.addWidget(button)
+        layout.addLayout(buttons)
+        types = []
+
+        def fill(result):
+            types[:] = result or []
+            listing.clear()
+            for item in types:
+                entry = QListWidgetItem(item["name"])
+                entry.setIcon(self._swatch_icon(item["color"]))
+                entry.setData(Qt.ItemDataRole.UserRole, item["id"])
+                listing.addItem(entry)
+
+        def reload(_result=None):
+            self._run(lambda: self.battle.terrain_types(actor), fill, "LOADING TERRAINS", quiet=True)
+            self.load_session_state(quiet=True)
+            editor = getattr(self, "layout_editor", None)
+            if editor is not None:
+                editor.refresh()
+
+        def selected():
+            item = listing.currentItem()
+            found = next((t for t in types if item and t["id"] == item.data(Qt.ItemDataRole.UserRole)), None)
+            if found:
+                name.setText(found["name"])
+                color.chosen = found["color"]
+                show_color()
+
+        def start_new():
+            listing.clearSelection()
+            listing.setCurrentItem(None)
+            name.clear()
+            name.setFocus()
+
+        def save():
+            item = listing.currentItem()
+            type_id = item.data(Qt.ItemDataRole.UserRole) if item is not None and item.isSelected() else None
+            text, chosen = name.text(), color.chosen
+            self._run(lambda: self.battle.save_terrain_type(text, chosen, actor, type_id), reload, "SAVING TERRAIN")
+
+        def delete():
+            item = listing.currentItem()
+            if item is None:
+                return
+            type_id = item.data(Qt.ItemDataRole.UserRole)
+            self._run(lambda: self.battle.delete_terrain_type(type_id, actor), reload, "DELETING TERRAIN")
+
+        listing.currentItemChanged.connect(lambda *_args: selected())
+        new.clicked.connect(start_new)
+        add.clicked.connect(save)
+        remove.clicked.connect(delete)
+        close.clicked.connect(dialog.accept)
+        reload()
+        dialog.exec()
+
+    @staticmethod
+    def _swatch_icon(color):
+        pixmap = QPixmap(14, 14)
+        pixmap.fill(QColor(color))
+        return QIcon(pixmap)
+
     def _fill_condition_choices(self):
         """Presets + the GM's own condition types in the ADD box."""
         combo = self.battle_condition_name
         text = combo.currentText()
-        names = list(CONDITION_PRESETS) + [item["name"] for item in getattr(self, "_battle_condition_types", [])]
+        custom = getattr(self, "_battle_condition_types", [])
+        own = {item["name"] for item in custom}
+        # (a preset the GM gave rules to, like ENVENENADO since 10.15, is listed once: with its rules)
+        presets = [name for name in CONDITION_PRESETS if name not in own]
+        names = presets + [item["name"] for item in custom]
         existing = [combo.itemText(index) for index in range(combo.count())]
         if existing == names:
             return
         combo.blockSignals(True)
         combo.clear()
         combo.addItems(names)
-        for index, item in enumerate(getattr(self, "_battle_condition_types", []), start=len(CONDITION_PRESETS)):
+        for index, item in enumerate(custom, start=len(presets)):
             combo.setItemData(index, item["summary"], Qt.ItemDataRole.ToolTipRole)
         combo.setCurrentText(text)
         combo.blockSignals(False)
@@ -6025,7 +6943,36 @@ class MainWindow(QMainWindow):
             return
         rounds = self.battle_condition_rounds.value() or None
         actor = int(self.user["id"])
-        self._battle_call(lambda: self.battle.add_condition(pin_id, name, rounds, actor), "ADDING CONDITION")
+        by, origem = self._condition_origin()
+        self._battle_call(lambda: self.battle.add_condition(pin_id, name, rounds, actor, by=by, origem=origem),
+                          "ADDING CONDITION")
+
+    def _condition_origin(self):
+        """(pin id, None) when a pin of the list is picked, (None, text) for
+        the GM's own words, (None, None) for no origin."""
+        combo = self.battle_condition_origin
+        text = combo.currentText().strip()
+        if not text:
+            return None, None
+        index = combo.findText(text)
+        if index > 0 and combo.itemData(index) is not None:
+            return int(combo.itemData(index)), None
+        return None, text
+
+    def _fill_condition_origins(self, pins):
+        combo = self.battle_condition_origin
+        wanted = [(str(pin.get("name") or "?"), pin["id"]) for pin in pins]
+        have = [(combo.itemText(index), combo.itemData(index)) for index in range(1, combo.count())]
+        if have == wanted:
+            return
+        text = combo.currentText()
+        combo.blockSignals(True)
+        while combo.count() > 1:
+            combo.removeItem(1)
+        for name, pin_id in wanted:
+            combo.addItem(name, pin_id)
+        combo.setEditText(text)
+        combo.blockSignals(False)
 
     def _battle_roll(self, pin_id, key, result_label, target_id=None, area=False, aim=None):
         if pin_id is None:
@@ -6037,10 +6984,13 @@ class MainWindow(QMainWindow):
             details = ", ".join(str(item) for item in roll["details"])
             text = f"🎲 {roll['label']} ({roll['expr']}, {roll['modo']}): {details} → {roll['total']}"
             hit = roll.get("acerto_roll")
+            later = roll.get("total") is None              # rolled after the reaction
             if hit:
-                # Attack first, then damage.
+                # Attack first; the target reacts; then the damage.
                 text = (f"🎯 ACERTO {hit['total']} ({hit['expr']}: {', '.join(str(d) for d in hit['details'])})\n"
-                        f"💥 DANO {roll['label']} ({roll['expr']}): {details} → {roll['total']}")
+                        + (f"💥 DANO {roll['label']} ({roll['expr']}): rolled "
+                           + ("if the GM accepts" if roll.get("out_of_turn") else "after the reaction")
+                           if later else f"💥 DANO {roll['label']} ({roll['expr']}): {details} → {roll['total']}"))
             if roll.get("placed"):
                 text = f"📍 {roll['label']} placed"
             if roll.get("fv_cost"):
@@ -6054,6 +7004,10 @@ class MainWindow(QMainWindow):
                          "unless they ACCEPT")
             elif roll.get("placed"):
                 pass
+            elif later and roll.get("pending"):
+                text += f"  ⏳ attack on {roll['target']} sent to the GM: reaction first, then the damage"
+            elif later:
+                text += f"  ⏳ {roll['target']} reacts first, then the damage is rolled"
             elif roll.get("area") and roll.get("pending"):
                 text += f"  ⏳ {roll['total']} damage to {roll['target']} sent to the GM (waiting for ACCEPT)"
             elif roll.get("area"):
@@ -6144,6 +7098,40 @@ class MainWindow(QMainWindow):
 
         self._run(lambda: self.battle.roll_initiative(pin["id"], actor), rolled, "ROLLING INITIATIVE")
 
+    @staticmethod
+    def _actions_line(actions, pin):
+        """'⚔ STANDARD: READY · 👣 4 BLOCKS LEFT · ✨ FREE ACTIONS: ANY' for the pin on its turn."""
+        standard = ("<span style='color:#54f5a1'>⚔ STANDARD: READY</span>" if actions.get("standard")
+                    else "<span style='color:#91a99b'>⚔ STANDARD: USED</span>")
+        extra = actions.get("extra") or {}
+        extras = " · ".join(f"<span style='color:#ffd54a'>+1 {'POWER' if kind == 'poder' else 'WEAPON / ITEM'}"
+                            "</span>" for kind, count in extra.items() for _ in range(int(count)))
+        left = pin.get("move_left")
+        move = f"👣 {left} BLOCK(S) LEFT" + (" (RAN)" if actions.get("ran") else "") if left is not None else ""
+        return " · ".join(part for part in (standard, extras, move, "✨ FREE ACTIONS: ANY") if part)
+
+    def run_my_pin(self):
+        """🏃 CORRER: the standard action spent on moving all the blocks again."""
+        pin = self._own_battle_pin()
+        if not pin:
+            return
+        actor = int(self.user["id"])
+        self._battle_call(lambda: self.battle.dash(pin["id"], actor), "RUNNING")
+
+    def toggle_my_aura(self):
+        pin = self._own_battle_pin()
+        if not pin:
+            return
+        on, actor = self.battle_aura.isChecked(), int(self.user["id"])
+        self._battle_call(lambda: self.battle.set_aura(pin["id"], on, actor), "SWITCHING THE AURA")
+
+    def use_my_reforco(self):
+        pin = self._own_battle_pin()
+        if not pin:
+            return
+        actor = int(self.user["id"])
+        self._battle_call(lambda: self.battle.use_reforco(pin["id"], actor), "REFORÇO ÓSSEO")
+
     def use_my_perk(self):
         pin = self._own_battle_pin()
         if not pin:
@@ -6153,76 +7141,34 @@ class MainWindow(QMainWindow):
                   lambda options: self._perk_dialog(pin, options), "LOADING PERKS")
 
     def _perk_dialog(self, pin, options):
+        """10.19: the ✨ USAR PERK window (qt_perks.PerkDialog)."""
         if not options:
             QMessageBox.information(
                 self, "USAR PERK",
-                "No situational perks to use: research them on the RESEARCH page (the ones marked "
-                "ASK THE GM WHEN YOU USE IT). They work on your main ficha (★).")
+                "No battle perks to use yet: research them on the RESEARCH page. They work on your main "
+                "ficha (★).")
             return
-        dialog = QDialog(self)
-        dialog.setWindowTitle("USAR PERK")
-        dialog.resize(560, 420)
-        layout = QVBoxLayout(dialog)
-        intro = QLabel("Pick the perk and say how you use it. The GM approves or denies it; "
-                       "what it does is applied by the GM.")
-        intro.setWordWrap(True)
-        layout.addWidget(intro)
-        # Grouped like the RESEARCH page: one branch per tree, in tree order.
-        listing = QTreeWidget()
-        listing.setHeaderHidden(True)
-        listing.setColumnCount(1)
-        listing.setWordWrap(True)
-        branches, usable = {}, []
-        for option in options:
-            tree = str(option.get("tree") or "")
-            branch = branches.get(tree)
-            if branch is None:
-                branch = QTreeWidgetItem([str(option.get("tree_name") or tree or "PERKS").upper()])
-                branch.setFlags(Qt.ItemFlag.ItemIsEnabled)
-                font = branch.font(0)
-                font.setBold(True)
-                branch.setFont(0, font)
-                branch.setForeground(0, QColor(tree_color(tree)))
-                listing.addTopLevelItem(branch)
-                branches[tree] = branch
-            left = option.get("left")
-            tier = {1: "I", 2: "II", 3: "III", 4: "IV"}.get(int(option.get("tier") or 0), "")
-            uses = f"   ·   {option['limit']}: " + ("USED" if left == 0 else "available") if option.get("limit") else ""
-            item = QTreeWidgetItem([f"{'TIER ' + tier + '  ' if tier else ''}✨ {option['name']}{uses}"
-                                    f"\n{option['effect']}"])
-            item.setToolTip(0, option["effect"])
-            item.setData(0, Qt.ItemDataRole.UserRole, option["key"])
-            if left == 0:
-                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
+        theme = self.themes.get(self._current_theme, THEMES["Classic Green"])
+        state = self._battle_state or {}
+        mine = next((other for other in state.get("pins") or [] if other.get("id") == pin["id"]), pin)
+        dialog = PerkDialog(self, mine, options, state.get("pins") or [], theme.get("accent", "#54f5a1"))
+        if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.result_args():
+            return
+        args, actor = dialog.result_args(), int(self.user["id"])
+
+        def done(result):
+            if result.get("pending"):
+                message = "PERK // waiting for the GM"
             else:
-                usable.append(item)
-            branch.addChild(item)
-        listing.expandAll()
-        layout.addWidget(listing, 1)
-        note = QLineEdit()
-        note.setMaxLength(200)
-        note.setPlaceholderText("How / on whom? (e.g. 'rerolling my TÉCNICA test', 'on Raiva')")
-        layout.addWidget(note)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("ASK THE GM")
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-        if usable:
-            listing.setCurrentItem(usable[0])
-        if dialog.exec() != QDialog.DialogCode.Accepted or listing.currentItem() is None:
-            return
-        key = listing.currentItem().data(0, Qt.ItemDataRole.UserRole)
-        if not key:
-            return                                        # a tree title, not a perk
-        text, actor = note.text(), int(self.user["id"])
-
-        def asked(result):
-            self.app_status_bar.showMessage(
-                "PERK // waiting for the GM" if result.get("pending") else "PERK // used", 8000)
+                message = "PERK // " + (result.get("text") or "used")
+            self.app_status_bar.showMessage(message[:160], 9000)
             self.load_session_state(quiet=True)
+            self._post_battle_events()
 
-        self._run(lambda: self.battle.request_perk(pin["id"], key, text, actor), asked, "ASKING TO USE A PERK")
+        self._run(lambda: self.battle.request_perk(pin["id"], args["key"], args["note"], actor,
+                                                   target_pin_id=args["target"], choice=args["choice"],
+                                                   amount=args["amount"]),
+                  done, "USING A PERK")
 
     def roll_missing_initiative(self):
         session_id = self._session_id()
@@ -6338,6 +7284,17 @@ class MainWindow(QMainWindow):
         session_id, actor = self._session_id(), int(self.user["id"])
         if session_id is None:
             return
+        if tile == "PLACE_DOOR":
+            if not cells:
+                return
+            (x, y), size = cells[0], self.door_size.value()
+            vertical = bool(self.door_vertical.currentData())
+            self._run_step(
+                lambda: self.battle.place_door(session_id, x, y, size, vertical, actor),
+                lambda _result: self.load_session_state(quiet=True),
+                "PLACING DOOR", on_error=lambda: self.load_session_state(quiet=True),
+            )
+            return
         if tile in ("FOG_REVEAL", "FOG_COVER"):
             self._run_step(   # every brush stroke counts (a quick 2nd one was dropped)
                 lambda: self.battle.set_fog(session_id, actor, cells=cells, reveal=tile == "FOG_REVEAL"),
@@ -6345,10 +7302,16 @@ class MainWindow(QMainWindow):
                 "UPDATING FOG", on_error=lambda: self.load_session_state(quiet=True),
             )
             return
+        def painted(result):
+            if (result or {}).get("skipped"):
+                self.app_status_bar.showMessage(
+                    f"MAP // {len(result['skipped'])} cell(s) with a pin on them stayed free (a wall would trap it)",
+                    6000)
+            self.load_session_state(quiet=True)
+
         self._run_step(
             lambda: self.battle.set_tiles(session_id, cells, tile, actor),
-            lambda _result: self.load_session_state(quiet=True),
-            "PAINTING MAP", on_error=lambda: self.load_session_state(quiet=True),
+            painted, "PAINTING MAP", on_error=lambda: self.load_session_state(quiet=True),
         )
 
     def _battle_pin_menu(self, pin_id, global_pos):
@@ -6357,9 +7320,17 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         pin = self._battle_pin(pin_id)
         actor = int(self.user["id"])
+        cell = getattr(self.battle_board, "context_cell", None)
+        door = self.battle_board.tiles.get(f"{cell[0]},{cell[1]}") if cell else None
+        session_id = self._session_id()
+        if door in ("DOOR", "DOOR_OPEN") and session_id is not None:
+            menu.addAction("🚪 Open door" if door == "DOOR" else "🚪 Close door", lambda: self._battle_call(
+                lambda: self.battle.toggle_door(session_id, cell[0], cell[1], actor), "DOOR"))
+            menu.addSeparator()
         if pin:
             menu.addAction(f"{pin['name']} // {pin['state']}").setEnabled(False)
             menu.addSeparator()
+            menu.addAction("📌 Details / edit…", lambda: self._open_pin_window(pin["id"]))
             for label, delta in (("Damage 1", -1), ("Damage 5", -5), ("Heal 1", 1), ("Heal 5", 5)):
                 menu.addAction(label, lambda d=delta: self._battle_quick_hp(d))
             menu.addAction("Defeat (0 HP)", lambda: self._battle_call(
@@ -6367,7 +7338,8 @@ class MainWindow(QMainWindow):
             menu.addAction("Full heal", lambda: self._battle_call(
                 lambda: self.battle.update_pin(pin["id"], actor, hp=pin["max_hp"]), "UPDATING HP"))
             conditions = menu.addMenu("Add condition")
-            for name in CONDITION_PRESETS:
+            custom_types = getattr(self, "_battle_condition_types", [])
+            for name in [name for name in CONDITION_PRESETS if name not in {item["name"] for item in custom_types}]:
                 conditions.addAction(name, lambda n=name: self._battle_call(
                     lambda: self.battle.add_condition(pin["id"], n, 2, actor), "ADDING CONDITION"))
             custom_types = getattr(self, "_battle_condition_types", [])
@@ -6407,13 +7379,18 @@ class MainWindow(QMainWindow):
         self.battle_requests_box.setVisible(bool(requests))
         if not requests:
             return
-        self.battle_requests_title.setText(f"PLAYER REQUESTS ({len(requests)})")
+        self.battle_requests_title.setText(f"REQUESTS & REACTIONS ({len(requests)})")
         new = {request["id"] for request in requests} - self._seen_request_ids
         self._seen_request_ids |= {request["id"] for request in requests}
         if new:
             QApplication.alert(self, 0)
+            # 10.20.2: an ally (a pin the GM answers for) attacked: the GM picks its reaction here.
+            yours = [request["target_name"] for request in requests if request["id"] in new
+                     and ((request.get("payload") or {}).get("reacao") or {}).get("estado") == "AGUARDANDO"
+                     and ((request.get("payload") or {}).get("reacao") or {}).get("quem") == "MESTRE"]
             self.app_status_bar.showMessage(
-                f"⚔ {len(new)} new player request(s) // ACCEPT or DENY in the battle panel", 8000)
+                f"⚔ {', '.join(dict.fromkeys(yours))} attacked // pick the reaction in the battle panel, then ACCEPT"
+                if yours else f"⚔ {len(new)} new player request(s) // ACCEPT or DENY in the battle panel", 8000)
         pin_names = {int(pin["id"]): pin["name"] for pin in state.get("pins") or []}
         for request in requests:
             row = QWidget()
@@ -6436,13 +7413,18 @@ class MainWindow(QMainWindow):
                 names = [pin_names.get(int(pid), "?") for pid in payload.get("targets") or []]
                 who = ", ".join(names) if kind == "ACTION" else request["target_name"]
                 hit = (payload.get("reacao") or {}).get("acerto") or payload.get("acerto") or {}
+                # The DANO is rolled after the reaction (ACTION: when you accept).
+                waits = bool(payload.get("rolagem")) and not payload.get("dano_rolado")
+                damage = (f"<br>💥 {html.escape(request['label'])} ({html.escape(request['expr'])}): "
+                          + ("<i>rolled when you accept</i>" if waits and kind == "ACTION"
+                             else "<i>rolled after the reaction</i>" if waits
+                             else f"{html.escape(details)} → <b>{request['total']}</b>"))
                 body = (f"<b>{html.escape(request['pin_name'])}</b> → <b>{html.escape(who or '—')}</b>"
                         + ("  <span style='color:#ffd54a'>OUT OF TURN</span>" if kind == "ACTION" else "")
                         + ("  <span style='color:#f0a030'>YOUR ATTACK</span>" if kind == "ATTACK" else "")
                         + (f"<br>🎯 ACERTO <b>{int(hit.get('total') or 0)}</b> ({html.escape(str(hit.get('expr') or ''))})"
                            if hit else "")
-                        + f"<br>💥 {html.escape(request['label'])} ({html.escape(request['expr'])}): "
-                        f"{html.escape(details)} → <b>{request['total']}</b>")
+                        + damage)
                 if kind == "ACTION" and payload.get("cells"):
                     body += f"<br>also leaves an effect on {len(payload['cells'])} tile(s)"
                 body += self._reaction_text(payload.get("reacao"), request["target_name"])
@@ -6463,21 +7445,23 @@ class MainWindow(QMainWindow):
             amount.setToolTip("Change it before accepting to apply another amount (negative heals)")
             amount.valueChanged.connect(
                 lambda value, rid=request["id"]: self._request_amounts.__setitem__(rid, value))
-            amount.setVisible(kind not in ("MOVE", "PERK"))
-            line.addWidget(amount, 1, 0)
+            # Not rolled yet: nothing to change (it's rolled after the reaction).
+            amount.setVisible(kind not in ("MOVE", "PERK")
+                              and not (payload.get("rolagem") and not payload.get("dano_rolado")))
             picker = self._gm_reaction_picker(request, state) if (
                 reaction.get("estado") == "AGUARDANDO" and reaction.get("quem") == "MESTRE") else None
             if picker is not None:
-                line.addWidget(picker["widget"], 2, 0, 1, 3)
+                line.addWidget(picker["widget"], 1, 0, 1, 3)          # (picked before ACCEPT: above it)
+            line.addWidget(amount, 2, 0)
             accept = QPushButton("ACCEPT" if not (reaction.get("estado") == "AGUARDANDO"
                                                   and reaction.get("quem") == "JOGADOR") else "ACCEPT (no reaction)")
             # Only an amount the GM typed overrides the roll / the reaction.
             accept.clicked.connect(lambda _c=False, rid=request["id"], pick=picker: self._resolve_damage_request(
                 rid, True, self._request_amounts.get(rid), **(pick["values"]() if pick else {})))
-            line.addWidget(accept, 1, 1)
+            line.addWidget(accept, 2, 1)
             deny = QPushButton("CANCEL" if kind == "ATTACK" else "DENY")
             deny.clicked.connect(lambda _c=False, rid=request["id"]: self._resolve_damage_request(rid, False))
-            line.addWidget(deny, 1, 2)
+            line.addWidget(deny, 2, 2)
             self.battle_requests_layout.addWidget(row)
         if len(requests) > 1:
             # An area attack makes one request per pin hit: answer them at once.
@@ -6521,7 +7505,8 @@ class MainWindow(QMainWindow):
             text += (f"<br><span style='color:#ffd54a'>⏳ waiting for {html.escape(target_name)}'s reaction"
                      "</span>")
         elif state == "AGUARDANDO":
-            text += "<br><span style='color:#ffd54a'>pick its reaction below (NPC)</span>"
+            text += (f"<br><span style='color:#ffd54a'>⚔ you react for {html.escape(target_name)}: pick it below,"
+                     " then ACCEPT</span>")
         elif state == "FEITA":
             text += f"<br><span style='color:#7fd8a8'>{html.escape(str(reaction.get('texto') or ''))}</span>"
         elif state == "SEM" and reaction.get("motivo"):
@@ -6532,9 +7517,33 @@ class MainWindow(QMainWindow):
         """GM: the reaction of an NPC that was hit (+ its strike back)."""
         target = next((pin for pin in state.get("pins") or [] if pin["id"] == request["target_pin_id"]), {})
         holder = QWidget()
-        row = QHBoxLayout(holder)
+        stack = QVBoxLayout(holder)
+        stack.setContentsMargins(0, 0, 0, 0)
+        stack.setSpacing(2)
+        line = QWidget()
+        row = QHBoxLayout(line)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(4)
+        stack.addWidget(line)
+        # 10.20.2: an ally with a ficha: its reaction perks (Pele de Aço = a reaction of its own).
+        perks = list(request.get("reaction_perks") or [])
+        steel = next((perk for perk in perks if perk["key"] == "bsh_resistencia"), None)
+        ticks = []
+        if any(perk["key"] != "bsh_resistencia" for perk in perks):
+            ticks_line = QWidget()
+            ticks_row = QHBoxLayout(ticks_line)
+            ticks_row.setContentsMargins(0, 0, 0, 0)
+            for perk in perks:
+                if perk["key"] == "bsh_resistencia":
+                    continue
+                check = QCheckBox(("⚡ " if perk["key"] == "neu_instintiva" else "🧮 ") + perk["name"])
+                check.setToolTip("ESQUIVA / BLOQUEIO works without rolling (1x per battle)"
+                                 if perk["key"] == "neu_instintiva" else "+3 on this reaction (1x per battle)")
+                check.perk_key = perk["key"]
+                ticks_row.addWidget(check)
+                ticks.append(check)
+            ticks_row.addStretch(1)
+            stack.addWidget(ticks_line)
         label = QLabel("REACTION")
         label.setObjectName("muted")
         row.addWidget(label)
@@ -6542,6 +7551,8 @@ class MainWindow(QMainWindow):
         for key, text in (("NENHUMA", "none"), ("ESQUIVA", "💨 ESQUIVA"), ("BLOQUEIO", "🛡 BLOQUEIO"),
                           ("CONTRA", "🔁 CONTRA-ATAQUE")):
             choice.addItem(text, key)
+        if steel:
+            choice.addItem(f"🛡 {steel['name'].upper()} (½ damage, no roll)", "PELE")
         row.addWidget(choice, 1)
         dice = QComboBox()
         for name in target.get("custom_dice") or []:
@@ -6559,6 +7570,9 @@ class MainWindow(QMainWindow):
             counter = choice.currentData() == "CONTRA"
             dice.setVisible(counter and has_dice)
             amount.setVisible(counter and not target.get("sheet_id"))
+            for check in ticks:
+                check.setEnabled(choice.currentData() in ("ESQUIVA", "BLOQUEIO")
+                                 or (choice.currentData() == "CONTRA" and check.perk_key != "neu_instintiva"))
 
         choice.currentIndexChanged.connect(changed)
         changed()
@@ -6567,7 +7581,12 @@ class MainWindow(QMainWindow):
             picked = choice.currentData()
             if picked == "NENHUMA":
                 return {}
+            if picked == "PELE":
+                return {"reaction": "BLOQUEIO", "perks": ["bsh_resistencia"]}
             out = {"reaction": picked}
+            used = [check.perk_key for check in ticks if check.isChecked() and check.isEnabled()]
+            if used:
+                out["perks"] = used
             if picked == "CONTRA":
                 if has_dice:
                     out["counter_key"] = dice.currentData()
@@ -6610,8 +7629,8 @@ class MainWindow(QMainWindow):
             grid.setContentsMargins(0, 0, 0, 0)
             grid.setSpacing(4)
             text = QLabel(f"<b>{html.escape(item['attacker'])}</b> attacks <b>{html.escape(item['target'])}</b>"
-                          f" with <b>{html.escape(item['label'])}</b><br>ACERTO <b>{item['acerto']}</b>"
-                          f" ({html.escape(item.get('acerto_expr') or '')}) — beat it or tie it"
+                          f" with <b>{html.escape(item['label'])}</b><br>"
+                          "<span style='color:#9fb3a6'>Listen to the GM's description, then pick.</span>"
                           + ("<br><span style='color:#ffd54a'>2nd reaction this round: costs 2 FV</span>"
                              if item.get("second") else ""))
             text.setTextFormat(Qt.TextFormat.RichText)
@@ -6621,25 +7640,42 @@ class MainWindow(QMainWindow):
             dodge = options.get("ESQUIVA", {}).get("value", 8)
             block = options.get("BLOQUEIO", {}).get("value", 8)
             counter = options.get("CONTRA", {}).get("value", 8)
+            # Just the numbers: the value, and (in brackets) the value when its
+            # test (VIGOR for ESQUIVA, TÉCNICA for BLOQUEIO) comes out 15+.
+            boost = rx.TEST_BONUS
             buttons = (
-                ("ESQUIVA", f"💨 ESQUIVA {dodge} (+5 if VIGOR test ≥ 15)", "No damage if it works", 1, 0),
-                ("BLOQUEIO", f"🛡 BLOQUEIO {block} (+5 if TÉCNICA test ≥ 15)",
-                 "Works: damage ÷ 2 − VIGOR. Fails: damage − (1 + VIGOR ÷ 2)", 1, 1),
-                ("CONTRA", f"🔁 CONTRA {counter}", "You take the hit; if it works you strike back", 2, 0),
-                ("NENHUMA", "😶 NO REACTION", "Keep your reaction for later this round", 2, 1),
+                ("ESQUIVA", f"💨 ESQUIVA {dodge} ({dodge + boost})",
+                 f"{dodge}, or {dodge + boost} if your VIGOR test comes out 15+. Works: no damage.", 1, 0),
+                ("BLOQUEIO", f"🛡 BLOQUEIO {block} ({block + boost})",
+                 f"{block}, or {block + boost} if your TÉCNICA test comes out 15+. Works: damage ÷ 2 − VIGOR. "
+                 "Fails: damage − (1 + VIGOR ÷ 2)", 2, 0),
+                ("CONTRA", f"🔁 CONTRA {counter}", "You take the hit; if it works you strike back", 3, 0),
+                ("NENHUMA", "😶 NO REACTION", "Keep your reaction for later this round", 4, 0),
             )
             dice = QComboBox()
             for name in item.get("counter_dice") or []:
                 dice.addItem(f"strike back with {name}", name)
             # Research used inside the reaction (1x por batalha each).
             boosts = []
-            for index, perk in enumerate(item.get("perks") or []):
+            steel = [perk for perk in item.get("perks") or [] if perk["key"] == "bsh_resistencia"]
+            if steel:
+                # Pele de Aço (10.16): a reaction of its own, no roll, the damage halved.
+                button = QPushButton(f"🛡 {steel[0]['name'].upper()}  ·  ½ DAMAGE, NO ROLL")
+                button.setToolTip("Your reaction this round: nothing is rolled, the hit's damage is halved "
+                                  "(1x per battle)")
+                button.clicked.connect(lambda _c=False, rid=item["id"]: self._react(
+                    rid, "BLOQUEIO", None, ["bsh_resistencia"]))
+                grid.addWidget(button, 8, 0, 1, 2)
+                if item.get("spent"):
+                    button.setEnabled(False)
+                    button.setToolTip(item["spent"])
+            for index, perk in enumerate(perk for perk in item.get("perks") or [] if perk["key"] != "bsh_resistencia"):
                 tip = ("Your ESQUIVA or BLOQUEIO works without rolling (1x per battle)"
                        if perk["key"] == "neu_instintiva" else "+3 on this reaction (1x per battle)")
                 check = QCheckBox(("⚡ " if perk["key"] == "neu_instintiva" else "🧮 ") + perk["name"])
                 check.setToolTip(tip)
                 check.perk_key = perk["key"]
-                grid.addWidget(check, 4 + index // 2, index % 2)
+                grid.addWidget(check, 6 + index // 2, index % 2)
                 boosts.append(check)
             for key, label, tip, row, column in buttons:
                 button = QPushButton(label)
@@ -6650,9 +7686,19 @@ class MainWindow(QMainWindow):
                 if key == "CONTRA" and not item.get("counter_dice"):
                     button.setEnabled(False)
                     button.setToolTip("You need an attack (custom die) to strike back with")
-                grid.addWidget(button, row, column)
+                if item.get("spent") and key != "NENHUMA":
+                    button.setEnabled(False)
+                    button.setToolTip(item["spent"])
+                grid.addWidget(button, row, column, 1, 2)          # one per row: nothing cut off
             if item.get("counter_dice"):
-                grid.addWidget(dice, 3, 0, 1, 2)
+                grid.addWidget(dice, 5, 0, 1, 2)
+            help_text = QLabel(item["spent"] if item.get("spent") else
+                               "ESQUIVA: no damage · BLOQUEIO: less damage, even if it fails · CONTRA: take the "
+                               "hit, then strike back · (n) = with 15+ on the test")
+            help_text.setObjectName("muted")
+            help_text.setWordWrap(True)
+            help_text.setStyleSheet("font-size: 8pt;")
+            grid.addWidget(help_text, 8, 0, 1, 2)
             self.battle_react_layout.addWidget(box)
 
     def _react(self, request_id, choice, counter_key=None, perks=()):
@@ -6669,23 +7715,299 @@ class MainWindow(QMainWindow):
         self._run(lambda: self.battle.react(request_id, choice, actor, counter_key=counter_key, perks=perks), done,
                   f"REACTING #{request_id}")
 
-    def _npc_attack(self):
-        pin_id = self.battle_board.selected_pin
-        target = self.battle_npc_target.currentData()
-        if pin_id is None or target is None:
+    # ------------------------------------------------ GM: COMMAND (10.13.1)
+    def _show_command(self, pin):
+        """The GM's COMMAND box for the selected pin: its card, its dice (a
+        ficha) or the attacks saved on it."""
+        state = self._battle_state or {}
+        if not state.get("session"):
+            self.battle_cmd_box.hide()
             return
+        self.battle_cmd_box.show()
+        pins = state.get("pins") or []
+        order = {"ENEMY": 0, "ALLY": 1, "PLAYER": 2}
+        listed = sorted(pins, key=lambda other: (order.get(other["kind"], 3), other["name"].lower()))
+        signature = [(other["id"], other["name"], other["kind"], other.get("hp"), other.get("max_hp"))
+                     for other in listed]
+        if signature != self._cmd_pick_signature:
+            self._cmd_pick_signature = signature
+            self.battle_cmd_pick.blockSignals(True)
+            self.battle_cmd_pick.clear()
+            self.battle_cmd_pick.addItem("— pick a pin —", None)
+            for other in listed:
+                hp = f" · {other['hp']}/{other['max_hp']} HP" if other.get("hp") is not None else ""
+                self.battle_cmd_pick.addItem(f"{other['name']} · {other['kind'].lower()}{hp}", other["id"])
+            self.battle_cmd_pick.blockSignals(False)
+        self.battle_cmd_pick.setCurrentIndex(max(0, self.battle_cmd_pick.findData((pin or {}).get("id"))))
+        session = state.get("session") or {}
+        live = session.get("status") == "BATTLE"
+        if self._npc_aim and (pin is None or self._npc_aim["pin"] != pin["id"]):
+            self._npc_cancel_aim()
+        if pin is None:
+            self.battle_cmd_card.setText("Click a pin on the map (or pick it above) to act with it.")
+            for widget in (self.battle_cmd_hp, self.battle_cmd_rolls, self.battle_cmd_attacks):
+                widget.hide()
+            self._update_cmd_rolls(None)
+            return
+        color = KIND_COLORS.get(pin["kind"], "#cccccc")
+        lines = [f"<span style='font-size:12pt; font-weight:700; color:{color}'>{html.escape(pin['name'])}</span>"
+                 f" <span style='color:#91a99b'>{pin['kind'].lower()}</span>"]
+        bits = []
+        if pin.get("hp") is not None:
+            bits.append(f"HP <b>{pin['hp']}</b>/{pin['max_hp']}")
+        if pin.get("fv") is not None:
+            bits.append(f"FV {pin['fv']}/{pin['max_fv']}")
+        if pin.get("move_left") is not None:
+            bits.append(f"{pin['move_left']} blocks left")
+        if pin.get("state") == "DEFEATED":
+            bits.append("<span style='color:#9fb3a6'>DEFEATED</span>")
+        if bits:
+            lines.append(" · ".join(bits))
+        if live and session.get("turn_pin_id") == pin["id"]:
+            lines.append("<span style='color:#ffd54a; font-weight:700'>▶ ITS TURN</span>")
+        if pin.get("conditions"):
+            lines.append("<span style='color:#ffb36b'>" + html.escape(", ".join(
+                entry["name"] for entry in pin["conditions"])) + "</span>")
+        if pin["kind"] == "PLAYER" and pin.get("user_name"):
+            lines.append(f"<span style='color:#91a99b'>{html.escape(pin['user_name'])}'s pin: they act on their "
+                         "turn; you can still roll for it.</span>")
+        self.battle_cmd_card.setText("<br>".join(lines))
+        self.battle_cmd_hp.show()
+        has_ficha = bool(pin.get("sheet_id"))
+        self.battle_cmd_rolls.setVisible(has_ficha)
+        self._update_cmd_rolls(pin if has_ficha else None)
+        self.battle_cmd_attacks.setVisible(not has_ficha)
+        if not has_ficha:
+            self._fill_npc_attacks(pin, live)
+
+    def _command_picked(self, _index):
+        pin_id = self.battle_cmd_pick.currentData()
+        if pin_id is None:
+            return
+        self.battle_board.select_pin(pin_id)
+        token = self.battle_board.tokens.get(pin_id)
+        if token is not None:
+            self.battle_board.centerOn(token)
+        self._show_battle_pin(pin_id)
+
+    def _fill_npc_attacks(self, pin, live):
+        signature = (pin["id"], repr(pin.get("npc_attacks")), live, repr(self._npc_aim))
+        if getattr(self, "_npc_list_signature", None) == signature:
+            return
+        self._npc_list_signature = signature
+        self._clear_layout(self.battle_cmd_attack_layout)
+        attacks = pin.get("npc_attacks") or []
+        if not attacks:
+            empty = QLabel("No attacks yet: + NEW ATTACK (e.g. Garra, ACERTO 1d20+3, DANO 2d6).")
+            empty.setObjectName("muted")
+            empty.setWordWrap(True)
+            self.battle_cmd_attack_layout.addWidget(empty)
+        for index, attack in enumerate(attacks):
+            shape = attack.get("ataque")
+            text = f"{attack['nome']}{'  ⌖' if shape else ''}   🎯 {attack['acerto']} → 💥 {attack['dano']}"
+            button = QPushButton(text)
+            button.setCheckable(True)
+            button.setChecked(bool(self._npc_aim and self._npc_aim["pin"] == pin["id"]
+                                   and self._npc_aim["index"] == index))
+            button.setEnabled(live)
+            tip = {"poder": "PODER", "arma": "ARMA"}.get(attack.get("categoria"), "FÍSICO")
+            tip += " · " + (attack_text(shape) if shape else "single target: click someone")
+            button.setToolTip(tip + "\nRight-click: edit / delete" + ("" if live else "\n(attacks are for a live battle)"))
+            button.setStyleSheet("QPushButton { text-align: left; padding: 5px 8px; }")
+            button.clicked.connect(lambda _c=False, pid=pin["id"], i=index: self._npc_aim_toggle(pid, i))
+            button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            button.customContextMenuRequested.connect(
+                lambda _pos, i=index, b=button: self._npc_attack_menu(i, b))
+            self.battle_cmd_attack_layout.addWidget(button)
+        self._npc_aim_preview()
+
+    def _npc_pin(self):
+        return self._battle_pin(self.battle_board.selected_pin)
+
+    def _npc_aim_toggle(self, pin_id, index):
+        if self._npc_aim and self._npc_aim["pin"] == pin_id and self._npc_aim["index"] == index:
+            self._npc_cancel_aim()
+            return
+        pin = self._battle_pin(pin_id) or {}
+        attacks = pin.get("npc_attacks") or []
+        if index >= len(attacks):
+            return
+        attack = attacks[index]
+        self._npc_aim = {"pin": pin_id, "index": index, "attack": attack}
+        self.battle_board.set_attack(pin_id, attack.get("ataque") or PICK_SOMEONE)
+        self.battle_board.setFocus()
+        self._npc_list_signature = None
+        self._show_command(pin)
+
+    def _npc_cancel_aim(self):
+        aim, self._npc_aim = self._npc_aim, None
+        if aim and self.battle_board.attack and self.battle_board.attack[0] == aim["pin"]:
+            self.battle_board.set_attack(None, None)
+        self._npc_list_signature = None
+        self.battle_cmd_aim_info.setText("")
+
+    def _npc_cancelled(self):
+        if self._npc_aim:
+            self._npc_aim = None
+            self._npc_list_signature = None
+            self._show_command(self._npc_pin())
+
+    def _npc_aim_preview(self):
+        """What the attack being aimed would hit (under the mouse)."""
+        self.battle_cmd_aim_info.setVisible(bool(self._npc_aim))
+        if not self._npc_aim:
+            self.battle_cmd_aim_info.setText("")
+            return
+        attack = self._npc_aim["attack"]
+        shot = self.battle_board.preview()
+        if shot is None:
+            text = "Point at the map and click the target · Esc / right-click cancels."
+        elif not shot["ok"]:
+            text = f"✖ {shot['error']}"
+        else:
+            names = [other["name"] for other in shot["hits"]]
+            text = ("HITS: " + ", ".join(names) + " — click to attack.") if names else "Nobody there."
+        self.battle_cmd_aim_info.setText(f"🎯 {attack['nome']}: {text}")
+
+    def _npc_fire(self, x, y):
+        """A target was clicked while aiming a saved attack: roll it."""
+        aim = self._npc_aim
+        board = self.battle_board
+        if not aim or not board.attack or board.attack[0] != aim["pin"]:
+            return
+        attack = aim["attack"]
+        shape = attack.get("ataque")
+        target_id = None
+        if shape:
+            shot = board.preview()
+            names = [other["name"] for other in (shot or {}).get("hits") or []] if shot and shot["ok"] else []
+        else:
+            picked = [other for other in board.engine_board().pins_at((x, y))
+                      if other["id"] != aim["pin"] and other.get("state") != "DEFEATED"]
+            if not picked:
+                return
+            target_id, names = picked[0]["id"], [picked[0]["name"]]
+        if not self._confirm_attack(attack["nome"], names):
+            return                                       # still aiming
+        self._npc_cancel_aim()
         actor = int(self.user["id"])
-        label, acerto, dano = (self.battle_npc_label.text(), self.battle_npc_acerto.text(),
-                               self.battle_npc_dano.text())
+        pin_id = aim["pin"]
 
         def done(result):
-            what = f"⚔ {result['label']}: ACERTO {result['acerto']}, {result['total']} damage"
-            self.app_status_bar.showMessage(what + (" // waiting for the player's reaction" if result.get("waiting")
-                                                    else ""), 10000)
+            what = f"⚔ {result['label']}"
+            if result.get("acerto") is not None:
+                what += f": ACERTO {result['acerto']}"
+            if result.get("total") is not None:
+                what += f", {result['total']} damage"
+            if result.get("targets"):
+                what += " → " + ", ".join(result["targets"])
+            self.app_status_bar.showMessage(what + (" // waiting for the reaction (an ally's: pick it in REQUESTS & REACTIONS), then the damage is rolled"
+                                                    if result.get("waiting") else ""), 10000)
             self.load_session_state(quiet=True)
             self._post_battle_events()
 
-        self._run(lambda: self.battle.npc_attack(pin_id, target, label, acerto, dano, actor), done, "NPC ATTACK")
+        self._run(lambda: self.battle.npc_attack(
+            pin_id, target_id, attack["nome"], attack["acerto"], attack["dano"], actor,
+            aim=(x, y) if shape else None, ataque=shape, categoria=attack.get("categoria", "fisico"),
+            condicao=attack.get("condicao")),
+            done, "NPC ATTACK")
+
+    def _npc_attack_menu(self, index, button):
+        menu = QMenu(self)
+        menu.addAction("Edit", lambda: self._edit_npc_attack(index))
+        menu.addAction("Duplicate", lambda: self._edit_npc_attack(index, copy=True))
+        menu.addAction("Delete", lambda: self._delete_npc_attack(index))
+        menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+
+    def _save_npc_attacks(self, pin_id, attacks, label="SAVING ATTACKS"):
+        actor = int(self.user["id"])
+        self._npc_list_signature = None
+        self._run(lambda: self.battle.set_npc_attacks(pin_id, attacks, actor),
+                  lambda _result: self.load_session_state(quiet=True), label)
+
+    def _delete_npc_attack(self, index):
+        pin = self._npc_pin()
+        if not pin:
+            return
+        attacks = list(pin.get("npc_attacks") or [])
+        if index < len(attacks):
+            del attacks[index]
+            self._npc_cancel_aim()
+            self._save_npc_attacks(pin["id"], attacks, "DELETING ATTACK")
+
+    def _edit_npc_attack(self, index, copy=False):
+        """Dialog: one saved attack of the selected pin (new when ``index``
+        is None)."""
+        pin = self._npc_pin()
+        if not pin:
+            return
+        attacks = list(pin.get("npc_attacks") or [])
+        current = dict(attacks[index]) if index is not None and index < len(attacks) else {}
+        if copy:
+            current["nome"] = (current.get("nome") or "Ataque")[:26] + " (2)"
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"Attack // {pin['name']}")
+        form = QFormLayout(dialog)
+        name = QLineEdit(current.get("nome", ""))
+        name.setMaxLength(30)
+        name.setPlaceholderText("Garra, Tiro, Bola de fogo...")
+        acerto = QLineEdit(current.get("acerto", ""))
+        acerto.setPlaceholderText("1d20+3 (blank = 1d20)")
+        acerto.setToolTip("To hit: the target reacts against it")
+        dano = QLineEdit(current.get("dano", ""))
+        dano.setPlaceholderText("2d6+1 (negative heals)")
+        kind = QComboBox()
+        for key, text in (("fisico", "FÍSICO"), ("arma", "ARMA"), ("poder", "PODER")):
+            kind.addItem(text, key)
+        kind.setCurrentIndex(max(0, kind.findData(current.get("categoria", "fisico"))))
+        kind.setToolTip("Which RESISTÊNCIA / research applies against it")
+        shape_state = {"spec": current.get("ataque")}
+        shape_button = QPushButton("")
+
+        def show_shape():
+            spec = shape_state["spec"]
+            shape_button.setText(("⌖ " + attack_text(spec)) if spec else "single target (click someone) — change…")
+
+        def edit_shape():
+            try:
+                from .qt_targeting import AttackDialog
+            except ImportError:
+                from qt_targeting import AttackDialog
+            editor = AttackDialog(dialog, shape_state["spec"], name.text() or "attack")
+            if editor.exec() == QDialog.DialogCode.Accepted:
+                shape_state["spec"] = editor.spec()
+                show_shape()
+
+        shape_button.clicked.connect(edit_shape)
+        show_shape()
+        on_hit = QLineEdit(on_hit_text(current.get("condicao")))
+        on_hit.setPlaceholderText("ENVENENADO 2 (blank = none)")
+        on_hit.setToolTip("ON HIT: the condition it leaves on whoever it hits, and for how many rounds. "
+                          "Its origin is this pin.")
+        form.addRow("NAME", name)
+        form.addRow("ACERTO", acerto)
+        form.addRow("DANO", dano)
+        form.addRow("TYPE", kind)
+        form.addRow("SHAPE", shape_button)
+        form.addRow("ON HIT", on_hit)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        entry = {"nome": name.text(), "acerto": acerto.text(), "dano": dano.text(),
+                 "categoria": kind.currentData()}
+        if shape_state["spec"]:
+            entry["ataque"] = shape_state["spec"]
+        if on_hit.text().strip():
+            entry["condicao"] = on_hit.text()
+        if index is None or copy:
+            attacks.append(entry)
+        else:
+            attacks[index] = entry
+        self._npc_cancel_aim()
+        self._save_npc_attacks(pin["id"], attacks)
 
     # ------------------------------------------------ condition types (GM)
     def _condition_types_dialog(self):
@@ -7066,7 +8388,7 @@ class MainWindow(QMainWindow):
             return
         actor = int(self.user["id"])
         self._battle_call(lambda: self.battle.start_battle(session_id, actor), "STARTING BATTLE")
-        self.session_side_tabs.setCurrentIndex(0)
+        self.turn_order_panel.set_collapsed(False)
 
     def next_battle_turn(self):
         session_id = self._session_id()
@@ -7398,8 +8720,36 @@ class MainWindow(QMainWindow):
         perk_kind = perk_of(node["node_key"])["tipo"]
         how = ("AUTOMATIC" if is_applied(node["node_key"]) else "AUTOMATIC IN BATTLE (COMING)") \
             if perk_kind == AUTO else ("ASK THE GM WHEN YOU USE IT" if perk_kind == PEDIDO else "DECIDED WITH THE GM")
-        if perk_of(node["node_key"]).get("reacao"):
-            how = "TICK IT WHEN YOU REACT (1x PER BATTLE)"
+        mode = battle_mode(node["node_key"])
+        once = {"batalha": ", 1x PER BATTLE", "operacao": ", 1x PER OPERATION"}.get(use_limit(node["node_key"]), "")
+        if mode == "ALVO":
+            # Used on someone picked in ✨ USAR PERK; the app applies it (10.16). (It said "the enemy"
+            # for the ally perks too: Engenharia Celular, Simbiose, Purgar...)
+            whom = {"INIMIGO": "THE ENEMY", "ALIADO": "THE ALLY", "ALIADO_ADJ": "THE ALLY NEXT TO YOU",
+                    "ALIADO_OU_VOCE": "YOU OR AN ALLY NEXT TO YOU", "CAIDO_ADJ": "THE ALLY DOWN NEXT TO YOU",
+                    "CAIDO": "THE ALLY THAT IS DOWN", "QUALQUER": "THE CENTRE"}.get(
+                use_spec(node["node_key"]).get("alvo"), "WHO")
+            if node["node_key"] == "cel_cicatrizacao":
+                once = ", ONCE PER ALLY PER BATTLE"
+            target = f"PICK {whom} IN ✨ USAR PERK{once}: THE APP APPLIES IT"
+            how = f"AUTOMATIC + {target}" if perk_kind == AUTO else target
+        elif mode == "DIRETO":
+            # 10.19: used in ✨ USAR PERK and applied by the app at once.
+            how = f"USE IT IN ✨ USAR PERK{once}: THE APP APPLIES IT"
+        elif mode == "TESTE":
+            # The GM approves; the app adds the bonus to the next roll of that test.
+            how += f" + ✨ USAR PERK: THE GM APPROVES, +3 ON YOUR NEXT ROLL OF THAT TEST"
+        elif perk_kind == AUTO and perk_of(node["node_key"]).get("pedido"):
+            how += f" + THE REST: ASK THE GM (✨ USAR PERK{once})"
+        if mode == "REACAO":
+            how = ("PICK IT IN THE REACT! BOX (1x PER BATTLE)" if node["node_key"] == "bsh_resistencia"
+                   else "TICK IT WHEN YOU REACT (1x PER BATTLE)")
+            if node["node_key"] in ("neu_calculo",):
+                how += " + ✨ USAR PERK: +3 ON A MENTE / TÉCNICA TEST (THE GM APPROVES)"
+        elif mode == "BOTAO":
+            how = "YOUR 🦴 BUTTON IN BATTLE, AFTER A HIT (1x PER BATTLE)"
+        elif mode == "LIGA":
+            how = "SWITCH IT ON / OFF IN BATTLE (🌿 AURA, FREE; 1d3 FV PER TURN WHILE ON)"
         self.research_meta.setText(
             f"{tree_title(nodes, node['tree']).upper()}  ·  TIER {tier}" + ("  ·  CAPSTONE" if capstone else "")
             + f"  ·  {self.RESEARCH_KIND_LABELS.get(kind, kind)}  ·  {how}"
@@ -7471,7 +8821,11 @@ class MainWindow(QMainWindow):
                 "nothing comes after it.</span>" if capstone else "")
         can_start = own and kind == "READY"
         self.research_start.setEnabled(can_start)
-        if can_start:
+        if kind == "DONE" and needs_choice(node["node_key"]) == "poder" and not node.get("choice"):
+            # (Intensidade researched before 10.19: its power isn't picked yet)
+            self.research_start.setEnabled(own or is_admin_role(self.user["role"]))
+            self.research_start.setText("PICK THE POWER")
+        elif can_start:
             self.research_start.setText(f"UNLOCK NOW  ·  {self._research_price(node)}")
         else:
             self.research_start.setText({
@@ -7483,6 +8837,14 @@ class MainWindow(QMainWindow):
     def _start_selected_research(self):
         node = self._selected_research()
         if node is None:
+            return
+        if node_kind(node) == "DONE" and needs_choice(node["node_key"]) == "poder" and not node.get("choice"):
+            choice = self._research_choice(node)
+            if not choice:
+                return
+            target, actor = self._research_target(), int(self.user["id"])
+            self._run(lambda: self.research.set_choice(target, node["node_key"], choice, actor),
+                      lambda _result: self.refresh_research(), "PICKING THE POWER")
             return
         attribute = str(node.get("attr_cost") or "")
         ficha = (self._research_state or {}).get("ficha") or {}
@@ -7513,6 +8875,16 @@ class MainWindow(QMainWindow):
     def _research_choice(self, node):
         """The attribute a node like Aprimoramento Hereditário raises (None
         when it asks nothing, False when the player cancels)."""
+        if needs_choice(node["node_key"]) == "poder":
+            # Intensidade: one of your PODER dice (FICHAS, TYPE = PODER) gets +2 damage, +1 range.
+            powers = list(((self._research_state or {}).get("ficha") or {}).get("poderes") or [])
+            if not powers:
+                QMessageBox.information(self, node["name"], "Your main ficha (★) has no PODER die yet: on the "
+                                        "FICHAS page, set a die's TYPE to PODER first.")
+                return False
+            picked, ok = QInputDialog.getItem(self, node["name"], "Which power gets +2 damage and +1 range?",
+                                              powers, 0, False)
+            return picked if ok and picked in powers else False
         if needs_choice(node["node_key"]) != "atributo":
             return None
         labels = [ATTRIBUTE_LABELS[key] for key in ATTRIBUTES]
@@ -7636,7 +9008,7 @@ class MainWindow(QMainWindow):
         self.notification_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.notification_list.setItemDelegate(
             NotificationDelegate(lambda: self.themes.get(self._current_theme, THEMES["Classic Green"]),
-                                 self.notification_list))
+                                 self.notification_list, avatar=self._notification_avatar))
         self.notification_list.currentRowChanged.connect(self._show_notification_detail)
         self.notification_list.itemClicked.connect(self._notification_clicked)
         split.addWidget(self.notification_list)
@@ -9370,11 +10742,13 @@ class MainWindow(QMainWindow):
 
     def refresh_notifications(self, quiet=False):
         user_id = int(self.user["id"])
+        def load():
+            rows = self.operations.notifications(user_id)
+            self._absorb_pictures({int(row["actor_id"]) for row in rows if row["actor_id"] is not None})
+            return rows, self.operations.unread_notification_count(user_id)
+
         return self._run(
-            lambda: (
-                self.operations.notifications(user_id),
-                self.operations.unread_notification_count(user_id),
-            ),
+            load,
             self._show_notifications,
             "LOADING NOTIFICATIONS",
             quiet=quiet,
@@ -9384,9 +10758,9 @@ class MainWindow(QMainWindow):
     def _notification_time(value):
         value = str(value or "")
         try:
-            return datetime.fromisoformat(
+            return to_local(datetime.fromisoformat(
                 value.replace("Z", "+00:00")
-            ).astimezone().strftime("%b %d, %Y  %I:%M %p")
+            )).strftime("%b %d, %Y  %I:%M %p")
         except ValueError:
             return value or "Time unavailable"
 
@@ -9395,6 +10769,7 @@ class MainWindow(QMainWindow):
         self._notification_rows = [_plain(row) for row in rows]
         self._notification_unread = int(unread or 0)
         self._fill_notification_list()
+        self._maybe_message_toast()
         self.nav.item(6).setText(f"NOTIFICATIONS ({unread})" if unread else "NOTIFICATIONS")
         self.overview_notifications_button.setText(
             f"OPEN NOTIFICATIONS // {unread} UNREAD" if unread
@@ -9482,7 +10857,9 @@ class MainWindow(QMainWindow):
         category = str((notification or {}).get("category") or "SYSTEM").upper()
         color, label, action, _page = category_style(category, theme["accent"])
         self.notification_details.setStyleSheet(self._notification_style_sheet(color))
-        self.notification_badge.setPixmap(category_badge(category, 52, theme["accent"]) if notification
+        sender_picture = self._notification_avatar(notification, 52) if notification else None
+        self.notification_badge.setPixmap(sender_picture if sender_picture is not None
+                                          else category_badge(category, 52, theme["accent"]) if notification
                                           else QPixmap())
         self.notification_title.setText(
             notification.get("title", "Select a notification")
@@ -11323,11 +12700,14 @@ class MainWindow(QMainWindow):
         self._run(load_conversations, self._show_conversations, "LOADING CONVERSATIONS")
 
     def _conversation_payload(self, user_id):
-        return (
-            self.operations.conversations(user_id),
+        rows = self.operations.conversations(user_id)
+        result = (
+            rows,
             self.operations.online_user_ids(stale_after=25),
             self.operations.conversation_unread_summaries(user_id),
         )
+        self._absorb_pictures([user_id] + [row["dm_user_id"] for row in rows if row["dm_user_id"] is not None])
+        return result
 
     def _show_conversations(self, result):
         rows, online_user_ids, unread_summaries = result
@@ -11349,6 +12729,7 @@ class MainWindow(QMainWindow):
             )
             entry.setData(Qt.ItemDataRole.UserRole + 2, unread_count)
             entry.setText(self._conversation_item_text(item, unread_summaries))
+            entry.setIcon(QIcon(self._conversation_avatar(item)))
             self._style_conversation_item(entry, item)
             self.conversation_list.addItem(entry)
             if int(item["id"]) == previous:
@@ -11365,6 +12746,7 @@ class MainWindow(QMainWindow):
         self._filter_conversations(self.conversation_search.text())
         if self.conversation_list.currentRow() < 0 and self.conversation_list.count():
             self.conversation_list.setCurrentRow(0)
+        self._show_own_picture()
 
     @staticmethod
     def _conversation_name(row):
@@ -11416,6 +12798,7 @@ class MainWindow(QMainWindow):
             row = rows_by_id.get(int(item.data(Qt.ItemDataRole.UserRole)))
             if row:
                 item.setText(self._conversation_item_text(row))
+                item.setIcon(QIcon(self._conversation_avatar(row)))      # (the online ring)
                 self._style_conversation_item(item, row)
         online_count = sum(
             1 for row in self._conversation_rows
@@ -11479,6 +12862,7 @@ class MainWindow(QMainWindow):
         messages = self.operations.messages(
             conversation_id, int(self.user["id"])
         )
+        self._absorb_pictures({int(_plain(row)["sender_id"]) for row in messages})
         self.operations.mark_conversation_read(
             conversation_id, int(self.user["id"])
         )
@@ -11522,15 +12906,13 @@ class MainWindow(QMainWindow):
             online = int(row.get("dm_user_id") or -1) in self._online_user_ids
             self.chat_presence.setText("● ONLINE" if online else "● OFFLINE")
             self.chat_presence.setProperty("online", online)
-            self.chat_avatar.setText("👤")
         elif kind == "SQUAD":
             self.chat_presence.setText("SQUAD CONVERSATION")
             self.chat_presence.setProperty("online", False)
-            self.chat_avatar.setText("🛡")
         else:
             self.chat_presence.setText("GROUP CONVERSATION")
             self.chat_presence.setProperty("online", False)
-            self.chat_avatar.setText("👥")
+        self.chat_avatar.setPixmap(self._conversation_avatar(row, 42))
         self.chat_presence.style().unpolish(self.chat_presence)
         self.chat_presence.style().polish(self.chat_presence)
 
@@ -11575,7 +12957,7 @@ class MainWindow(QMainWindow):
         except ValueError:
             return text
         if moment.tzinfo is not None:
-            moment = moment.astimezone()
+            moment = to_local(moment)          # (a date before 1970 crashed on Windows)
         today = datetime.now(moment.tzinfo).date() if moment.tzinfo else datetime.now().date()
         return moment.strftime("%H:%M") if moment.date() == today else moment.strftime("%d/%m %H:%M")
 
@@ -11587,10 +12969,17 @@ class MainWindow(QMainWindow):
             # used to leave every old bubble alive (a leak per chat opened).
             self._clear_layout(self.message_bubble_layout)
             self._reaction_bars = {}
+            self._bubble_avatars = []
+            self._last_bubble_sender = None
         elif self.message_bubble_layout.count():
             self.message_bubble_layout.takeAt(
                 self.message_bubble_layout.count() - 1
             )
+        if not hasattr(self, "_bubble_avatars"):
+            self._bubble_avatars = []
+        conversation = next((row for row in getattr(self, "_conversation_rows", [])
+                             if int(row["id"]) == int(self._selected_conversation or -1)), {})
+        group_chat = bool(conversation) and conversation.get("conversation_type") != "DM"
 
         for row in rows:
             message = _plain(row)
@@ -11641,12 +13030,25 @@ class MainWindow(QMainWindow):
             self._reaction_bars[message_id] = reaction_layout
             self._fill_reaction_bar(message_id, message.get("reactions") or [], own_message)
             column.addWidget(reactions, 0, Qt.AlignmentFlag.AlignRight if own_message else Qt.AlignmentFlag.AlignLeft)
+            sender_id = int(message["sender_id"])
             if own_message:
                 row_layout.addStretch(1)
                 row_layout.addLayout(column)
             else:
+                if group_chat:
+                    # Like WhatsApp: who wrote it, on the first of their run.
+                    picture = QLabel()
+                    picture.setObjectName("messageAvatar")
+                    picture.setFixedSize(30, 30)
+                    if getattr(self, "_last_bubble_sender", None) != sender_id:
+                        name = str(message.get("display_name") or "?")
+                        picture.setPixmap(self._avatar(sender_id, name, 30))
+                        self._bubble_avatars.append((picture, sender_id, name))
+                    row_layout.addWidget(picture, 0, Qt.AlignmentFlag.AlignTop)
+                    row_layout.addSpacing(6)
                 row_layout.addLayout(column)
                 row_layout.addStretch(1)
+            self._last_bubble_sender = sender_id
             self.message_bubble_layout.addLayout(row_layout)
         self.message_bubble_layout.addStretch(1)
         # Opening a chat, or your own new message, always lands on the newest
@@ -11935,9 +13337,13 @@ class MainWindow(QMainWindow):
         known_reactions = getattr(self, "_reactions_token", {}).get(conversation_id)
 
         def poll():
-            return self.operations.message_poll(
+            result = self.operations.message_poll(
                 user_id, conversation_id, after_id, known_latest, known_reactions
             )
+            senders = {int(_plain(row)["sender_id"]) for row in result.get("messages") or []}
+            if senders - set(self._avatars.known()):
+                self._absorb_pictures(senders)            # someone new in the chat
+            return result
 
         def update(result):
             rows, unread = result["messages"], result["unread"]
@@ -12289,6 +13695,13 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
 
+def _scrollbar_colors(accent, line):
+    """(handle, handle on hover) of the scroll bars: the theme's accent, see-through."""
+    color = QColor(accent) if QColor(accent).isValid() else QColor(line)
+    return (f"rgba({color.red()}, {color.green()}, {color.blue()}, 85)",
+            f"rgba({color.red()}, {color.green()}, {color.blue()}, 190)")
+
+
 def install_styles(app: QApplication, theme_name="Classic Green", themes=None):
     app.setStyle("Fusion")
     theme = (themes or THEMES).get(theme_name, THEMES["Classic Green"])
@@ -12296,8 +13709,20 @@ def install_styles(app: QApplication, theme_name="Classic Green", themes=None):
     accent, text, muted, line, button = (
         theme["accent"], theme["text"], theme["muted"], theme["line"], theme["button"]
     )
+    handle, handle_hover = _scrollbar_colors(accent, line)
     app.setStyleSheet(f"""
         QWidget {{ background: {bg}; color: {text}; font-family: 'Segoe UI'; font-size: 10pt; }}
+        QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px 1px 2px 0; border: 0; }}
+        QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 0 2px 1px 2px; border: 0; }}
+        QScrollBar::handle:vertical {{ background: {handle}; min-height: 32px; border-radius: 4px;
+            margin: 0 2px 0 2px; }}
+        QScrollBar::handle:horizontal {{ background: {handle}; min-width: 32px; border-radius: 4px;
+            margin: 2px 0 2px 0; }}
+        QScrollBar::handle:vertical:hover, QScrollBar::handle:horizontal:hover,
+        QScrollBar::handle:vertical:pressed, QScrollBar::handle:horizontal:pressed {{ background: {handle_hover}; }}
+        QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; border: 0; background: none; }}
+        QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}
+        QAbstractScrollArea::corner {{ background: transparent; border: 0; }}
         QMainWindow#lshMainWindow, QWidget#crtMonitor {{ background: transparent; }}
         QLabel {{ background: transparent; }}
         #sidebar {{ background: {panel}; border-right: 1px solid {line}; }}

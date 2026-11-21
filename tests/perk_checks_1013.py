@@ -71,7 +71,7 @@ class Env:
 
     def grant(self, key, choice=None):
         if perk_of(key).get("escolha") and choice is None:
-            choice = "mente"
+            choice = "raio" if perk_of(key)["escolha"] == "poder" else "mente"   # (Intensidade: Kai's PODER die)
         self.research.grant_research(self.kai, key, self.gm, choice)
         data = self.data()
         # Full FV / VIDA, so no turn-start regen roll changes the dice order.
@@ -108,6 +108,13 @@ class Env:
 
     def hp(self, pin_id):
         return int(self.pin(pin_id)["hp"])
+
+    def gm_reacts(self, reaction=None):
+        """10.20.2: a hit on an ALLY waits for the GM's reaction: answer them (none = NO REACTION)."""
+        for request in self.fight.pending_requests(self.gm):
+            info = request["payload"].get("reacao") or {}
+            if request["status"] == "PENDING" and info.get("estado") == "AGUARDANDO" and info.get("quem") == "MESTRE":
+                self.fight.resolve_damage_request(request["id"], True, self.gm, reaction=reaction)
 
     def close(self):
         shutil.rmtree(self.folder, ignore_errors=True)
@@ -361,15 +368,91 @@ def _fog(key):
     return perk > base, f"cells seen through the fog {base} → {perk}"
 
 
+def _aura_on(env):
+    try:
+        env.fight.set_aura(env.kai_pin, True, env.kai)
+    except ValueError:
+        pass                                                 # (without the perk)
+
+
 def _aura_heal(key):
     def healed(env):
         fight = env.battle()
+        _aura_on(env)
         fight.adjust_hp(env.ally, -5, env.gm)
         with env.db.connect() as con:
             fight._aura_heal(con, env.session, fight._pin(con, env.ally), [])
         return env.hp(env.ally)
     base, perk = _pair(key, healed)
-    return perk == base + 1, f"Ally next to Kai at its turn start: {base} → {perk} VIDA"
+    expected = 1 + 2 // 2                                   # 1 + half of Kai's MENTE 2
+    return perk == base + expected, f"Ally next to Kai at its turn start: {base} → {perk} VIDA (1 + MENTE/2)"
+
+
+def _aura_reach(key):
+    """An ally 2 blocks from Kai heals too (3 blocks: not)."""
+    def healed(env):
+        fight = env.battle()
+        _aura_on(env)
+        out = []
+        for x in (4, 5):                                     # Kai is at (2, 2): 2 and 3 blocks away
+            fight.move_pin(env.ally, x, 4, env.gm)
+            fight.adjust_hp(env.ally, -5, env.gm)
+            before = env.hp(env.ally)
+            with env.db.connect() as con:
+                fight._aura_heal(con, env.session, fight._pin(con, env.ally), [])
+            out.append(env.hp(env.ally) - before)
+        return tuple(out)
+    base, perk = _pair(key, healed)
+    return base == (0, 0) and perk[0] > 0 and perk[1] == 0, f"Ally 2 / 3 blocks away heals {perk} (without: {base})"
+
+
+def _heal_back(key):
+    """Kai heals the Ally with cura and gets half of it back."""
+    def healed(env):
+        fight = env.battle()
+        fight.adjust_hp(env.ally, -10, env.gm)
+        fight.adjust_hp(env.kai_pin, -10, env.gm)
+        kai, ally = env.hp(env.kai_pin), env.hp(env.ally)
+        fight.damage_roll(env.kai_pin, "cura", env.ally, env.gm)
+        return env.hp(env.kai_pin) - kai, env.hp(env.ally) - ally
+    base, perk = _pair(key, healed)
+    return base[0] == 0 and perk[0] == perk[1] // 2 > 0, f"Kai heals Ally {perk[1]}, gets {perk[0]} back"
+
+
+def _healing_received(key):
+    """Zed heals Kai with cura: + Kai's VIGOR (2)."""
+    def healed(env):
+        env.sheets.update_sheet(env.zed_sheet, env.zed, custom_dice={"cura": {"expr": "-1d4"}})
+        fight = env.battle()
+        fight.move_pin(env.zed_pin, 1, 2, env.gm)
+        fight.adjust_hp(env.kai_pin, -10, env.gm)
+        before = env.hp(env.kai_pin)
+        fight.damage_roll(env.zed_pin, "cura", env.kai_pin, env.gm)
+        return env.hp(env.kai_pin) - before
+    base, perk = _pair(key, healed)
+    return perk == base + 2, f"Zed's cura on Kai heals {base} → {perk} (+VIGOR)"
+
+
+def _fv_at_end(key):
+    def end(env):
+        fight = env.battle()
+        env.sheets.adjust_stats(env.kai_sheet, env.gm, vida=env.data()["vida"], vontade=0, absolute=True)
+        fight.end_battle(env.session, env.gm)
+        return env.data()["forca_vontade_atual"]
+    base, perk = _pair(key, end)
+    return base == 0 and perk == Env().data()["forca_vontade"] // 2, f"FV after the battle {base} → {perk}"
+
+
+def _free_terrain(key):
+    """Water costs 1 block instead of 2."""
+    def reach(env):
+        fight = env.battle()
+        fight.set_tiles(env.session, [(x, y) for x in range(10) for y in range(8)], "WATER", env.gm)
+        with env.db.connect() as con:
+            session = fight._session(con, env.session)
+            return len(fight._reach(con, session, fight._pin(con, env.kai_pin)))
+    base, perk = _pair(key, reach)
+    return perk > base, f"cells Kai reaches on an all-water map {base} → {perk}"
 
 
 def _aura_save(key):
@@ -421,7 +504,151 @@ def _push_immune(key):
                                                              f"{reduction[1]}"
 
 
+def _bone(key):
+    """Reforço Ósseo: after Zed's hit, Kai's button undoes up to 3 × VIGOR (2) of it."""
+    def undone(env):
+        fight = env.battle(seed=3)
+        before = env.hp(env.kai_pin)
+        fight.damage_roll(env.zed_pin, "faca", env.kai_pin, env.gm)
+        waiting = fight.pending_requests(env.gm)
+        if waiting:
+            fight.resolve_damage_request(waiting[0]["id"], True, env.gm)
+        hit = before - env.hp(env.kai_pin)
+        try:
+            back = fight.use_reforco(env.kai_pin, env.kai)
+        except ValueError:
+            back = 0
+        try:
+            fight.use_reforco(env.kai_pin, env.kai)
+            twice = True
+        except ValueError:
+            twice = False
+        return hit, back, twice
+    base, perk = _pair(key, undone)
+    return (base[1] == 0 and perk[1] == min(perk[0], 6) > 0 and not perk[2],
+            f"a hit of {perk[0]}: {perk[1]} undone (3 × VIGOR 2), once")
+
+
+def _poison_env(env):
+    """Kai gets a die that poisons (ON HIT ENVENENADO 2) and hits Thug with it."""
+    dice = dict(env.data()["dados"]["custom"])
+    dice["toxina"] = {"expr": "1d4", "condicao": {"nome": "ENVENENADO", "rodadas": 2}}
+    env.sheets.update_sheet(env.kai_sheet, env.kai, custom_dice=dice)
+    fight = env.battle()
+    fight.damage_roll(env.kai_pin, "toxina", env.thug, env.gm)
+    poison = next(entry for entry in env.pin(env.thug)["conditions"] if entry["name"] == "ENVENENADO")
+    return fight, poison
+
+
+def _contagion(key):
+    """Contágio: Kai's ENVENENADO lasts 1 more round and ticks 2 more."""
+    def measure(env):
+        fight, poison = _poison_env(env)
+        before = env.hp(env.thug)
+        with env.db.connect() as con:
+            fight._start_turn(con, env.session, env.thug, [])
+        return poison["rounds"], before - env.hp(env.thug), poison.get("by") == env.kai_pin
+    base, perk = _pair(key, measure)
+    return (perk[0] == base[0] + 1 and perk[1] == base[1] + 2 and perk[2],
+            f"ENVENENADO from Kai: {base[0]} → {perk[0]} rounds, tick {base[1]} → {perk[1]}")
+
+
+def _necrosis(key):
+    """Necrose: Thug, poisoned by Kai, takes +2 from the next hit."""
+    def measure(env):
+        fight, _poison = _poison_env(env)
+        before = env.hp(env.thug)
+        fight.damage_roll(env.kai_pin, "soco", env.thug, env.gm)
+        return before - env.hp(env.thug)
+    base, perk = _pair(key, measure)
+    return perk == base + 2, f"soco on the poisoned Thug: {base} → {perk}"
+
+
 # ------------------------------------------------------------ situational
+def _direct(env, fight, key):
+    """10.19: use a perk the app applies and check what it did. (ok, note)."""
+    gm, kai, ally, thug, zed = env.gm, env.kai_pin, env.ally, env.thug, env.zed_pin
+
+    def use(**kwargs):
+        return fight.request_perk(kai, key, kwargs.pop("note", ""), env.kai, **kwargs)
+
+    hp = env.hp
+    conditions = lambda pin_id: [entry["name"] for entry in env.pin(pin_id)["conditions"]]   # noqa: E731
+    if key == "bio_tecidos":
+        fight.adjust_hp(kai, -8, gm)
+        fight.add_condition(kai, "ATORDOADO", 2, gm)
+        before = hp(kai)
+        use(choice="ATORDOADO")
+        return hp(kai) > before and "ATORDOADO" not in conditions(kai), "heals you and removes the condition"
+    if key in ("pod_multi", "neu_simultaneo"):
+        return bool(use().get("text")), "logged for the GM"
+    if key == "pod_eficiencia":
+        use()
+        before = env.data()["forca_vontade_atual"]
+        fight.damage_roll(kai, "raio", thug, gm)
+        return env.data()["forca_vontade_atual"] == before, "the next power (raio, 3 FV) was free"
+    if key in ("bsh_selecao", "bsh_potencial"):
+        fight.damage_roll(kai, "soco", thug, gm)
+        before = hp(thug)
+        use(choice="dano")
+        changed = hp(thug) != before or key == "bsh_selecao"
+        return changed and (key != "bsh_potencial" or hp(thug) == max(0, before - 5)), "on the last hit that landed"
+    if key == "bsh_ambiental":
+        fv = env.data()["forca_vontade_atual"]
+        use(choice="FILTROS")
+        return "FILTROS" in conditions(kai) and env.data()["forca_vontade_atual"] == fv - 3, "FILTROS, −3 FV"
+    if key == "cel":
+        fight.adjust_hp(ally, -8, gm)
+        mine, theirs = hp(kai), hp(ally)
+        use(target_pin_id=ally, amount=3)
+        return (hp(kai), hp(ally)) == (mine - 3, theirs + 3), "3 VIDA moved to the Ally"
+    if key in ("cel_cicatrizacao", "cel_estrutural"):
+        fight.adjust_hp(ally, -99, gm)
+        use(target_pin_id=ally)
+        expected = 1 + 2 if key == "cel_cicatrizacao" else 10
+        return hp(ally) == expected, f"the Ally is back with {hp(ally)} VIDA"
+    if key == "cel_profunda":
+        fight.adjust_hp(ally, -8, gm)
+        before = hp(ally)
+        use()
+        return hp(ally) > before, "the Ally (2 blocks away) healed"
+    if key == "cel_tecidual":
+        fight.move_pin(zed, 1, 2, gm)
+        env.sheets.adjust_stats(env.zed_sheet, gm, vontade=0, absolute=True)
+        use(target_pin_id=zed)
+        return env.data(env.zed_sheet)["forca_vontade_atual"] > 0, "Zed got FV"
+    if key == "cel_orgaos":
+        use(target_pin_id=ally)
+        mine, theirs = hp(kai), hp(ally)
+        fight.npc_attack(thug, ally, "Garra", "30", "10", gm)
+        env.gm_reacts()
+        return (mine - hp(kai), theirs - hp(ally)) == (5, 5), "half of the Ally's 10 went to Kai"
+    if key == "cel_adaptacao":
+        use()
+        fight.damage_roll(kai, "soco", thug, gm)
+        return "ENVENENADO" in conditions(thug), "the next melee hit poisoned"
+    if key == "cel_atmosferica":
+        use(target_pin_id=thug)
+        return "ENVENENADO" in conditions(thug), "everyone around Thug poisoned"
+    if key == "cel_biologica":
+        fight.add_condition(kai, "ATORDOADO", 2, gm)
+        use(target_pin_id=kai, choice="ATORDOADO")
+        return "ATORDOADO" not in conditions(kai), "the condition is gone"
+    if key == "cel_patogenos":
+        use(target_pin_id=ally)
+        try:
+            fight.add_condition(ally, "ATORDOADO", 2, gm)
+            return False, "a new condition still went on"
+        except ValueError:
+            return "IMUNE" in conditions(ally), "the Ally is immune"
+    if key in ("bsh_supressao", "neu_multidirecional"):
+        use(target_pin_id=thug)
+        holder = kai if key == "bsh_supressao" else thug
+        names = conditions(holder)
+        return "SUPRESSÃO" in names or "MARCADO" in names, "used on Thug"
+    return False, "no check"
+
+
 def _asked(key):
     env = Env([key])
     try:
@@ -429,18 +656,71 @@ def _asked(key):
         options = {option["key"]: option for option in fight.perk_options(env.kai_pin, env.kai)}
         if key not in options:
             return False, "not offered in ✨ USAR PERK"
+        option = options[key]
+        if option.get("test"):
+            attribute = option["test"][0]
+            asked = fight.request_perk(env.kai_pin, key, "check", env.kai, choice=attribute)
+            approved = fight.resolve_damage_request(asked["request_id"], True, env.gm) == "APPROVED"
+            roll = fight.roll_for_pin(env.kai_pin, attribute, env.kai)
+            return approved and "+3" in roll["expr"], f"GM approves → +3 on the next {attribute} roll"
+        if option.get("direct"):
+            ok, note = _direct(env, fight, key)
+            limit = USES.get(key)
+            if limit and ok:
+                try:
+                    fight.request_perk(env.kai_pin, key, "again", env.kai, target_pin_id=env.thug)
+                    return False, "the 1x limit didn't hold"
+                except (ValueError, PermissionError):
+                    pass
+            return ok, f"✨ the app applies it: {note}" + (f" · {option['limit']} enforced" if limit else "")
         asked = fight.request_perk(env.kai_pin, key, "check", env.kai)
         approved = fight.resolve_damage_request(asked["request_id"], True, env.gm) == "APPROVED"
-        limit = USES.get(key)
-        if limit:
-            try:
-                fight.request_perk(env.kai_pin, key, "again", env.kai)
-                return False, "the 1x limit didn't hold"
-            except ValueError:
-                pass
-        return approved, "✨ USAR PERK → GM approves" + (f" · {options[key]['limit']} enforced" if limit else "")
+        return approved, "✨ USAR PERK → GM approves"
     finally:
         env.close()
+
+
+def _intensity(key):
+    """Intensidade on Kai's raio: +2 damage, +1 range."""
+    def pair(measure):                    # (against the same branch without it: Estímulo's +1 is there too)
+        base, perk = Env(["pod_expansao"]), Env([key])
+        try:
+            return measure(base), measure(perk)
+        finally:
+            base.close()
+            perk.close()
+    reach_base, reach = pair(lambda env: (env.battle(), int(env.pin(env.kai_pin)["attacks"]["raio"]["alcance"]))[1])
+    base, perk = pair(lambda env: _gm_hit(env, "raio"))
+    return perk == base + 2 and reach == reach_base + 1, f"raio {base} → {perk} damage, range {reach_base} → {reach}"
+
+
+def _organs(key):
+    """Órgãos Adaptados: the first 1 + VIGOR (3) poison ticks do nothing."""
+    def ticks(env):
+        fight = env.battle()
+        fight.add_condition(env.kai_pin, "ENVENENADO", None, env.gm)
+        lost = []
+        for _turn in range(4):
+            before = env.hp(env.kai_pin)
+            with env.db.connect() as con:
+                fight._start_turn(con, env.session, env.kai_pin, [])
+            lost.append(before - env.hp(env.kai_pin))
+        return lost
+    base, perk = _pair(key, ticks)
+    return base == [2, 2, 2, 2] and perk == [0, 0, 0, 1], f"poison per turn {base} → {perk}"
+
+
+def _see_through(key):
+    """Olhos de Águia: the fog clears 2 blocks around Kai even behind a wall."""
+    def seen(env):
+        fight = env.battle()
+        fight.move_pin(env.zed_pin, 9, 7, env.gm)                # (Zed's own sight mustn't reach it)
+        fight.move_pin(env.thug, 8, 0, env.gm)                   # (10.21: a wall is never painted over a pin)
+        fight.set_tiles(env.session, [(3, y) for y in range(8)], "WALL", env.gm)
+        fight.set_fog(env.session, env.gm, on=True)
+        return "4,2" in fight.session_state(env.session, env.gm)["session"]["fog"]["revealed"]
+    base, perk = _pair(key, seen)
+    return (base, perk) == (False, True), "a cell behind a wall, 2 blocks away, is seen"
 
 
 def _reaction_perk(key):
@@ -451,6 +731,10 @@ def _reaction_perk(key):
         waiting = fight.session_state(env.session, env.kai)["reactions"][0]
         if key not in [perk["key"] for perk in waiting["perks"]]:
             return False, "not offered in the REACT! box"
+        if key == "bsh_resistencia":
+            done = fight.react(waiting["id"], "bloqueio", env.kai, perks=[key])
+            return (done["defesa"]["test"] is None and done["dano"] == max(1, int(done["rolado"]) // 2),
+                    f"no roll, damage {done['rolado']} → {done['dano']}")
         done = fight.react(waiting["id"], "esquiva", env.kai, perks=[key])
         if key == "neu_instintiva":
             return done["venceu"] and done["dano"] == 0, "ESQUIVA vs ACERTO 25 works without rolling, steps away"
@@ -483,6 +767,14 @@ EFFECT_CHECKS = {
     "sempre_primeiro": _first_in_round_one, "visao_nevoa": _fog, "aura_cura": _aura_heal,
     "aura_condicao": _aura_save, "cura_aliado": _heal_ally, "condicao_duracao": _shorter,
     "imune_empurrao": _push_immune,
+    # 10.15 (perk review)
+    "aura_raio": _aura_reach, "cura_retorno": _heal_back, "cura_recebida": _healing_received,
+    "fv_fim": _fv_at_end, "terreno_livre": _free_terrain,
+    # 10.16
+    "anula_dano": _bone, "veneno_rodada": _contagion, "veneno_dano": lambda key: (True, "(with veneno_rodada)"),
+    "necrose": _necrosis,
+    # 10.19
+    "intensidade": _intensity, "veneno_imune": _organs, "visao_atraves": _see_through,
 }
 FICHA_EFFECTS = ("vida", "fv", "movimento", "vida_por_vigor", "pontos_poder", "por_tipo", "ganha_pontos", "teste",
                  "teste_maior", "dado_extra")

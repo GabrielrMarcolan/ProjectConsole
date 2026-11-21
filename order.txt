@@ -1,25 +1,3 @@
-I want to calculate more stuff based on the attributes
-vigor calculates life as we do,
-I want Mente to calculate FV and Nucleo for the powers
-for now just keep that in mind
-now i need to make a vigor + tecnica formula to calculate the movimento on sessions,
-i need it to be 0 on both to be something like 3 blocks and scaling from that
-i need a singular limit on every atribute number and for it to be able to be changed by admin, lets start by max 4 everything perhaps?
-i need it balanced and fair for every build, so we can do research well too.
----
-im thinking of removing the op timing for research, the more op researches can cost a point in atributes related to it, make it balanced.
----
-for more subjective perks like gaining + something whenever specific stuff is happening or smt should be a request to the dm to see if they qualify the activation of that perk in that scenary.
----
-i can already see a tiny problem, since spending nucleo will result in less poderes points, perhaps we make it so poderes just get added from +nucleo and dont get remmoved for less, like accumulating experience, u cant get negative, and since the atributes will go up and down the poderes can just keep going(to a limit of corse, maybe 10 total points, 3 max each type)
----
-we need to add the dodge, block and counterattack feature.
-i want counterattack to be a flat value the attacker needs to win in order to not get countered(formulate it in a VIGOR or TECNICA or both perhaps?)
-i want block to be a vigor test that if u succed you reduce a larger ammount of the damage, if u fail u stil reduce the damage by an ammount, perhaps a formula of the damage and vigor?
-i want dodge to be a tecnica test that if succeding you nullify the damage, but not succeding means all damage goes, perhaps a tecnica and vigor formula aswell?
-first check my opinions i just said, and if u have better ways to do it please say so, and balance it all before with the perks and the like
----
 
-another feature is to make a layout creation for the admin to prepare sessions combats and maps, make it a tab only for admins and make it like a design editor app thing
----
-reorganize the tabs orders, to make it more optimal.
+fix bugs.
+ 

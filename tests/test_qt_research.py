@@ -1,4 +1,8 @@
 """The RESEARCH page drawn as a skill tree (app/qt_research.py + the page)."""
+try:                                   # never the user's real settings
+    from tests import _sandbox  # noqa: F401
+except ImportError:
+    import _sandbox  # noqa: F401
 import os
 import sys
 import tempfile
@@ -263,6 +267,25 @@ class ResearchPageTests(unittest.TestCase):
             self.window._research_node_activated("bio_muscular")           # locked: nothing asked
         ask.assert_not_called()
         self.assertEqual(self.window.research_start.text(), "LOCKED")
+
+    def test_a_part_automatic_perk_says_what_to_ask_for(self):
+        """10.15 / 10.16: how each perk is used in battle is on the RESEARCH page."""
+        cases = (("neu", "neu_multidirecional", "AUTOMATIC + PICK THE ENEMY IN ✨ USAR PERK, 1x PER BATTLE"),
+                 ("bsh", "bsh_adaptacao", "AUTOMATIC + ✨ USAR PERK: THE GM APPROVES, +3 ON YOUR NEXT ROLL"),
+                 ("bsh", "bsh_supressao", "PICK THE ENEMY IN ✨ USAR PERK, 1x PER BATTLE: THE APP APPLIES IT"),
+                 ("bsh", "bsh_resistencia", "PICK IT IN THE REACT! BOX"),
+                 ("bio", "bio_osseo", "YOUR 🦴 BUTTON IN BATTLE"),
+                 ("cel", "cel_continua", "SWITCH IT ON / OFF"),
+                 ("bio", "bio_otimizacao", "AUTOMATIC"))
+        for tree, key, expected in cases:
+            self.window._research_tree_key = tree
+            self.show()
+            self.window.research_canvas.select(key)
+            self.window._show_research_detail()
+            meta = self.window.research_meta.text()
+            self.assertIn(expected, meta, key)
+            if key == "bio_otimizacao":
+                self.assertNotIn("USAR PERK", meta)
 
     def test_requirements_explain_why_not_and_escape_gm_text(self):
         state = self.lab.state()

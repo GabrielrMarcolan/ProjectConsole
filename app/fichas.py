@@ -52,6 +52,23 @@ SLOT_LABELS = {
     "luvas": "Luvas", "arma": "Arma", "apetrechos": "Apetrechos",
 }
 MAX_APETRECHOS = 2
+# RESISTÊNCIA of the items a ficha wears (armour, a shield ...): taken off
+# each hit of that type after the reaction. Set by the GM.
+RESISTANCE_TYPES = ("fisico", "arma", "poder")
+RESISTANCE_LABELS = {"fisico": "FÍSICO", "arma": "ARMA", "poder": "PODER"}
+MAX_RESISTANCE = 20
+
+
+def clean_resistance(value):
+    """{fisico, arma, poder} of whole numbers 0..MAX_RESISTANCE."""
+    value = value if isinstance(value, dict) else {}
+    return {kind: _whole(value.get(kind), 0, 0, MAX_RESISTANCE) for kind in RESISTANCE_TYPES}
+
+
+def item_resistance(ficha, category):
+    """The ficha's item resistance against one type of hit (0 = none)."""
+    return clean_resistance((ficha or {}).get("resistencia")).get(category if category in RESISTANCE_TYPES
+                                                                   else "fisico", 0)
 MODES = ("qualitativo", "quantitativo")
 BASE_MOVEMENT = 3         # blocos por turno com VIGOR 0 e TÉCNICA 0
 DEFAULT_MOVEMENT = BASE_MOVEMENT
@@ -172,6 +189,7 @@ def criar_ficha_json(vigor, tecnica, mente, nucleo, dono_id):
         },
         "movimento": BASE_MOVEMENT + (max(0, int(vigor)) + max(0, int(tecnica))) // 2,
         "movimento_bonus": 0,
+        "resistencia": clean_resistance({}),
         "extras": {},
     }
 
@@ -240,6 +258,71 @@ def clean_fv_cost(value):
     return text
 
 
+MAX_ON_HIT_ROUNDS = 20
+# The battle's preset conditions (battle.CONDITION_PRESETS is this).
+CONDITION_PRESETS = (
+    "ATORDOADO", "SANGRANDO", "CAÍDO", "CEGO", "ENVENENADO", "QUEIMANDO",
+    "IMOBILIZADO", "INVISÍVEL", "PROTEGIDO", "INSPIRADO",
+)
+
+
+def known_conditions(con):
+    """Every condition name an ON HIT may use: the presets and the GM's own (CONDITIONS)."""
+    names = set(CONDITION_PRESETS)
+    try:
+        names |= {str(row["name"]) for row in con.execute("SELECT name FROM battle_condition_types").fetchall()}
+    except Exception:            # (a database from before the battle tables)
+        pass
+    return names
+
+
+def check_on_hit(con, on_hit, what):
+    """10.19.3: an ON HIT whose condition doesn't exist (a typo: ENVENEADO) did nothing in battle,
+    silently. Raises ValueError naming what exists."""
+    if on_hit and on_hit["nome"] not in known_conditions(con):
+        raise ValueError(f"{what} ON HIT: there is no condition called {on_hit['nome']}. Use one of "
+                         + ", ".join(sorted(known_conditions(con))) + " (or make it in BATTLE > CONDITIONS).")
+
+
+def clean_on_hit(value):
+    """10.16: the condition a custom die puts on whoever it hits (ON HIT):
+    'ENVENENADO 2' / {'nome': 'ENVENENADO', 'rodadas': 2} -> {'nome', 'rodadas'}
+    (rodadas None = the condition's own duration). ''/None/'-' -> None.
+    Raises ValueError."""
+    if value in (None, "", "-", "—"):
+        return None
+    if isinstance(value, dict):
+        name, rounds = value.get("nome"), value.get("rodadas")
+    else:
+        words = str(value).split()
+        if not words:
+            return None
+        rounds = words[-1] if len(words) > 1 and words[-1].isdigit() else None
+        name = " ".join(words[:-1] if rounds is not None else words)
+    name = " ".join(str(name or "").split()).upper()
+    if not name or name in ("NENHUMA", "NADA", "OFF", "NONE"):
+        return None
+    if len(name) > 24:
+        raise ValueError("ON HIT: the condition's name is at most 24 letters.")
+    if rounds in (None, "", 0, "0"):
+        rounds = None
+    else:
+        try:
+            rounds = int(rounds)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("ON HIT: the rounds must be a whole number.") from None
+        if not 1 <= rounds <= MAX_ON_HIT_ROUNDS:
+            raise ValueError(f"ON HIT: from 1 to {MAX_ON_HIT_ROUNDS} rounds.")
+    return {"nome": name, "rodadas": rounds}
+
+
+def on_hit_text(condition):
+    """'ENVENENADO 2' (what the FICHAS table shows), '' for none."""
+    if not condition:
+        return ""
+    return condition["nome"] + (f" {condition['rodadas']}" if condition.get("rodadas") else "")
+
+
 def fv_cost_range(cost, attributes=None):
     """(lowest, highest) an FV cost can come out as (with the payer's
     attributes when it names one)."""
@@ -271,6 +354,18 @@ def movement_of(ficha):
     bonus = _whole(ficha.get("movimento_bonus"), 0, -MAX_MOVEMENT, MAX_MOVEMENT_BONUS)
     bonus += _whole(research_bonus(ficha).get("movimento"), 0, 0, MAX_MOVEMENT)
     return max(0, min(MAX_MOVEMENT, base_movement(ficha.get("atributos")) + bonus))
+
+
+def _number(value, what):
+    """A whole number someone typed (the app, the bot) or a clear
+    ValueError: None / "abc" / infinity used to crash with TypeError or
+    OverflowError, which the bot and the app don't show as a message."""
+    try:
+        if isinstance(value, bool):
+            raise TypeError
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"{what} must be a whole number.") from None
 
 
 def _whole(value, default=0, low=None, high=None):
@@ -336,6 +431,14 @@ def normalize_ficha(ficha):
         powers[power] = _whole(powers.get(power), 0, 0, 999)
     if not isinstance(data.get("pesquisa"), dict):
         data["pesquisa"] = {}
+    if data["pesquisa"]:
+        # 10.19.3: the line the FICHAS page and !ficha show is worked out on every read (it was saved
+        # with the ficha, so an old one kept an old, shorter list).
+        try:
+            data["pesquisa"]["resumo"] = perk_summary(
+                {key: value for key, value in data["pesquisa"].items() if key != "resumo"})
+        except (TypeError, ValueError, KeyError, AttributeError):
+            pass                                  # (a broken section keeps what it had)
     # Pontos de poder: every rise of NÚCLEO (since its last value) adds the
     # difference; a drop never takes any away. A ficha from before 10.13
     # keeps what it had (its NÚCLEO, or more if its poderes used more).
@@ -397,10 +500,18 @@ def normalize_ficha(ficha):
                 spec["categoria"] = "fisico"
             if spec["categoria"] == "fisico":
                 spec.pop("categoria")
+        if "condicao" in spec:
+            try:
+                spec["condicao"] = clean_on_hit(spec["condicao"])
+            except (ValueError, TypeError, AttributeError):
+                spec["condicao"] = None
+            if not spec["condicao"]:
+                spec.pop("condicao")
         custom[str(name)] = spec
     dice["custom"] = custom
     data["movimento_bonus"] = _whole(data.get("movimento_bonus"), 0, -MAX_MOVEMENT, MAX_MOVEMENT_BONUS)
     data["movimento"] = movement_of(data)   # derived; stored so the bot can show it
+    data["resistencia"] = clean_resistance(data.get("resistencia"))
     if not isinstance(data.get("extras"), dict):
         data["extras"] = {}
     return data
@@ -562,7 +673,14 @@ def change_attributes(data, attributes, base_max=DEFAULT_ATTRIBUTE_MAX):
     for attr, value in attributes.items():
         if attr not in ATTRIBUTES:
             raise ValueError(f"Unknown attribute {attr}.")
-        value = int(value)
+        try:
+            # (None / "abc" / infinity used to crash with TypeError or
+            # OverflowError instead of a message the bot and the app show)
+            value = int(value) if not isinstance(value, bool) else None
+        except (TypeError, ValueError, OverflowError):
+            value = None
+        if value is None:
+            raise ValueError(f"{ATTRIBUTE_LABELS[attr]} must be a whole number.")
         old = int(data["atributos"][attr])
         if value < 0:
             raise ValueError("Attributes can't be negative.")
@@ -578,6 +696,8 @@ def change_attributes(data, attributes, base_max=DEFAULT_ATTRIBUTE_MAX):
 def set_powers(data, powers):
     """Distribute pontos de poder (in place). A value already above the
     limits (a ficha from before them) may stay or go down, not up."""
+    if not isinstance(powers, dict):
+        raise ValueError("Pontos de poder: give a number per power.")
     values = {power: _whole(powers.get(power, 0), 0, 0, 999) for power in POWERS}
     old = data["poderes"]
     _total, per_power = power_caps(data)
@@ -787,7 +907,7 @@ class SheetService:
         name = str(name or "").strip()
         if not NAME_PATTERN.match(name):
             raise ValueError("Sheet names are one word (no spaces), like on Discord: !ficha criar <nome>.")
-        values = [int(v) for v in (vigor, tecnica, mente, nucleo)]
+        values = [_number(v, ATTRIBUTE_LABELS[attr]) for v, attr in zip((vigor, tecnica, mente, nucleo), ATTRIBUTES)]
         with self.db.connect() as con:
             limit = attribute_max(con)
             if any(v < 0 or v > limit for v in values):
@@ -815,7 +935,7 @@ class SheetService:
 
     def update_sheet(self, sheet_id, actor_id, attributes=None, powers=None, equipment=None,
                      custom_dice=None, modes=None, owner_discord_id=None, movement=None,
-                     movement_bonus=None):
+                     movement_bonus=None, resistance=None):
         """Edit a sheet the way the bot's !ficha editar / !poder /
         !equipamentos / !dados commands do. MOVIMENTO comes from VIGOR and
         TÉCNICA; ``movement`` (blocks per turn in total) and
@@ -832,9 +952,13 @@ class SheetService:
                 set_powers(data, powers)
             bonus = data["movimento_bonus"]
             if movement is not None:
-                if not 0 <= int(movement) <= MAX_MOVEMENT:
+                try:
+                    movement = int(movement) if not isinstance(movement, bool) else -1
+                except (TypeError, ValueError, OverflowError):
+                    movement = -1              # (junk used to crash instead of this message)
+                if not 0 <= movement <= MAX_MOVEMENT:
                     raise ValueError(f"Movement must be between 0 and {MAX_MOVEMENT} blocks.")
-                bonus = int(movement) - base_movement(data["atributos"])
+                bonus = movement - base_movement(data["atributos"])
             elif movement_bonus is not None:
                 bonus = int(movement_bonus)
             if bonus != data["movimento_bonus"]:
@@ -843,6 +967,13 @@ class SheetService:
                 if not -MAX_MOVEMENT <= bonus <= MAX_MOVEMENT_BONUS:
                     raise ValueError(f"The movement bonus goes from -{MAX_MOVEMENT} to +{MAX_MOVEMENT_BONUS}.")
                 data["movimento_bonus"] = bonus
+            if resistance is not None:
+                wanted = clean_resistance({**data["resistencia"], **(resistance if isinstance(resistance, dict)
+                                                                      else {})})
+                if wanted != data["resistencia"]:
+                    if not is_admin_role(viewer["role"]):
+                        raise PermissionError("Only the GM sets the RESISTÊNCIA of the items.")
+                    data["resistencia"] = wanted
             if equipment is not None:
                 for slot in EQUIPMENT_SLOTS:
                     if slot in equipment:
@@ -875,6 +1006,10 @@ class SheetService:
                     category = _category(spec.get("categoria")) if isinstance(spec, dict) else "fisico"
                     if category != "fisico":
                         cleaned[dice_name]["categoria"] = category
+                    on_hit = clean_on_hit(spec.get("condicao")) if isinstance(spec, dict) else None
+                    if on_hit:
+                        check_on_hit(con, on_hit, dice_name)
+                        cleaned[dice_name]["condicao"] = on_hit
                 data["dados"]["custom"] = cleaned
             if modes:
                 for attr, modo in modes.items():
@@ -900,6 +1035,7 @@ class SheetService:
     def adjust_stats(self, sheet_id, actor_id, vida=0, vontade=0, absolute=False):
         """The bot's ±HP / ±FV buttons: never below 0, but both may go over
         the max (sobrevida)."""
+        vida, vontade = _number(vida, "VIDA"), _number(vontade, "FORÇA DE VONTADE")
         with self.db.connect() as con:
             viewer = self._viewer(con, actor_id)
             row = self._row(con, sheet_id, lock=True)
@@ -907,11 +1043,11 @@ class SheetService:
                 raise PermissionError("You can only change your own sheets.")
             data = ficha_data(row["data_json"])
             if absolute:
-                data["vida_atual"] = max(0, int(vida))
-                data["forca_vontade_atual"] = max(0, int(vontade))
+                data["vida_atual"] = max(0, vida)
+                data["forca_vontade_atual"] = max(0, vontade)
             else:
-                data["vida_atual"] = max(0, data["vida_atual"] + int(vida))
-                data["forca_vontade_atual"] = max(0, data["forca_vontade_atual"] + int(vontade))
+                data["vida_atual"] = max(0, data["vida_atual"] + vida)
+                data["forca_vontade_atual"] = max(0, data["forca_vontade_atual"] + vontade)
             self._save(con, row, data, self._label(viewer))
             return data["vida_atual"], data["forca_vontade_atual"]
 

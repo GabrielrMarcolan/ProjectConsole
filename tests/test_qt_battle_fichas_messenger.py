@@ -1,4 +1,8 @@
 """10.3: player battle access, fichas page, arsenal icons, chat files/reactions."""
+try:                                   # never the user's real settings
+    from tests import _sandbox  # noqa: F401
+except ImportError:
+    import _sandbox  # noqa: F401
 import base64
 import os
 import sys
@@ -157,10 +161,12 @@ class QtBattleFichasTests(unittest.TestCase):
                         "1x por batalha", "left": 0},
                        {"key": "bio_estrutural", "name": "Aprimoramento Estrutural", "effect": "+3", "limit": "",
                         "left": None}]
-            with patch("qt_app.QDialog.exec", return_value=QDialog.DialogCode.Accepted), \
+            picked = {"key": "bio_estrutural", "target": None, "choice": "vigor", "amount": None, "note": "x"}
+            with patch("qt_app.PerkDialog.exec", return_value=QDialog.DialogCode.Accepted), \
+                    patch("qt_app.PerkDialog.result_args", return_value=picked), \
                     patch.object(window, "_run") as run:
-                window._perk_dialog({"id": 7}, options)          # the used one is greyed out: the other is picked
-                self.assertEqual(run.call_args.args[2], "ASKING TO USE A PERK")
+                window._perk_dialog({"id": 7}, options)          # 10.19: the new window
+                self.assertEqual(run.call_args.args[2], "USING A PERK")
             with patch("qt_app.QMessageBox.information") as told:
                 window._perk_dialog({"id": 7}, [])
                 told.assert_called_once()
@@ -524,7 +530,7 @@ class QtBattleFichasTests(unittest.TestCase):
             header = view.dice_table.horizontalHeader()               # attack first, then damage
             self.assertEqual([view.dice_table.horizontalHeaderItem(header.logicalIndex(position)).text()
                               for position in range(view.dice_table.columnCount())],
-                             ["NAME", "TYPE", "ACERTO", "DANO", "MODE", "ATTACK", "FV COST"])
+                             ["NAME", "TYPE", "ACERTO", "DANO", "MODE", "ATTACK", "FV COST", "ON HIT"])
             sheet = {"id": 1, "name": "Raiva", "owner_discord_id": "5", "owner_name": "Flowerman",
                      "version": 3, "updated_by": "DISCORD", "editable": True, "data": {
                          "principal": True, "atributos": {"vigor": 5, "tecnica": 2, "mente": 4, "nucleo": 5},
@@ -549,6 +555,13 @@ class QtBattleFichasTests(unittest.TestCase):
             self.assertEqual(equipment["arma"], "Glock")
             self.assertEqual(equipment["apetrechos"], ["Cinto_espacial"])
             self.assertEqual(custom, {"fogo": {"expr": "2d3", "modo": "quantitativo"}})
+            # 10.16: ON HIT (the condition the die leaves on whoever it hits).
+            view.dice_table.item(0, 7).setText("envenenado 2")
+            self.assertEqual(view._collect()[4]["fogo"]["condicao"], {"nome": "ENVENENADO", "rodadas": 2})
+            view.dice_table.item(0, 7).setText("ENVENENADO 99")
+            with self.assertRaisesRegex(ValueError, "fogo ON HIT"):
+                view._collect()
+            view.dice_table.item(0, 7).setText("")
             # +1 VIDA (or a reload) with that unsaved edit: the edit stays, the
             # bar moves (the whole editor used to refill and drop the edit).
             healed = {**sheet, "version": 4, "data": {**sheet["data"], "vida_atual": 39}}

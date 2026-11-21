@@ -1,7 +1,7 @@
 # 10.13 rework: attributes, reactions, research
 
 Built from `order.txt` and the 75 notes in the Research Perk Review. Everything
-here is a proposal you can veto; the checklist in `BugListing.txt` (section
+here is a proposal you can veto; the checklist in `history/BugListing-1.0-to-10.14.txt` (section
 "10.13 REWORK") tracks what is built. Perk texts are in Portuguese because
 players read them.
 

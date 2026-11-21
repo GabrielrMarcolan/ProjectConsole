@@ -23,6 +23,7 @@ try:
         ATTRIBUTES, ATTRIBUTE_LABELS, DEFAULT_ATTRIBUTE_MAX, EQUIPMENT_SLOTS,
         MAX_MOVEMENT, MAX_MOVEMENT_BONUS, MODES, POWERS, SLOT_LABELS, attack_text, base_movement,
         clean_attack, clean_fv_cost, ficha_rules, normalize_ficha, ATTACK_CATEGORIES, DEFAULT_ACERTO, clean_acerto,
+        MAX_RESISTANCE, RESISTANCE_LABELS, RESISTANCE_TYPES, clean_on_hit, on_hit_text,
     )
     from .qt_targeting import AttackDialog
 except ImportError:
@@ -31,6 +32,7 @@ except ImportError:
         ATTRIBUTES, ATTRIBUTE_LABELS, DEFAULT_ATTRIBUTE_MAX, EQUIPMENT_SLOTS,
         MAX_MOVEMENT, MAX_MOVEMENT_BONUS, MODES, POWERS, SLOT_LABELS, attack_text, base_movement,
         clean_attack, clean_fv_cost, ficha_rules, normalize_ficha, ATTACK_CATEGORIES, DEFAULT_ACERTO, clean_acerto,
+        MAX_RESISTANCE, RESISTANCE_LABELS, RESISTANCE_TYPES, clean_on_hit, on_hit_text,
     )
     from qt_targeting import AttackDialog
 
@@ -193,10 +195,27 @@ class FichasView(QWidget):
         self.movement_label = QLabel("")
         self.movement_label.setObjectName("muted")
         attrs_layout.addWidget(self.movement_label, len(ATTRIBUTES) + 1, 2, 1, 3)
+        # RESISTÊNCIA of the items (armour, shield ...): the GM sets it; each
+        # hit of that type loses this much after the reaction.
+        attrs_layout.addWidget(QLabel("RESISTÊNCIA"), len(ATTRIBUTES) + 2, 0)
+        resist_row = QHBoxLayout()
+        resist_row.setSpacing(4)
+        self.resist_spins = {}
+        for kind in RESISTANCE_TYPES:
+            spin = QSpinBox()
+            spin.setRange(0, MAX_RESISTANCE)
+            spin.setPrefix(f"{RESISTANCE_LABELS[kind]} ")
+            spin.setToolTip(f"GM only: the items' resistance to {RESISTANCE_LABELS[kind]} hits — taken off "
+                            "each hit after the reaction (a hit still does at least 1)")
+            spin.valueChanged.connect(self._mark_dirty)
+            resist_row.addWidget(spin)
+            self.resist_spins[kind] = spin
+        resist_row.addStretch(1)
+        attrs_layout.addLayout(resist_row, len(ATTRIBUTES) + 2, 1, 1, 4)
         self.limit_label = QLabel("")
         self.limit_label.setObjectName("muted")
         self.limit_label.setWordWrap(True)
-        attrs_layout.addWidget(self.limit_label, len(ATTRIBUTES) + 2, 0, 1, 5)
+        attrs_layout.addWidget(self.limit_label, len(ATTRIBUTES) + 3, 0, 1, 5)
         attrs_layout.setColumnStretch(4, 1)
         detail.addWidget(attrs)
 
@@ -261,14 +280,15 @@ class FichasView(QWidget):
         dice_hint.setObjectName("muted")
         dice_hint.setWordWrap(True)
         dice_layout.addWidget(dice_hint)
-        self.dice_table = QTableWidget(0, 7)
-        self.dice_table.setHorizontalHeaderLabels(["NAME", "DANO", "MODE", "ATTACK", "FV COST", "ACERTO", "TYPE"])
+        self.dice_table = QTableWidget(0, 8)
+        self.dice_table.setHorizontalHeaderLabels(["NAME", "DANO", "MODE", "ATTACK", "FV COST", "ACERTO", "TYPE",
+                                                   "ON HIT"])
         self.dice_table.verticalHeader().hide()
         self.dice_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        # Attack first, then damage: NAME, TYPE, ACERTO, DANO, MODE, ATTACK, FV COST
+        # Attack first, then damage: NAME, TYPE, ACERTO, DANO, MODE, ATTACK, FV COST, ON HIT
         # (only the visual order; the columns keep their numbers in the code).
         header = self.dice_table.horizontalHeader()
-        for position, column in enumerate((0, 6, 5, 1, 2, 3, 4)):
+        for position, column in enumerate((0, 6, 5, 1, 2, 3, 4, 7)):
             header.moveSection(header.visualIndex(column), position)
         self.dice_table.setMinimumHeight(110)
         self.dice_table.itemChanged.connect(self._mark_dirty)
@@ -441,10 +461,14 @@ class FichasView(QWidget):
             box.setEditText(str(values[slot] or ""))
         self.movement_spin.setValue(int(data.get("movimento_bonus", 0)))
         self.movement_spin.setEnabled(self.admin)
+        for kind, spin in self.resist_spins.items():
+            spin.setValue(int((data.get("resistencia") or {}).get(kind) or 0))
+            spin.setEnabled(self.admin)
         self.dice_table.setRowCount(0)
         for name, spec in data["dados"]["custom"].items():
             self._add_die_row(name, spec.get("expr", ""), spec.get("modo", "quantitativo"), spec.get("ataque"),
-                              spec.get("custo_fv", ""), spec.get("acerto", ""), spec.get("categoria", "fisico"))
+                              spec.get("custo_fv", ""), spec.get("acerto", ""), spec.get("categoria", "fisico"),
+                              spec.get("condicao"))
         self._update_power_title()
         self._loading = False
         self._set_dirty(False)
@@ -459,7 +483,7 @@ class FichasView(QWidget):
         self.fv_bar.setFormat(f"{data['forca_vontade_atual']} / {data['forca_vontade']}")
 
     def _add_die_row(self, name="", expr="", modo="quantitativo", attack=None, fv_cost="", acerto="",
-                     category="fisico"):
+                     category="fisico", on_hit=None):
         row = self.dice_table.rowCount()
         self.dice_table.insertRow(row)
         self.dice_table.setItem(row, 0, QTableWidgetItem(name))
@@ -488,6 +512,15 @@ class FichasView(QWidget):
         kind.setToolTip("FÍSICO (punch, kick), ARMA (Arsenal) or PODER: research bonuses use it")
         kind.currentIndexChanged.connect(self._mark_dirty)
         self.dice_table.setCellWidget(row, 6, kind)
+        try:
+            shown = on_hit_text(clean_on_hit(on_hit))
+        except ValueError:
+            shown = ""
+        condition = QTableWidgetItem(shown)
+        condition.setToolTip("ON HIT: the condition this die puts on whoever it hits, and for how many rounds "
+                             "(ENVENENADO 2, QUEIMANDO 1...). The app remembers who caused it: Contágio and "
+                             "Necrose use that. Empty = none.")
+        self.dice_table.setItem(row, 7, condition)
         guard = getattr(self, "wheel_guard", None)
         if guard is not None:
             guard.guard(mode)
@@ -590,6 +623,13 @@ class FichasView(QWidget):
                 kind = self.dice_table.cellWidget(row, 6)
                 if kind is not None and kind.currentData() not in (None, "fisico"):
                     custom[name]["categoria"] = kind.currentData()
+                on_hit_item = self.dice_table.item(row, 7)
+                try:
+                    on_hit = clean_on_hit(on_hit_item.text() if on_hit_item else "")
+                except ValueError as exc:
+                    raise ValueError(f"{name} {exc}") from exc
+                if on_hit:
+                    custom[name]["condicao"] = on_hit
         return attributes, modes, powers, equipment, custom
 
     def save(self):
@@ -602,10 +642,11 @@ class FichasView(QWidget):
             QMessageBox.warning(self, "Ficha", str(exc))
             return
         bonus = self.movement_spin.value() if self.admin else None
+        resistance = {kind: spin.value() for kind, spin in self.resist_spins.items()} if self.admin else None
         self.main._run(
             lambda: self.main.sheets.update_sheet(
                 sheet_id, self.user_id, attributes=attributes, powers=powers, equipment=equipment,
-                custom_dice=custom, modes=modes, movement_bonus=bonus),
+                custom_dice=custom, modes=modes, movement_bonus=bonus, resistance=resistance),
             lambda _r: (self._set_dirty(False), self.refresh()),
             "SAVING FICHA",
         )
