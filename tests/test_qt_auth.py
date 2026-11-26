@@ -35,6 +35,29 @@ class QtAuthTests(unittest.TestCase):
             def user_count(self):
                 return 1
 
+            def initialize(self):
+                pass
+
+            def connect(self):
+                # 10.22: the controller first reads the schema version (it never updates the shared
+                # database by itself): this one is up to date.
+                from contextlib import contextmanager
+                from migrations import MIGRATIONS
+
+                class _Rows:
+                    def fetchone(self):
+                        return {"version": MIGRATIONS[-1].version}
+
+                class _Con:
+                    def execute(self, *_args):
+                        return _Rows()
+
+                @contextmanager
+                def opened():
+                    yield _Con()
+
+                return opened()
+
             def close(self):
                 pass
 
@@ -136,6 +159,43 @@ class LogoutWhileBusyTests(unittest.TestCase):
             if controller is not None:
                 controller.close()
 
+
+
+class WorkerPoolTests(unittest.TestCase):
+    """10.24.1: one worker thread per CPU core: on a small PC a few background refreshes on a
+    slow link filled them and the user's click waited in the queue behind the others."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.application = QApplication.instance() or QApplication([])
+
+    def test_the_users_request_runs_before_refreshes_still_waiting(self):
+        controller = None
+        try:
+            with patch("qt_auth.connection_settings", return_value=("", "verify-full", "")):
+                controller = AuthController()
+                loop = QEventLoop()
+                controller.busyChanged.connect(lambda: loop.quit() if not controller.busy else None)
+                QTimer.singleShot(2000, loop.quit)
+                loop.exec()
+            self.assertGreaterEqual(controller._workers.maxThreadCount(), 6)
+            controller._workers.setMaxThreadCount(1)          # a 1-core PC, the thread taken:
+            controller._db = object()
+            controller._user = {"id": 1}
+            order, release = [], threading.Event()
+            controller.run_poll("battle", lambda: release.wait(2), lambda _r: None)
+            time.sleep(0.1)
+            controller.run_poll("chat", lambda: order.append("chat"), lambda _r: None)
+            controller.run_poll("badge", lambda: order.append("badge"), lambda _r: None)
+            controller.run_background(lambda: order.append("click"), lambda _r: None)
+            release.set()
+            self.assertTrue(controller._workers.waitForDone(3000))
+            self.assertEqual(order[0], "click")
+        finally:
+            if controller is not None:
+                controller._workers.setMaxThreadCount(6)
+                controller._db = None
+                controller.close()
 
 if __name__ == "__main__":
     unittest.main()

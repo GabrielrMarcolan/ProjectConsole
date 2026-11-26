@@ -89,7 +89,9 @@ class DatabaseMigrationTests(unittest.TestCase):
                 (37, "battle_perks_and_terrains"),
                 (38, "profile_picture_history"),
                 (39, "perks_apply_themselves"),
-                (40, "turn_actions"),
+                (40, "turn_actions"), (41, "inventory_tokens_and_counter"),
+                (42, "sheet_requests_item_uses_and_loadout"), (43, "arsenal_items_in_the_catalog"),
+                (44, "arsenal_cart_and_storage"),
             ],
         )
         self.assertIn("custom_color", plot_columns)

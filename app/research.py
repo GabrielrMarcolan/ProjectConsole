@@ -145,8 +145,13 @@ RESEARCH_NODES = (
     ("neu_instintiva", "neu", "neu_reflexos", 4, "Reação Instintiva",
      "1x por batalha, sua esquiva ou bloqueio dá certo sem rolar: a esquiva te leva 1 bloco para longe do "
      "atacante; o bloqueio empurra o atacante 1 bloco."),
+    # 10.23 (order.txt): the CONTRA-ATAQUE upgrade lives in this perk (it had the least in it); the
+    # 10.22 "Contra-Ataque Paciente" is gone (migration 42 moves whoever had it here).
     ("neu_instantanea", "neu", "neu_reflexos", 4, "Resposta Instantânea",
-     "Sempre age primeiro na rodada 1; depois segue a sua iniciativa normal (sem turno duplo)."),
+     "Sempre age primeiro na rodada 1 (depois segue a sua iniciativa normal, sem turno duplo). E o seu "
+     "CONTRA-ATAQUE espera o erro do oponente: o ataque é comparado à sua defesa passiva (8 + (VIGOR + "
+     "TÉCNICA) / 2, sem os bônus de esquiva e bloqueio). Se ele errar, você não leva dano e o contra-ataque "
+     "acerta sempre; se ele acertar, você leva o golpe normal e a reação não é gasta."),
     ("neu_expansao", "neu", "neu", 2, "Expansão Cognitiva", "+2 em testes de MENTE."),
     ("neu_processamento", "neu", "neu_expansao", 3, "Processamento Acelerado",
      "Pode reagir 2 vezes por rodada (qualquer tipo de reação, contra o mesmo atacante ou atacantes "

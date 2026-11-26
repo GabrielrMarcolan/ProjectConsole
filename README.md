@@ -1,6 +1,6 @@
 # LSH DATA BANK — Guia do Jogador
 
-**Versão 10.21.0** · Este guia é para quem vai **jogar**. Ele explica o que cada parte do app faz e como usar o bot do Discord junto com ele.
+**Versão 10.24.1** · Este guia é para quem vai **jogar**. Ele explica o que cada parte do app faz e como usar o bot do Discord junto com ele.
 (As instruções técnicas — build, banco de dados, servidor — estão em [README-DEV.md](README-DEV.md).)
 
 > O app ainda está em desenvolvimento: algumas regras e telas podem mudar. Na dúvida sobre uma regra, **o Mestre (GM) decide**.
@@ -31,6 +31,7 @@
 
 1. Rode o **LSH-Setup.exe** que o GM te mandou. Ele instala o app e cria o atalho no Menu Iniciar (e na área de trabalho, se você marcar).
    Para atualizar, é só rodar o Setup novo por cima — ele substitui a versão antiga.
+   **Desde a 10.22 o app se atualiza sozinho:** quando o GM publica uma versão nova, aparece o botão verde **⬆ UPDATE** no canto de baixo, à direita. Clique: o app baixa o instalador, confere que é o mesmo arquivo que o GM publicou, instala e abre de novo. (Clicar no número da versão, ao lado, também abre essa janela.)
 2. O banco de dados fica num servidor privado. Você precisa do **Tailscale** instalado, logado e aprovado pelo GM na rede do grupo.
 3. Na primeira vez, clique em **DATABASE CONNECTION SETTINGS** na tela de login e preencha os dados de conexão que o GM te passar.
    A senha do banco fica guardada no Gerenciador de Credenciais do Windows, não em arquivo.
@@ -39,6 +40,10 @@
 Se aparecer **NO CONTACT**, o app não alcançou o banco: confira se o Tailscale está ligado e digite `DATABASE CONNECT` no console para testar de novo. A mensagem de erro diz em qual etapa falhou (rede, porta, certificado ou login).
 
 Se o GM desativar a sua conta, o app avisa e encerra a sessão.
+
+No alto da tela de login há duas opções: **🌐 MAIN DATABASE** (o banco de verdade, onde todos jogam) e **🧪 TEST COPY**. Deixe sempre em **🌐 MAIN DATABASE**. A **🧪 TEST COPY** é do GM: uma cópia do banco só no PC dele, para testar novidades antes de liberar para vocês. Nada do que acontece nela aparece para os jogadores.
+
+Se a tela de login disser **DATABASE UPDATE NEEDED**, esta versão precisa que o **GM** atualize o banco primeiro. Espere o GM (até lá, a versão anterior continua funcionando).
 
 ---
 
@@ -134,6 +139,26 @@ Fichas são compartilhadas entre o **app** (página FICHAS) e o **bot do Discord
 
 O código vale **uma vez só**, por **10 minutos**. Não dá mais para digitar o ID à mão: assim ninguém consegue se passar por outra pessoa e mexer nas fichas dela. **UNLINK** desfaz a ligação. Se a sua conta do Discord já estiver ligada a outra pessoa, peça ao GM para desfazer.
 
+### 📨 Mudar a ficha é um pedido ao GM
+
+Desde a 10.23, **mudar a ficha** (atributos, poderes, dados custom), **criar** uma ficha nova ou **apagar** uma vira um **pedido ao GM**:
+- Na página FICHAS, faça as mudanças e aperte **📨 SEND TO THE GM**. A ficha **não muda ainda**: aparece uma linha amarela *⏳ Waiting for the GM: VIGOR 2 → 3...* (**TAKE BACK** desiste do pedido).
+- O GM aceita (**ACCEPT**) ou recusa (**DENY**, às vezes com um recado). Você recebe uma notificação nos dois casos. Aceitou: a ficha muda na hora.
+- Um pedido novo para a mesma ficha **substitui** o que estava esperando.
+- **📨 MY REQUESTS** mostra os seus pedidos e o que o GM decidiu.
+- No Discord é igual: `!ficha editar`, `!ficha criar`, `!ficha deletar`, `!poder` e `!dados ...` mandam um **pedido** (o bot responde *📨 Pedido enviado ao mestre*).
+- Continua com você, sem pedido: os botões de **VIDA / FV** (fora da batalha), a ficha principal **★**, a **imagem do pino** e o **inventário** (equipar, usar, dar para a pesquisa).
+
+### 📊 Por que os números são esses
+
+Na página FICHAS, **📊 WHY THESE NUMBERS** (aperte **SHOW**) explica cada número da ficha, com de onde vem cada parte:
+- **VIDA / FV máximas**, **MOVIMENTO** e os **dados dos atributos**: a conta base + cada pesquisa e cada item equipado que muda (ex.: `VIDA max 37 = 30 base +3 Biologia Sobre-Humana +4 Colete Tático`);
+- bônus de **ACERTO**, de **esquiva / bloqueio**, de **iniciativa** e o que **reduz o dano** que você leva;
+- o seu **👊 soco** e quanto ele tira;
+- a lista das suas **pesquisas** (o que cada uma faz), dos **itens equipados** e, durante uma batalha, das **condições** que estão em você agora.
+
+As pesquisas só valem na **ficha principal (★)**.
+
 ### O que tem numa ficha
 
 - **Atributos:** VIGOR, TÉCNICA, MENTE e NÚCLEO, cada um de 0 até o **limite do GM** (começa em 4).
@@ -148,7 +173,7 @@ O código vale **uma vez só**, por **10 minutos**. Não dá mais para digitar o
   - O NÚCLEO dá os pontos, como experiência: **toda vez que ele sobe**, você ganha a diferença.
   - Baixar o NÚCLEO (pesquisa, GM) **nunca tira** pontos. Subir de novo dá pontos de novo.
   - No máximo **10 pontos no total** e **3 num mesmo poder** (Expansão de Manifestação dá +1 ponto e deixa 4 num poder).
-- **Equipamentos:** cabeça, torso, pernas, botas, luvas, arma e apetrechos.
+- **Equipamentos:** cabeça, torso, pernas, botas, luvas, arma e apetrechos. Você equipa pelo **🎒 INVENTÁRIO** (logo abaixo, na página FICHAS): só o que a ficha tem.
 - **Movimento:** blocos por turno na batalha = **3 + (VIGOR + TÉCNICA) ÷ 2**, arredondado para baixo. Com 0 e 0 são 3 blocos; com 4 e 4, 7. Só o GM pode dar bônus.
 - **Dados custom:** rolagens extras como `1d8+2`, `2d6-1d4` ou `d20`.
   - Pode usar **atributos** na fórmula: `1d2+VIGOR`, `NÚCLEOd4` (NÚCLEO dados de 4 faces), `1d6+MENTE/2` (metade, para baixo), `1d4+TÉCNICA*2`. Também vale abreviado: `VIG`, `TÉC`, `MEN`, `NÚC`. O número é o da ficha de quem rola, na hora da rolagem: com VIGOR 3, `1d2+VIGOR` rola 1d2+3.
@@ -157,8 +182,47 @@ O código vale **uma vez só**, por **10 minutos**. Não dá mais para digitar o
   - **qualitativo** fica com o melhor dado e soma os números fixos.
   - Limites: até 100 dados por parcela, até 1000 faces e números fixos até 100000.
   - Um dado **negativo** (ex.: `-1d4`) **cura** em vez de dar dano.
-- Um dado custom pode **custar FV** (número fixo, dado ou com atributo, como `1+MENTE/2`), pago quando o dano é rolado.
+- Um dado custom pode ter um **CUSTO**, pago quando é usado na batalha:
+  - só FV, como antes: um número (`3`), um dado (`1d4`) ou com atributo (`1+MENTE/2`);
+  - ou **partes que dizem o que tiram**, separadas por vírgula: `2d3 VIDA, 1d3 FV, 3d3+VIGOR FV` (tira 2d3 de VIDA e 1d3 + 3d3+VIGOR de FV). Para quem gasta a própria vida no poder.
+  - Um custo de VIDA **nunca te derruba**: se ele te deixaria com 0 de VIDA, o app recusa e nada é gasto.
 - As condições do GM também aceitam atributos no dano e no teste (ex.: `1d20+VIGOR`): vale o atributo de quem está com a condição.
+
+### 🎒 Inventário (itens da ficha)
+
+Na página FICHAS, cada ficha tem um **INVENTÁRIO**: as armas, equipamentos, apetrechos, consumíveis e materiais que ela **tem**. Quem dá os itens é o **GM** (o loot das missões); você recebe uma notificação quando ganha um.
+
+- **EQUIP / TAKE OFF** (ou dois cliques no item): veste ou tira. Um item por lugar (a arma nova troca a anterior), até **2 apetrechos**. Você **só equipa o que a ficha tem** — não dá mais para digitar um equipamento (nem pelo `!equipamentos`).
+- Um item equipado faz efeito na hora:
+  - uma **arma** (ou outro item com ataque) aparece entre os seus dados na batalha, com o nome dela;
+  - **bônus** enquanto estiver equipado: + VIDA ou + FV máximas, + MOVIMENTO, + ACERTO em todos os ataques e **RESISTÊNCIA** (física, de arma, de poder).
+- **USE** gasta um **consumível** (kit médico, estimulante...): devolve VIDA / FV ou tira uma condição.
+- **GIVE TO RESEARCH**: dá o item para a pesquisa. Ele sai do inventário e os **RESOURCES / DATA** dele (o GM define) vão para a conta do jogador da ficha.
+- **Usos e duração** (10.23): um item pode ter **usos** e durar **N operações** — a coluna STATE mostra quanto falta (`2 uses left · 1 op left`).
+  - Um uso é um **USE**, ou o ataque do item usado numa batalha. O último uso gasta o item.
+  - Cada operação de que você participa gasta 1 da duração; no zero o item some (você recebe uma notificação).
+- **Itens do Arsenal = itens do inventário** (10.23.1): todo item do **Arsenal** (página RESOURCES) é também um item do catálogo, com regras de verdade, e os dois lados ficam iguais (nome, descrição, usos, duração). Os de fábrica:
+  - **armas de fogo**: 1d6 (pequeno calibre, alcance 6), 1d8 (médio, alcance 8), 1d12 (grosso, alcance 8), ACERTO `1d20+TÉCNICA`;
+  - **armas brancas**: 1d4, 1d6 ou 1d10 + VIGOR ÷ 2, só em quem está **colado** (a pesada acerta com `1d20+VIGOR`); **arma de choque**: 1d4 colado + **ATORDOADO** 1;
+  - **proteção corporal** leve / mediana / pesada: resistência a FÍSICO e ARMA (1 / 2 / 3; a pesada também PODER 1), a mediana −1 e a pesada −2 de MOVIMENTO;
+  - **máscara de gás**: **imune a ENVENENADO**; **supressor de energia escura**: resistência a PODER 2;
+  - **rádio**: +2 na **iniciativa**; **GPS**: +2 em testes de MENTE; **notebook**: +3 em testes de TÉCNICA; **câmera**: +2 em MENTE e enxerga +1 bloco na névoa; **lanterna**: enxerga +2 blocos na névoa;
+  - **granada de sinestesia**: área (raio 1, alcance 5), 1d4 + ATORDOADO 1, **um uso**.
+  - O GM ajusta os números no catálogo. Itens também podem dar **+ num atributo nos testes**, **+ iniciativa**, **+ visão na névoa**, **imunidade a condições** e ter **alcance** (1 = só colado).
+- **Itens comprados** (10.24): o que você compra no **Arsenal** já entra direto no inventário da ficha (é com ele que você vai para a batalha). Ele é um item como qualquer outro — a única diferença é que alguns têm **duração** ou **usos**.
+- **STORAGE** (10.24): abre RESOURCES > STORAGE com esta ficha escolhida, para guardar itens (veja a seção 8).
+- **LOAD**: itens com **cargas** escolhem com o que estão carregados. Exemplo, o **Revólver de Sangue**:
+  - ele crava espinhos na mão de quem o usa e faz as balas do sangue dele: **na primeira vez que é usado em cada batalha**, o dono perde VIDA (uma vez por batalha);
+  - o sangue carregado tem a propriedade que o dono escolher (ácido envenena, fervente queima, coagulante prende, denso pesa mais...);
+  - **trocar o sangue custa VIDA de novo**, na hora da troca.
+
+### 🖼 Imagem do pino
+
+Para diferenciar os pinos no mapa, cada ficha pode ter a **sua imagem**. Na página FICHAS, aperte **🖼 PIN PICTURE** (ao lado do nome da ficha):
+- **ICONS**: um ícone da galeria (lobo, dragão, caveira, raio...) numa cor;
+- **PICTURE**: a sua foto de perfil, ou **qualquer imagem** — você move e dá zoom embaixo do círculo, como na foto de perfil.
+
+No mapa, a imagem fica dentro do anel; o anel continua com a cor do lado (jogador, aliado, inimigo). **INITIALS** volta para as iniciais.
 
 ### Ataques (mira na batalha)
 
@@ -180,7 +244,11 @@ Na página FICHAS você pode transformar um dado custom em **ataque**. Clique no
   - **arco** — passa por cima de paredes e pessoas.
 - **Colisão:** para no primeiro, atravessa (até N alvos) ou ignora.
 - **Área do impacto:** único, círculo, quadrado, cruz, cone, trajeto inteiro ou linha transversal.
-- **Afeta:** todos, só inimigos ou só aliados. Você nunca acerta a si mesmo.
+- **Afeta:** todos, só inimigos ou só aliados.
+- **HITS YOU** (acerta você também, 10.23 — poderes instáveis): coluna da tabela de dados.
+  - **—**: nunca acerta você (o normal).
+  - **IN ITS AREA**: acerta você também quando você está **dentro da área** (uma explosão no seu pé).
+  - **ALWAYS**: toda vez que você usa, o golpe **volta em você** (o DANO é rolado de novo para você). Um DANO **negativo** cura você também.
 - **Persistência** (rodadas no mapa):
   - **ZONA** — dá dano em quem começa o turno dentro;
   - **ARMADILHA** — dispara no primeiro que pisar nela;
@@ -210,8 +278,10 @@ Quando o GM aperta START BATTLE, cada jogador rola **1d20** de iniciativa. Para 
 - **TURN ORDER** flutua em cima do mapa: arraste pelo título e feche/abra com **–** (ele lembra onde você deixou). Clique num nome para achar o pino; dois cliques abrem os detalhes.
   - O título mostra a **rodada** (`TURN ORDER · ROUND 2`). Cada pino é um cartão: a bolinha com as iniciais na cor do lado (azul jogador, verde aliado, vermelho inimigo), a iniciativa (`⚡17`, ou `🎲 ?` se ainda falta rolar), o estado (**OK**, **HURT**, **DOWN**), a barra de VIDA (quando você pode ver) e as condições.
   - **Quem age agora** brilha, tem a etiqueta **▶ NOW** e mostra o que sobrou do turno (`⚔ ACTION READY · 👣 4 BLOCKS`). O próximo tem **NEXT**. Quando o turno passa, o cartão novo pisca e a lista rola até ele. Quem caiu fica cinza.
+- Embaixo da rodada, no topo da tela, ficam as **últimas 3 ações**, curtinhas (`💥 Kai hit Thug with soco: 4 damage`, `☠ Thug is DEFEATED`), sem cobrir o mapa.
 - **📜 LOG** (ao lado de FIT MAP) abre tudo o que aconteceu na batalha numa janela.
 - **Dois cliques num pino** abrem os detalhes dele numa janela.
+- O seu painel (**YOU**) mostra só o essencial: VIDA, FV e o que sobrou do turno. Durante a luta quem cuida da VIDA / FV é o app (e o GM corrige): os botões −5 / +5 somem até a batalha acabar. Explicações de como usar cada tela ficam no **título** da página (passe o mouse).
 
 ### No seu turno
 Todo turno você tem **1 ação de movimento**, **1 ação padrão** e quantas **ações livres** quiser. O painel da batalha mostra o que sobrou (`⚔ STANDARD: READY / USED · 👣 4 BLOCK(S) LEFT`).
@@ -222,6 +292,7 @@ Todo turno você tem **1 ação de movimento**, **1 ação padrão** e quantas *
 - **Ações livres** (à vontade): reações (fora do seu turno), ligar/desligar a 🌿 AURA, 🦴 REFORÇO ÓSSEO, rolar testes, pedir um +3 de teste, e as perks que só mudam algo: Leitura de Campo, Supressão, Corpo Adaptável, Toxina Celular, Eficiência de Poder, Seleção Genética, Ativação de Potencial.
 - Se o GM **recusar** o seu ataque, a ação padrão volta. Fora do seu turno, um ataque vira pedido ao GM e não gasta ação.
 - **Mover:** arraste o seu pino. Cada bloco andado sai do seu movimento do turno.
+  - Pode arrastar vários passos seguidos, rápido: o pino fica onde você soltou enquanto os passos chegam ao servidor, e o mapa se atualiza quando o último chega (desde a 10.24.1 ele não volta mais para os passos do meio).
   - Na diagonal os passos alternam 1 e 2 blocos (1º = 1, 2º = 2, 3º = 1...). Andar na diagonal nunca rende mais que andar reto.
   - **Água** e os **terrenos difíceis** que o GM criar (lama, gelo, escombros..., cada um com a sua cor) custam **2 blocos por passo** (1 com **Adaptação Orgânica**).
   - **Meia cobertura** (cerca, caixotes) não bloqueia a passagem nem os ataques.
@@ -232,11 +303,29 @@ Todo turno você tem **1 ação de movimento**, **1 ação padrão** e quantas *
 - **Atacar:** escolha o dado custom na lista e **clique no alvo no mapa**: o dado rola nele. Todo dado mira assim, mesmo os sem forma de ataque.
   - Um ataque com forma (projétil, onda, cone...) mostra os blocos válidos. Aponte o mouse para ver quem seria atingido e clique para atacar.
   - Um dado sem forma (ex.: `soco`) acerta quem você clicar, a qualquer distância.
+  - **👊 Soco**: **toda ficha** sabe socar, sem precisar de dado custom, só num alvo **colado** (1 bloco). Desde a 10.23:
+    - **ACERTO `1d20 + TÉCNICA`**: a técnica faz o soco **acertar**, e no lugar certo;
+    - **DANO `1d4 + VIGOR ÷ 2`**: o vigor faz o soco **bater forte**;
+    - **+ ponto certo**: metade do **menor** dos dois (forte **e** no lugar certo). VIGOR 4 / TÉCNICA 4: `1d4+2+2` (5 a 8). VIGOR 4 / TÉCNICA 0: `1d4+2` (3 a 6, mas erra mais). VIGOR 0 / TÉCNICA 4: `1d4` (1 a 4, mas acerta). Mais do que isso só com poder, pesquisa ou item.
+    - O seu soco aparece em **📊 WHY THESE NUMBERS**. Ele aparece na lista como **👊 Soco** e também serve para **contra-atacar** quem está colado em você. (Se você já tem um dado chamado "Soco", o padrão vira "Soco_padrão".)
+  - **Atacar um bloco vazio**: clique num bloco vazio dentro do alcance (para chutar onde um inimigo escondido ou na névoa pode estar). O ataque **gasta a ação e o custo**. Se tinha alguém lá, ele é atingido — o log mostra só "**?**" e o GM resolve; se não tinha ninguém: 💨 nada.
   - Para atacar de novo com o mesmo dado, aperte **🎯 AIM**. **Esc** ou o botão direito cancela.
   - **🎲** rola o dado sem alvo (sem dano).
   - Quer um aviso antes? Em **PREFERENCES**, marque *Ask "are you sure?" after clicking an attack's target*: o app pergunta "Usar soco em Thug?" antes de rolar.
 - **Ajustar VIDA/FV:** use os botões −5 / −1 / +1 / +5 da sua ficha. Todo clique conta.
 - **Condições** (atordoado, sangrando...): se a sua tiver teste de resistência, aparece o botão **SAVE** durante o seu turno.
+
+### 👣 Seguir e carregar
+Clique com o **botão direito** num pino (o seu pino faz a ação):
+- **👣 follows**: o seu pino **segue** aquele. Toda vez que ele anda, o seu vai junto até ficar colado nele (até o seu MOVIMENTO, sem gastar o seu turno). Andar sozinho, ou **✋ stop following**, para de seguir.
+- **🫂 carries**: **carregar** alguém colado em você — um aliado, ou qualquer um que esteja caído. Dois jeitos:
+  - **nas costas** (cavalinho): o carregado fica atrás, e as suas mãos ficam livres;
+  - **no colo** (princesa): o carregado fica na frente, e as mãos ficam ocupadas — sem arma e sem soco (poderes ainda valem).
+  - Carregar pesa: nas costas você anda **4 − VIGOR** blocos a menos por turno; no colo, **5 − VIGOR**. Nunca menos de 1 bloco. Quem tem muito VIGOR quase não sente.
+  - O carregado vai junto aonde você for e não anda sozinho. **⬇ put down** (ou, o carregado, **get down**) põe no chão, num bloco do lado. Se quem carrega cair, o carregado cai junto do lado.
+  - Clicar no bloco de quem carrega pega **quem carrega** (o carregado, desenhado pequeno, só é pego clicando bem nele). Arrastar quem carrega leva o carregado junto na tela.
+  - Quem segue o carregado também vem junto. Carregar e seguir **continuam** quando a batalha começa ou termina (antes, todo mundo era posto no chão).
+- No seu turno; fora dele, peça ao GM.
 
 ### Fora do seu turno
 Você só age **no seu turno**. Se mover ou agir fora dele, isso vira um **pedido ao GM**, que aceita ou recusa.
@@ -301,6 +390,7 @@ Quem é atacado pode **reagir uma vez por rodada** (volta no começo do seu turn
   - **Reação Instintiva** (1x por batalha): marque ⚡ no quadro REACT! (ou `!reagir esquiva instintiva`). A esquiva ou o bloqueio **dá certo sem rolar**; a esquiva te leva 1 bloco para longe do atacante, o bloqueio empurra o atacante 1 bloco (quem tem Densidade Corporal não é empurrado).
   - **Cálculo Instantâneo** (1x por batalha): marque 🧮 (ou `!reagir bloqueio calculo`) e a reação ganha **+3**.
   - **Pele de Aço** (1x por batalha): o botão **🛡 PELE DE AÇO** no quadro REACT! (ou `!reagir pele`) é a sua reação: **não rola nada** e o dano cai pela **metade**.
+  - **Resposta Instantânea** (Reflexos Aprimorados; desde a 10.23 ela inclui o antigo *Contra-Ataque Paciente*, que deixou de ser uma pesquisa separada — quem tinha ganhou a Resposta Instantânea): além de agir primeiro na rodada 1, o seu **CONTRA-ATAQUE espera o erro**. O ACERTO é comparado à sua defesa passiva (8 + (VIGOR + TÉCNICA) ÷ 2, sem os bônus de esquiva e bloqueio). **Errou**: você não leva dano e o revide **acerta sempre**. **Acertou**: você leva o golpe normal, mas a reação **não é gasta**.
 - **Meia cobertura**: um ataque em linha reta que passa por uma meia cobertura (cerca, caixotes) rola o ACERTO **duas vezes e fica com o pior** (desvantagem). Ataques **por cima** (granada, arco) não sofrem isso.
 - **MARCADO** (Leitura de Campo): você e os seus aliados têm **+2 no ACERTO** contra ele, e a meia cobertura não o protege. Dura até o fim da batalha.
 - **SUPRESSÃO**: o inimigo escolhido causa **metade do dano** em você por 2d2 rodadas (não soma com Pele de Aço no mesmo golpe).
@@ -411,13 +501,29 @@ Página **RESOURCES**. Você tem dois saldos:
 - Itens têm **nível (I–V)**, categoria (UTILIDADES, COMBATE, CONTROLE) e preço em Recursos e/ou Dados.
 - Cada nível exige uma **graduação de crédito** mínima:
   RECRUTA < AGENTE < AGENTE ESPECIAL < AGENTE CHEFE < ESPECIALISTA < SUPERINTENDENTE.
-- Sua graduação também limita **quantos itens de cada nível** você pode carregar.
-- **ACQUIRE** compra o item. **Remover** um item do equipamento **não devolve** o preço.
-- **Durabilidade:** alguns itens duram N operações. Cada operação de que você participa gasta 1. No zero, uma cópia quebra e você recebe uma notificação.
+- Sua graduação também limita **quantos itens de cada nível** você pode carregar (contam os itens nas suas fichas **e** os do carrinho; o que está no STORAGE não conta).
+- Cada item mostra o ícone à esquerda e, à direita, o **nível** num selo colorido (**TIER I** a **V**) e o **preço**; no meio, **o que ele faz** (ataque, bônus, onde se veste), quanto **dura** e quantos **usos** tem.
+- **RECURSOS** são sempre **laranja** (`R`) e **DADOS** sempre **azul** (`D`): no saldo do topo da página, no preço de cada item e no total do carrinho.
+- Filtros em cima da lista: categoria, **TIER** (I…V) e **TYPE** (ARMA, EQUIPAMENTO, APETRECHO, CONSUMÍVEL, MATERIAL).
+- **Durabilidade:** alguns itens duram N operações. Cada operação de que você participa gasta 1. No zero, o item some do inventário e você recebe uma notificação.
+
+### O carrinho (seu loadout) — 10.24
+- **ADD** põe o item no carrinho; **−** / **+** tira ou põe mais um. **Montar o loadout não custa nada**: nada é pago até você comprar.
+- Embaixo aparece o **TOTAL** (Recursos · Dados) e quanto você tem. Se não der, ele avisa em vermelho.
+- **BUY** paga o total, põe tudo no **INVENTÁRIO** da ficha escolhida em **BUY FOR** (a sua ficha principal ★ vem primeiro; ou o seu **STORAGE**) e **esvazia o carrinho**. Os itens já vão para a batalha com a ficha.
+- **EMPTY CART** esvazia o carrinho (grátis).
 - **Equipamento padrão:**
-  - **SAVE** guarda o equipamento atual como padrão.
-  - **APPLY** recompra o que estiver faltando do padrão, cobrando normalmente.
+  - **SAVE THE CART AS MY STANDARD LOADOUT** guarda o carrinho como o seu padrão (não compra nada). A linha de baixo mostra o **preço total** do padrão.
+  - **PUT MY STANDARD LOADOUT IN THE CART** põe no carrinho o que **falta** do padrão (o que as suas fichas já carregam e o que já está no carrinho ficam de fora; o resto do carrinho continua lá). Depois é só **BUY**.
   - Itens que o GM desativou, ou que a sua graduação não permite mais, ficam de fora.
+
+### STORAGE — 10.24
+Aba **STORAGE** da página RESOURCES. Escolha a ficha em cima; são três colunas:
+- **o inventário da ficha**: **MINE** guarda o item no seu storage, **SHARED** no storage de todos.
+- **MY STORAGE**: só seu. Fica **seguro** e **não gasta a duração** (o que está guardado não envelhece nas operações). **TAKE ▸** põe de volta na ficha.
+- **SHARED STORAGE**: de todos os jogadores — qualquer um guarda e qualquer um pega (mostra quem guardou).
+- Não dá para guardar nem pegar **no meio de uma batalha** (o storage fica na base).
+- Se você já tinha itens comprados antes da 10.24 que não estavam numa ficha, eles foram para o seu **MY STORAGE**.
 
 ---
 
@@ -528,18 +634,20 @@ Digite `!comandos` no Discord para ver a lista. Os principais:
 | Comando | O que faz |
 |---|---|
 | `!ficha` | Mostra sua ficha principal. |
-| `!ficha criar <nome> <vigor> <tecnica> <mente> <nucleo>` | Cria uma ficha. Atributos de 0 até o limite do GM (4 no começo). |
+| `!ficha criar <nome> <vigor> <tecnica> <mente> <nucleo>` | Pede uma ficha nova ao GM. Atributos de 0 até o limite do GM (4 no começo). |
 | `!ficha set <nome>` | Define a ficha principal. |
-| `!ficha editar <nome> <atributo> <valor>` | Muda um atributo. Só o dono ou um admin. |
-| `!ficha deletar <nome>` | Apaga a ficha. Só o dono ou um admin. |
+| `!ficha editar <nome> <atributo> <valor>` | Pede ao GM para mudar um atributo (só da sua ficha). |
+| `!ficha deletar <nome>` | Pede ao GM para apagar a ficha (só a sua). |
 | `!ficha <nome>` / `!fichas [@usuário]` | Mostra uma ficha ou lista fichas. |
-| `!poder <nome> <emissor> <intensificador> <manipulador> <acumulador>` | Distribui os pontos de poder (até 10, no máximo 3 em cada). |
-| `!equipamentos <nome> <slot> <item>` | Equipa um item. Use `remover` para tirar. |
+| `!poder <nome> <emissor> <intensificador> <manipulador> <acumulador>` | Pede ao GM para distribuir os pontos de poder (até 10, no máximo 3 em cada). |
+| `!equipamentos <nome> <slot> <item>` | (GM) Escreve um equipamento. Jogadores equipam pelo app: FICHAS > 🎒 INVENTÁRIO. |
 | `!equipamentos <nome> resistencia <fisico\|arma\|poder> <0-20>` | (GM) A resistência dos itens da ficha: sai de cada golpe daquele tipo, depois da reação. |
 | `!stats [nome]` | Painel com botões de VIDA/FV e rolagens. Atualiza sozinho quando a ficha muda no app. |
 | `!movimento [nome] [blocos]` | Vê o movimento. Só o GM muda (vira um bônus em cima de 3 + (VIGOR + TÉCNICA) ÷ 2). |
 
 Nomes de ficha que só diferem em maiúsculas/minúsculas contam como **o mesmo nome**.
+
+Desde a 10.23, os comandos que **mudam** a ficha (`!ficha criar / editar / deletar`, `!poder`, `!dados add / remove / modo / condicao / acerto / tipo / ataque`) mandam um **pedido ao GM** em vez de mudar na hora (veja **Mudar a ficha é um pedido ao GM**, na seção 5).
 
 ### Dados
 | Comando | O que faz |
@@ -607,6 +715,12 @@ Ligue o seu Discord em PREFERENCES > LINK DISCORD e digite `!vincular CÓDIGO` n
 
 **Terminei uma pesquisa e nada mudou na ficha.**
 Os bônus automáticos vão para a sua **ficha principal (★)** e só se a sua conta estiver **ligada ao Discord**. Veja se a ★ está na ficha certa. Bônus de batalha e os situacionais ainda são aplicados pelo GM.
+
+**Não consigo digitar o meu equipamento.**
+Desde a 10.22 você equipa pelo **🎒 INVENTÁRIO** da ficha, e só o que ela tem. Ganhou um item numa missão e ele não está lá? Peça ao GM.
+
+**O chat ou a batalha pararam de atualizar.**
+Desde a 10.22 isso se resolve sozinho em poucos segundos (a batalha também se recarrega inteira a cada 15 segundos). Se não voltar, veja se o Tailscale está ligado.
 
 **Apareceu "ALREADY RUNNING".**
 Você clicou duas vezes na mesma coisa. O app ignorou a repetição para não fazer a ação duas vezes.

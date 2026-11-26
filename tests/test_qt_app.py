@@ -32,6 +32,19 @@ from qt_app import (
 )
 
 
+
+def _run_now(operation, success, _failure):
+    """A worker that runs at once. A timer of the window (pictures, heartbeat, update check)
+    reaching a test's stub database is skipped instead of printing its traceback."""
+    try:
+        result = operation()
+    except AttributeError as error:
+        if "connect" not in str(error):
+            raise
+        return True
+    success(result)
+    return True
+
 class _Auth:
     _db = object()
     _user = {"id": 1, "role": "ADMIN", "clearance": 5, "display_name": "Test"}
@@ -741,7 +754,7 @@ class QtAppTests(unittest.TestCase):
             )
             self.assertEqual(window._rows["arsenal"], 8)
             self.assertTrue(window.acquire_item_button.isEnabled())
-            self.assertEqual(window.acquire_item_button.text(), "ACQUIRE: Signal Jammer")
+            self.assertEqual(window.acquire_item_button.text(), "ADD TO THE CART: Signal Jammer")
             with patch.object(window.operations, "acquire_arsenal_item") as acquire:
                 window.acquire_item_button.click()
                 window.auth.requests[-1][0]()
@@ -750,7 +763,7 @@ class QtAppTests(unittest.TestCase):
             self.assertFalse(window.acquire_item_button.isEnabled())
             item_widget = window.arsenal_list.itemWidget(window.arsenal_list.item(0))
             acquire_button = item_widget.findChild(QPushButton)
-            self.assertEqual(acquire_button.text(), "ACQUIRE")
+            self.assertEqual(acquire_button.text(), "ADD")
             with patch.object(window.operations, "acquire_arsenal_item") as acquire:
                 acquire_button.click()
                 window.auth.requests[-1][0]()
@@ -778,7 +791,7 @@ class QtAppTests(unittest.TestCase):
             with patch.object(window.operations, "release_arsenal_item") as release, \
                     patch("qt_app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes) as ask:
                 remove_button.click()
-                self.assertNotIn("this item", ask.call_args[0][2])   # named, though no row is selected
+                ask.assert_not_called()                   # 10.24: the cart is free: nothing to ask
                 window.auth.requests[-1][0]()
                 release.assert_called_once_with(1, 12)
         finally:
@@ -1054,20 +1067,25 @@ class QtAppTests(unittest.TestCase):
         finally:
             window.close()
 
-    def test_removing_a_loadout_item_asks_first(self):
-        # A double-click on the loadout threw a paid item away (no refund).
+    def test_the_cart_is_free_and_buy_asks_first(self):
+        # 10.24: the loadout is a cart: removing costs nothing (no question);
+        # BUY is what pays, so BUY asks.
         window = MainWindow(_Auth())
         try:
             window._rows["loadout"] = 7
             before = len(window.auth.requests)
-            with patch("qt_app.QMessageBox.question", return_value=QMessageBox.StandardButton.No) as ask:
+            with patch("qt_app.QMessageBox.question") as ask:
                 window.release_item()
-            ask.assert_called_once()
-            self.assertIn("NOT given back", ask.call_args[0][2])
-            self.assertEqual(len(window.auth.requests), before)
-            with patch("qt_app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
-                window.release_item()
+            ask.assert_not_called()
             self.assertEqual(len(window.auth.requests), before + 1)
+            window.buy_for.addItem("MY STORAGE", 0)
+            with patch("qt_app.QMessageBox.question", return_value=QMessageBox.StandardButton.No) as ask:
+                window.buy_cart()
+            ask.assert_called_once()
+            self.assertEqual(len(window.auth.requests), before + 1)
+            with patch("qt_app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+                window.buy_cart()
+            self.assertEqual(len(window.auth.requests), before + 2)
         finally:
             window.close()
 
@@ -1112,9 +1130,7 @@ class QtAppTests(unittest.TestCase):
             window.auth = SimpleNamespace(
                 busy=False,
                 sessionActive=True,
-                run_background=lambda operation, success, failure: (
-                    success(operation()) or True
-                ),
+                run_background=_run_now,
             )
 
             window._poll_messages()
@@ -1239,6 +1255,37 @@ class QtAppTests(unittest.TestCase):
             ),
             ["details", "subject"],
         )
+
+
+
+class AuditLogMoonTests(unittest.TestCase):
+    """Moved from the removed legacy Tk tests (10.24.1): the shipped audit log
+    hides the MOON operator from everyone else."""
+
+    @staticmethod
+    def _format(viewer_role, actor_role, details):
+        window = SimpleNamespace(user={"role": viewer_role},
+                                 _audit_document_visible=lambda row: True)
+        row = {"role": actor_role, "username": "moon-operator", "details": details,
+               "object_type": None, "object_id": None, "action": "LOGIN",
+               "created_at": "2026-11-26 10:00"}
+        return MainWindow._format_audit_log(window, [row])
+
+    def test_moon_identity_and_role_are_hidden_from_other_viewers(self):
+        line = self._format("ADMIN", "MOON", "username=x; role=MOON")
+        self.assertIn("CLASSIFIED: LOGIN", line)
+        self.assertNotIn("moon-operator", line)
+        self.assertNotIn("MOON", line)
+
+    def test_moon_role_in_someone_elses_entry_is_hidden_too(self):
+        line = self._format("ADMIN", "ADMIN", "username=new; role=MOON")
+        self.assertIn("role=CLASSIFIED", line)
+        self.assertNotIn("MOON", line.replace("moon-operator", ""))
+
+    def test_moon_sees_its_own_identity(self):
+        line = self._format("MOON", "MOON", "role=MOON")
+        self.assertIn("moon-operator: LOGIN", line)
+        self.assertIn("role=MOON", line)
 
 
 if __name__ == "__main__":

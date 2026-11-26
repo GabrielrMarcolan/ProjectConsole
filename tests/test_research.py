@@ -14,12 +14,23 @@ from app.research_texts_1012 import TEXTS_10_12
 OperationService.require_mission = False
 
 
+
+EXTRA_CAPSTONES = set()          # 10.23: Contra-Ataque Paciente went into Resposta Instantânea
+
 class ResearchTreeShapeTests(unittest.TestCase):
+    def test_the_counter_upgrade_lives_in_resposta_instantanea(self):
+        self.assertFalse(any(node[0] == "neu_paciente" for node in RESEARCH_NODES))
+        node = next(node for node in RESEARCH_NODES if node[0] == "neu_instantanea")
+        self.assertIn("CONTRA-ATAQUE", node[5])
+        from app.perks import perk_of
+        self.assertEqual(perk_of("neu_instantanea")["efeito"], {"sempre_primeiro": True, "contra_paciente": True})
+
     def test_every_tree_has_the_same_shape_and_price(self):
         by_key = {node[0]: node for node in RESEARCH_NODES}
         self.assertEqual(len(by_key), len(RESEARCH_NODES), "duplicate keys")
         for tree in TREES:
-            nodes = [node for node in RESEARCH_NODES if node[1] == tree]
+            # 10.22 (order.txt): Contra-Ataque Paciente is one capstone more (Reflexos Aprimorados has 3).
+            nodes = [node for node in RESEARCH_NODES if node[1] == tree and node[0] not in EXTRA_CAPSTONES]
             self.assertEqual(Counter(node[3] for node in nodes), {1: 1, 2: 2, 3: 4, 4: 8}, tree)
             self.assertEqual(sum(TIER_COST[node[3]] for node in nodes), 49)
             for key, node_tree, parent, tier, name, effect in nodes:
@@ -58,7 +69,7 @@ class ResearchServiceTests(unittest.TestCase):
 
     def test_roots_are_instant_children_need_the_parent_and_data(self):
         node, state = self._node("bio_cadeira")
-        self.assertEqual((node["status"], state["data"], state["total"]), ("LOCKED", 0, 75))
+        self.assertEqual((node["status"], state["data"], state["total"]), ("LOCKED", 0, 75))   # 10.23: 5 trees x 15 again
         with self.assertRaisesRegex(ValueError, "NEEDS 1 DATA"):
             self.research.start_research(self.player, "bio")
         self._data(3)

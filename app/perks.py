@@ -94,7 +94,8 @@ PERKS = {
     "neu_simultaneo": {"tipo": PEDIDO, "efeito": {}},
     "neu_reflexos": {"tipo": AUTO, "efeito": {"iniciativa": 2, "esquiva": 1}},
     "neu_instintiva": {"tipo": PEDIDO, "efeito": {}, "reacao": True},
-    "neu_instantanea": {"tipo": AUTO, "efeito": {"sempre_primeiro": True}},
+    # 10.23: + the patient CONTRA-ATAQUE (10.22's Contra-Ataque Paciente, merged in here)
+    "neu_instantanea": {"tipo": AUTO, "efeito": {"sempre_primeiro": True, "contra_paciente": True}},
     "neu_expansao": {"tipo": AUTO, "efeito": {"teste": {"mente": 2}}},
     "neu_processamento": {"tipo": AUTO, "efeito": {"reacoes_extra": 1}},
     "neu_percepcao": {"tipo": AUTO, "efeito": {"reage_escondido": True}},
@@ -137,7 +138,7 @@ APPLIED_KEYS = frozenset({
     # step 8 (reactions.py): defence values, the attacker's ACERTO, flanking
     "esquiva", "bloqueio", "bloqueio_falha", "dt_poder", "dt_distancia", "flanco_ok",
     # step 9: Processamento Acelerado (2nd reaction, 2 FV), Consciência Total (hidden attackers)
-    "reacoes_extra", "reage_escondido",
+    "reacoes_extra", "reage_escondido", "contra_paciente",
     # step 11 (the rest of step 6): damage, cost, range, mitigation, auras...
     "dano_poder", "dano_poder_unico", "raio_poder_area", "dano_poder_area", "custo_poder", "alcance_poder",
     "alcance_distancia", "dano_arma", "reducao_fisica", "primeiro_dano", "salva_zero", "sempre_primeiro",
@@ -247,6 +248,8 @@ def summary(totals):
         parts.append(f"+{totals['reacoes_extra']} reação por rodada (2 FV)")
     if totals.get("reage_escondido"):
         parts.append("reage a atacantes escondidos")
+    if totals.get("contra_paciente"):
+        parts.append("CONTRA-ATAQUE paciente (espera o erro, acerta sempre)")
     if totals.get("flanco_ok"):
         parts.append("não pode ser flanqueado")
     if totals.get("cura_recebida"):

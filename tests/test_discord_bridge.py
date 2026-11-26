@@ -64,6 +64,30 @@ class DiscordBridgeTests(unittest.TestCase):
         self.assertEqual(SheetService(self.db).list_sheets(self.gm)[0]["data"]["vida_atual"], 3)  # file won
         self.assertEqual(self.bridge._push_pending(), 0)                    # nothing pending anymore
 
+    def test_a_players_command_becomes_a_request_to_the_gm(self):
+        """10.23: !ficha editar / !poder / !dados by a player: a request, nothing written."""
+        sheets = SheetService(self.db)
+        sheets.set_discord_id(self.player, "77", self.gm)
+        sheet = sheets.create_sheet("Kai", 1, 1, 1, 1, self.player)
+        fichas = self.bridge.load_fichas()
+        fichas["Kai"]["atributos"]["vigor"] = 3
+        fichas["Kai"]["dados"]["custom"]["raio"] = {"expr": "2d4", "modo": "quantitativo"}
+        ok, text = self.bridge.request_changes(77, fichas)
+        self.assertTrue(ok, text)
+        self.assertIn("VIGOR 1 → 3", text)
+        self.assertEqual(sheets.get_sheet(sheet, self.gm)["data"]["atributos"]["vigor"], 1)
+        waiting = sheets.sheet_requests(self.gm)["pending"]
+        self.assertEqual(len(waiting), 1)
+        sheets.decide_request(waiting[0]["id"], True, self.gm)
+        data = sheets.get_sheet(sheet, self.gm)["data"]
+        self.assertEqual((data["atributos"]["vigor"], "raio" in data["dados"]["custom"]), (3, True))
+        fichas = self.bridge.load_fichas()
+        fichas["Novo"] = dict(fichas["Kai"], principal=False)
+        ok, text = self.bridge.request_changes(77, fichas)
+        self.assertIn("new ficha Novo", text)
+        ok, text = self.bridge.request_changes(999, self.bridge.load_fichas())
+        self.assertFalse(ok)                                       # no LSH account linked to that Discord
+
     def test_a_slow_command_does_not_undo_changes_made_meanwhile(self):
         ficha = {"dono": 42, "atributos": {"vigor": 1, "tecnica": 0, "mente": 0, "nucleo": 1},
                  "vida": 20, "vida_atual": 20, "forca_vontade": 10, "forca_vontade_atual": 10}

@@ -12,7 +12,7 @@ from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QGridLayout,
-    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
     QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
     QHeaderView, QVBoxLayout, QWidget,
 )
@@ -24,8 +24,10 @@ try:
         MAX_MOVEMENT, MAX_MOVEMENT_BONUS, MODES, POWERS, SLOT_LABELS, attack_text, base_movement,
         clean_attack, clean_fv_cost, ficha_rules, normalize_ficha, ATTACK_CATEGORIES, DEFAULT_ACERTO, clean_acerto,
         MAX_RESISTANCE, RESISTANCE_LABELS, RESISTANCE_TYPES, clean_on_hit, on_hit_text,
+        SELF_HIT, SELF_HIT_HELP, clean_self_hit,
     )
     from .qt_targeting import AttackDialog
+    from .qt_inventory import InventoryPanel, TokenPickerDialog
 except ImportError:
     from database import is_admin_role
     from fichas import (
@@ -33,8 +35,10 @@ except ImportError:
         MAX_MOVEMENT, MAX_MOVEMENT_BONUS, MODES, POWERS, SLOT_LABELS, attack_text, base_movement,
         clean_attack, clean_fv_cost, ficha_rules, normalize_ficha, ATTACK_CATEGORIES, DEFAULT_ACERTO, clean_acerto,
         MAX_RESISTANCE, RESISTANCE_LABELS, RESISTANCE_TYPES, clean_on_hit, on_hit_text,
+        SELF_HIT, SELF_HIT_HELP, clean_self_hit,
     )
     from qt_targeting import AttackDialog
+    from qt_inventory import InventoryPanel, TokenPickerDialog
 
 
 POWER_LABELS = {"emissor": "Emissor", "intensificador": "Intensificador",
@@ -102,6 +106,7 @@ class FichasView(QWidget):
             ("new", "NEW FICHA", self.new_sheet, False),
             ("principal", "★ PRINCIPAL", self.set_principal, False),
             ("delete", "DELETE", self.delete_sheet, False),
+            ("requests", "📨 REQUESTS", self.open_requests, False),
             ("import", "IMPORT fichas.json", self.import_file, True),
             ("export", "EXPORT", self.export_file, True),
             ("link", "LINK DISCORD OWNERS", self.link_owners, True),
@@ -114,6 +119,12 @@ class FichasView(QWidget):
             self.buttons[key] = button
         toolbar.addStretch(1)
         layout.addLayout(toolbar)
+        if not self.admin:
+            self.buttons["new"].setText("NEW FICHA (ask the GM)")
+            self.buttons["delete"].setText("DELETE (ask the GM)")
+            self.buttons["requests"].setText("📨 MY REQUESTS")
+        self.buttons["requests"].setToolTip("Changes to a ficha (attributes, powers, dice), new fichas and deleting "
+                                            "one are requests: the GM accepts or denies them")
         self.link_status = QLabel("")
         self.link_status.setObjectName("muted")
         self.link_status.setWordWrap(True)
@@ -143,7 +154,15 @@ class FichasView(QWidget):
         # Names come from players (the bot's !ficha criar): never as HTML.
         self.name_label.setTextFormat(Qt.TextFormat.PlainText)
         self.owner_label.setTextFormat(Qt.TextFormat.PlainText)
-        head_layout.addWidget(self.name_label)
+        name_row = QHBoxLayout()
+        name_row.addWidget(self.name_label, 1)
+        # 10.22: how this ficha's pin looks on the battle map
+        self.token_button = QPushButton("🖼 PIN PICTURE")
+        self.token_button.setToolTip("The picture of this ficha's pin on the battle map: an icon, your profile "
+                                     "picture or any picture")
+        self.token_button.clicked.connect(self.pick_token)
+        name_row.addWidget(self.token_button)
+        head_layout.addLayout(name_row)
         head_layout.addWidget(self.owner_label)
         stats = QGridLayout()
         self.vida_bar = _bar("#45db88")
@@ -159,7 +178,43 @@ class FichasView(QWidget):
                 stats.addWidget(button, row, column)
         stats.setColumnStretch(1, 1)
         head_layout.addLayout(stats)
+        # 10.23: a change waiting for the GM (players).
+        self.request_row = QWidget()
+        request_layout = QHBoxLayout(self.request_row)
+        request_layout.setContentsMargins(0, 4, 0, 0)
+        self.request_label = QLabel("")
+        self.request_label.setWordWrap(True)
+        self.request_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.request_label.setStyleSheet("color: #ffd54a;")
+        request_layout.addWidget(self.request_label, 1)
+        self.request_cancel = QPushButton("TAKE BACK")
+        self.request_cancel.setToolTip("Cancel this request (the ficha stays as it is)")
+        self.request_cancel.clicked.connect(self.cancel_my_request)
+        request_layout.addWidget(self.request_cancel)
+        self.request_row.hide()
+        head_layout.addWidget(self.request_row)
         detail.addWidget(head)
+        # 10.23 (order.txt): why the numbers are what they are (perks, items, the GM, conditions).
+        why = QFrame()
+        why.setObjectName("fichaCard")
+        why_layout = QVBoxLayout(why)
+        why_head = QHBoxLayout()
+        why_title = QLabel("📊 WHY THESE NUMBERS")
+        why_title.setObjectName("fichaSection")
+        why_head.addWidget(why_title)
+        why_head.addStretch(1)
+        self.why_toggle = QPushButton("SHOW")
+        self.why_toggle.setCheckable(True)
+        self.why_toggle.toggled.connect(self._toggle_why)
+        why_head.addWidget(self.why_toggle)
+        why_layout.addLayout(why_head)
+        self.why_label = QLabel("")
+        self.why_label.setWordWrap(True)
+        self.why_label.setTextFormat(Qt.TextFormat.RichText)
+        self.why_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.why_label.hide()
+        why_layout.addWidget(self.why_label)
+        detail.addWidget(why)
 
         attrs = QFrame()
         attrs.setObjectName("fichaCard")
@@ -241,7 +296,8 @@ class FichasView(QWidget):
         gear = QFrame()
         gear.setObjectName("fichaCard")
         gear_layout = QGridLayout(gear)
-        gear_title = QLabel("EQUIPAMENTOS  ·  type anything or pick an arsenal item")
+        gear_title = QLabel("EQUIPAMENTOS  ·  equip from the INVENTÁRIO below" if not self.admin else
+                            "EQUIPAMENTOS  ·  the INVENTÁRIO below equips items; the GM may also type here")
         gear_title.setObjectName("fichaSection")
         gear_layout.addWidget(gear_title, 0, 0, 1, 4)
         self.slot_boxes = {}
@@ -259,6 +315,8 @@ class FichasView(QWidget):
         gear_layout.setColumnStretch(1, 1)
         gear_layout.setColumnStretch(3, 1)
         detail.addWidget(gear)
+        self.inventory_panel = InventoryPanel(self)
+        detail.addWidget(self.inventory_panel)
 
         dice = QFrame()
         dice.setObjectName("fichaCard")
@@ -272,23 +330,26 @@ class FichasView(QWidget):
             "power 1d20+NÚCLEO, a gun 1d20+TÉCNICA; the one hit may dodge, block or counter against it), then "
             "DANO (the damage roll; a negative one like -1d4 heals). ATTACK (optional): click it to make the die "
             "an ability aimed on the battle map (projectile, beam, cone, ground area, chain, placement; range, "
-            "trajectory, area, collision, how long it stays) and try it on the practice map. FV COST (optional): "
-            "3, 1d4 or 1+MENTE/2 of FORÇA DE VONTADE paid each time it is used in a battle. Attribute names "
+            "trajectory, area, collision, how long it stays) and try it on the practice map. COST (optional): "
+            "3, 1d4 or 1+MENTE/2 of FORÇA DE VONTADE paid each time it is used in a battle, or several parts "
+            "naming what they take: 2d3 VIDA, 1d3 FV, 3d3+VIGOR FV. Attribute names "
             "(VIGOR, TÉCNICA, MENTE, NÚCLEO) in any formula become this ficha's values: 1d2+VIGOR with VIGOR 3 "
             "rolls 1d2+3."
         )
         dice_hint.setObjectName("muted")
         dice_hint.setWordWrap(True)
+        dice_hint.hide()                    # 10.23: the players know the rules: it is the title's tooltip now
+        dice_title.setToolTip(dice_hint.text())
         dice_layout.addWidget(dice_hint)
-        self.dice_table = QTableWidget(0, 8)
-        self.dice_table.setHorizontalHeaderLabels(["NAME", "DANO", "MODE", "ATTACK", "FV COST", "ACERTO", "TYPE",
-                                                   "ON HIT"])
+        self.dice_table = QTableWidget(0, 9)
+        self.dice_table.setHorizontalHeaderLabels(["NAME", "DANO", "MODE", "ATTACK", "COST", "ACERTO", "TYPE",
+                                                   "ON HIT", "HITS YOU"])
         self.dice_table.verticalHeader().hide()
         self.dice_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         # Attack first, then damage: NAME, TYPE, ACERTO, DANO, MODE, ATTACK, FV COST, ON HIT
         # (only the visual order; the columns keep their numbers in the code).
         header = self.dice_table.horizontalHeader()
-        for position, column in enumerate((0, 6, 5, 1, 2, 3, 4, 7)):
+        for position, column in enumerate((0, 6, 5, 1, 2, 3, 4, 7, 8)):
             header.moveSection(header.visualIndex(column), position)
         self.dice_table.setMinimumHeight(110)
         self.dice_table.itemChanged.connect(self._mark_dirty)
@@ -303,7 +364,9 @@ class FichasView(QWidget):
         detail.addWidget(dice)
 
         footer = QHBoxLayout()
-        self.save_button = QPushButton("SAVE CHANGES")
+        self.save_button = QPushButton("SAVE CHANGES" if self.admin else "📨 SEND TO THE GM")
+        if not self.admin:
+            self.save_button.setToolTip("Your changes go to the GM as a request: the ficha changes when they accept")
         self.save_button.clicked.connect(self.save)
         footer.addWidget(self.save_button)
         self.dirty_label = QLabel("")
@@ -357,9 +420,10 @@ class FichasView(QWidget):
             self._attribute_limit = int(result[4])
         self._sheets, self._version, self._item_names = list(sheets), version, items
         if discord_id:
-            self.link_status.setText(
-                f"Your Discord ID {discord_id} is linked: the bot's !ficha / !stats edit these same sheets.")
+            self.link_status.setText("")
+            self.link_status.hide()          # 10.23: nothing to do: no line about it
         else:
+            self.link_status.show()
             self.link_status.setText(
                 "Your Discord is not linked yet: PREFERENCES > LINK DISCORD gives you a code to type on "
                 "Discord (!vincular) - then your fichas show up here." if not self.admin else
@@ -397,7 +461,8 @@ class FichasView(QWidget):
 
     def _poll(self):
         main = self.main
-        if getattr(main.auth, "busy", False) or not getattr(main.auth, "sessionActive", False):
+        lane = getattr(main, "_poll_lane", lambda: False)()
+        if (getattr(main.auth, "busy", False) and not lane) or not getattr(main.auth, "sessionActive", False):
             return
 
         def checked(version):
@@ -407,7 +472,10 @@ class FichasView(QWidget):
                 else:
                     self.refresh(quiet=True)
 
-        main._run(main.sheets.sheets_version, checked, "CHECKING FICHAS", quiet=True)
+        if lane:      # 10.24.1: on the refresh lane, so it never holds up a click
+            main._poll("fichas-version", main.sheets.sheets_version, checked, "CHECKING FICHAS")
+        else:
+            main._run(main.sheets.sheets_version, checked, "CHECKING FICHAS", quiet=True)
 
     def _row_changed(self, row, force=False):
         if row < 0 or row >= len(self._sheets):
@@ -432,6 +500,7 @@ class FichasView(QWidget):
         changed = str(sheet.get("updated_by") or "").replace("APP:", "LSH app // ")
         self.owner_label.setText(f"Discord owner: {owner}{who}   ·   last change: {changed or '-'}")
         self._fill_vitals(sheet)
+        self._load_extras(sheet["id"])
         self._rules = self._rules_of(sheet)
         caps = self._rules["attribute_caps"]
         for attr in ATTRIBUTES:
@@ -459,6 +528,8 @@ class FichasView(QWidget):
             box.addItem("")
             box.addItems(self._item_names)
             box.setEditText(str(values[slot] or ""))
+            box.setEnabled(self.admin)        # 10.22: players equip from the INVENTÁRIO
+            box.setToolTip("" if self.admin else "Equip from the INVENTÁRIO below (only what this ficha has)")
         self.movement_spin.setValue(int(data.get("movimento_bonus", 0)))
         self.movement_spin.setEnabled(self.admin)
         for kind, spin in self.resist_spins.items():
@@ -466,10 +537,14 @@ class FichasView(QWidget):
             spin.setEnabled(self.admin)
         self.dice_table.setRowCount(0)
         for name, spec in data["dados"]["custom"].items():
+            if isinstance(spec, dict) and (spec.get("item") or spec.get("padrao")):
+                continue                      # an equipped item's attack: the INVENTÁRIO keeps it
             self._add_die_row(name, spec.get("expr", ""), spec.get("modo", "quantitativo"), spec.get("ataque"),
                               spec.get("custo_fv", ""), spec.get("acerto", ""), spec.get("categoria", "fisico"),
-                              spec.get("condicao"))
+                              spec.get("condicao"), spec.get("si_mesmo", ""))
         self._update_power_title()
+        self.inventory_panel.set_sheet(sheet["id"])
+        self.token_button.setEnabled(bool(sheet.get("editable", True)))
         self._loading = False
         self._set_dirty(False)
 
@@ -483,7 +558,7 @@ class FichasView(QWidget):
         self.fv_bar.setFormat(f"{data['forca_vontade_atual']} / {data['forca_vontade']}")
 
     def _add_die_row(self, name="", expr="", modo="quantitativo", attack=None, fv_cost="", acerto="",
-                     category="fisico", on_hit=None):
+                     category="fisico", on_hit=None, self_hit=""):
         row = self.dice_table.rowCount()
         self.dice_table.insertRow(row)
         self.dice_table.setItem(row, 0, QTableWidgetItem(name))
@@ -499,8 +574,8 @@ class FichasView(QWidget):
         button.clicked.connect(lambda _c=False, b=button: self._edit_attack(b))
         self.dice_table.setCellWidget(row, 3, button)
         cost = QTableWidgetItem(str(fv_cost or ""))
-        cost.setToolTip("FV paid each time this die is used in a battle: a number (3) or dice (1d4). "
-                        "Empty = free.")
+        cost.setToolTip("Paid each time this die is used in a battle: a number (3) or dice (1d4) of FV,\n"
+                        "or parts that say what they take: 2d3 VIDA, 1d3 FV, 3d3+VIGOR FV. Empty = free.")
         self.dice_table.setItem(row, 4, cost)
         hit = QTableWidgetItem(str(acerto or DEFAULT_ACERTO))
         hit.setToolTip("ACERTO: the roll to hit (1d20+VIGOR, 1d20+NÚCLEO...). The one hit reacts against it.")
@@ -521,10 +596,24 @@ class FichasView(QWidget):
                              "(ENVENENADO 2, QUEIMANDO 1...). The app remembers who caused it: Contágio and "
                              "Necrose use that. Empty = none.")
         self.dice_table.setItem(row, 7, condition)
+        # 10.23: unstable powers: the attack may hit (or heal) whoever uses it.
+        backfire = QComboBox()
+        for key, label in SELF_HIT.items():
+            backfire.addItem(label, key)
+            backfire.setItemData(backfire.count() - 1, SELF_HIT_HELP[key], Qt.ItemDataRole.ToolTipRole)
+        try:
+            backfire.setCurrentIndex(max(0, backfire.findData(clean_self_hit(self_hit))))
+        except ValueError:
+            backfire.setCurrentIndex(0)
+        backfire.setToolTip("Does it hit YOU too? — never; IN ITS AREA: when you stand in its area; ALWAYS: every "
+                            "time you use it (its DANO rolled again for you; a negative DANO heals you)")
+        backfire.currentIndexChanged.connect(self._mark_dirty)
+        self.dice_table.setCellWidget(row, 8, backfire)
         guard = getattr(self, "wheel_guard", None)
         if guard is not None:
             guard.guard(mode)
             guard.guard(kind)
+            guard.guard(backfire)
 
     @staticmethod
     def _show_attack_button(button):
@@ -630,6 +719,9 @@ class FichasView(QWidget):
                     raise ValueError(f"{name} {exc}") from exc
                 if on_hit:
                     custom[name]["condicao"] = on_hit
+                backfire = self.dice_table.cellWidget(row, 8)
+                if backfire is not None and backfire.currentData():
+                    custom[name]["si_mesmo"] = backfire.currentData()
         return attributes, modes, powers, equipment, custom
 
     def save(self):
@@ -643,13 +735,89 @@ class FichasView(QWidget):
             return
         bonus = self.movement_spin.value() if self.admin else None
         resistance = {kind: spin.value() for kind, spin in self.resist_spins.items()} if self.admin else None
+        if not self.admin:
+            equipment = None                  # (the INVENTÁRIO equips; 10.22)
         self.main._run(
             lambda: self.main.sheets.update_sheet(
                 sheet_id, self.user_id, attributes=attributes, powers=powers, equipment=equipment,
                 custom_dice=custom, modes=modes, movement_bonus=bonus, resistance=resistance),
-            lambda _r: (self._set_dirty(False), self.refresh()),
-            "SAVING FICHA",
+            self._saved, "SAVING FICHA" if self.admin else "SENDING TO THE GM",
         )
+
+    def _saved(self, result):
+        self._set_dirty(False)
+        if isinstance(result, dict):
+            # 10.23: a player's change is a request: the ficha stays as it is until the GM accepts.
+            if result.get("pending"):
+                self.main.app_status_bar.showMessage(f"📨 SENT TO THE GM // {result.get('summary')}", 8000)
+            else:
+                self.main.app_status_bar.showMessage("Nothing changed", 4000)
+        self.refresh()
+
+    # ------------------------------------------------- 10.23: requests, why
+    def _load_extras(self, sheet_id):
+        """The ficha's request waiting for the GM, and WHY THESE NUMBERS."""
+        main = self.main
+
+        def load():
+            requests = main.sheets.sheet_requests(self.user_id, history=0)
+            explained = main.sheets.explain(sheet_id, self.user_id)
+            waiting = main.sheets.requests_waiting() if self.admin else 0
+            return requests, explained, waiting
+
+        main._run(load, lambda result: self._show_extras(sheet_id, *result), "LOADING FICHA DETAILS", quiet=True,
+                  queue=True)
+
+    def _show_extras(self, sheet_id, requests, explained, waiting):
+        if not self._current or self._current["id"] != sheet_id:
+            return
+        self.buttons["requests"].setText(f"📨 REQUESTS ({waiting})" if self.admin and waiting else
+                                         "📨 REQUESTS" if self.admin else "📨 MY REQUESTS")
+        mine = [request for request in requests.get("pending") or []
+                if request.get("sheet_id") == sheet_id and int(request["requester_id"]) == self.user_id]
+        self._my_request = mine[-1] if mine else None
+        if self._my_request:
+            self.request_label.setText(f"⏳ Waiting for the GM: {self._my_request['summary']}")
+            self.request_row.show()
+        else:
+            self.request_row.hide()
+        self.why_label.setText(why_html(explained))
+
+    def _toggle_why(self, shown):
+        self.why_label.setVisible(shown)
+        self.why_toggle.setText("HIDE" if shown else "SHOW")
+
+    def cancel_my_request(self):
+        request = getattr(self, "_my_request", None)
+        if not request:
+            return
+        self.main._run(lambda: self.main.sheets.cancel_request(request["id"], self.user_id),
+                       lambda _r: self.refresh(quiet=True), "TAKING THE REQUEST BACK")
+
+    def open_requests(self):
+        dialog = SheetRequestsDialog(self, self.main, self.admin)
+        dialog.exec()
+        self.refresh(quiet=True)
+
+    def pick_token(self):
+        """10.22: PIN PICTURE of the selected ficha."""
+        if not self._current:
+            return
+        sheet = self._current
+        main = self.main
+        profile = None
+        try:
+            profile = main._avatars.image(int(main.user["id"]))
+        except Exception:                    # (no picture cache / no picture)
+            profile = None
+        dialog = TokenPickerDialog(self, sheet["name"], profile)
+        if dialog.exec() != QDialog.DialogCode.Accepted or dialog.result_b64 is None:
+            return
+        image = dialog.result_b64
+        main._run(lambda: main.sheets.set_token(sheet["id"], self.user_id, image),
+                  lambda _r: main.app_status_bar.showMessage(
+                      "PIN PICTURE saved // it shows on the battle map" if image else
+                      "PIN PICTURE removed // the pin shows the initials", 6000), "SAVING PIN PICTURE")
 
     def adjust(self, key, delta):
         if not self._current:
@@ -737,7 +905,7 @@ class FichasView(QWidget):
         owner_id = owner.text().strip() or None
         self.main._run(
             lambda: self.main.sheets.create_sheet(name.text(), *values, self.user_id, owner_discord_id=owner_id),
-            lambda _r: self.refresh(), "CREATING FICHA",
+            self._saved, "CREATING FICHA" if self.admin else "SENDING TO THE GM",
         )
 
     def set_principal(self):
@@ -749,14 +917,15 @@ class FichasView(QWidget):
     def delete_sheet(self):
         if not self._current:
             return
-        if QMessageBox.question(
-            self, "Delete ficha", f"Delete {self._current['name']}? Discord loses it too.",
-        ) != QMessageBox.StandardButton.Yes:
+        question = (f"Delete {self._current['name']}? Discord loses it too." if self.admin else
+                    f"Ask the GM to delete {self._current['name']}?")
+        if QMessageBox.question(self, "Delete ficha", question) != QMessageBox.StandardButton.Yes:
             return
         sheet_id = self._current["id"]
-        self._current = None
+        if self.admin:
+            self._current = None
         self.main._run(lambda: self.main.sheets.delete_sheet(sheet_id, self.user_id),
-                       lambda _r: self.refresh(), "DELETING FICHA")
+                       self._saved, "DELETING FICHA" if self.admin else "SENDING TO THE GM")
 
     def import_file(self):
         path, _ = QFileDialog.getOpenFileName(self, "Import the bot's fichas.json", "", "JSON (*.json)")
@@ -850,3 +1019,140 @@ class FichasView(QWidget):
             return len(changes)
 
         self.main._run(apply, lambda _n: self.refresh(), "LINKING DISCORD")
+
+
+def why_html(explained):
+    """WHY THESE NUMBERS as rich text (``SheetService.explain``)."""
+    if not explained:
+        return ""
+    esc = html.escape
+    lines = []
+    for row in explained.get("rows") or []:
+        total = f" <b>{esc(str(row['total']))}</b>" if row.get("total") not in ("", None) else ""
+        lines.append(f"<b>{esc(row['what'])}</b>{total} = " + "  ".join(
+            f"<span style='color:#91a99b'>{esc(part)}</span>" if index == 0 else esc(part)
+            for index, part in enumerate(row.get("parts") or [])))
+    if explained.get("punch"):
+        lines.append(esc(explained["punch"]))
+    if explained.get("perks"):
+        lines.append("<br><b>🔬 PERKS</b>")
+        lines += [f"• <b>{esc(name)}</b> — {esc(text)}" for name, text in explained["perks"]]
+    elif not explained.get("research"):
+        lines.append("<br><span style='color:#91a99b'>🔬 Research perks count on the main ficha (★) only.</span>")
+    if explained.get("items"):
+        lines.append("<br><b>🎒 EQUIPPED</b>")
+        lines += [f"• <b>{esc(name)}</b> — {esc(text)}" for name, text in explained["items"]]
+    if explained.get("conditions"):
+        lines.append("<br><b>⚔ IN THE BATTLE NOW</b>")
+        lines += [f"• <span style='color:#ffb36b'>{esc(text)}</span>" for text in explained["conditions"]]
+    return "<br>".join(lines)
+
+
+def _local_time(text):
+    """'2026-11-25T14:26:00+00:00' -> '25/11 11:26' (this PC's time)."""
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(str(text)).astimezone().strftime("%d/%m %H:%M")
+    except (TypeError, ValueError):
+        return str(text or "")[:16].replace("T", " ")
+
+
+class SheetRequestsDialog(QDialog):
+    """10.23: the GM's ficha requests (ACCEPT / DENY); a player's own."""
+
+    def __init__(self, parent, main, admin):
+        super().__init__(parent)
+        self.main = main
+        self.admin = admin
+        self.user_id = int(main.user["id"])
+        self.setWindowTitle("Ficha requests" if admin else "My ficha requests")
+        self.resize(860, 520)
+        layout = QVBoxLayout(self)
+        self.title = QLabel("WAITING")
+        self.title.setObjectName("fichaSection")
+        layout.addWidget(self.title)
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["WHO", "FICHA", "WHAT", "CHANGE", "WHEN"])
+        self.table.verticalHeader().hide()
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setWordWrap(True)
+        header = self.table.horizontalHeader()
+        for column in (0, 1, 2, 4):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.table, 2)
+        buttons = QHBoxLayout()
+        self.note = QLineEdit()
+        self.note.setPlaceholderText("a note for the player (optional)")
+        self.note.setVisible(admin)
+        buttons.addWidget(self.note, 1)
+        self.accept_button = QPushButton("✔ ACCEPT")
+        self.deny_button = QPushButton("✖ DENY")
+        self.cancel_button = QPushButton("TAKE BACK")
+        self.accept_button.clicked.connect(lambda: self._decide(True))
+        self.deny_button.clicked.connect(lambda: self._decide(False))
+        self.cancel_button.clicked.connect(self._cancel)
+        for button in (self.accept_button, self.deny_button):
+            button.setVisible(admin)
+            buttons.addWidget(button)
+        self.cancel_button.setVisible(not admin)
+        buttons.addWidget(self.cancel_button)
+        layout.addLayout(buttons)
+        done_title = QLabel("DECIDED (LATEST)")
+        done_title.setObjectName("fichaSection")
+        layout.addWidget(done_title)
+        self.decided = QListWidget()
+        layout.addWidget(self.decided, 1)
+        close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        close.rejected.connect(self.reject)
+        layout.addWidget(close)
+        self._pending = []
+        self.refresh()
+
+    def refresh(self):
+        self.main._run(lambda: self.main.sheets.sheet_requests(self.user_id), self._show, "LOADING REQUESTS")
+
+    def _show(self, result):
+        self._pending = list(result.get("pending") or [])
+        kinds = {"EDIT": "change", "CREATE": "new ficha", "DELETE": "delete"}
+        self.title.setText(f"WAITING ({len(self._pending)})")
+        self.table.setRowCount(0)
+        for request in self._pending:
+            row = self.table.rowCount()
+            self.table.insertRow(row)
+            for column, text in enumerate((request.get("requester_name") or "?", request.get("sheet_name") or "",
+                                           kinds.get(request["kind"], request["kind"]), request.get("summary") or "",
+                                           _local_time(request.get("created_at")))):
+                self.table.setItem(row, column, QTableWidgetItem(text))
+        self.table.resizeRowsToContents()
+        if self._pending:
+            self.table.selectRow(0)
+        self.decided.clear()
+        for request in result.get("done") or []:
+            mark = "✔" if request["status"] == "ACCEPTED" else "✖"
+            note = f"  — “{request['note']}”" if request.get("note") else ""
+            self.decided.addItem(f"{mark} {request.get('requester_name') or '?'} // {request.get('sheet_name')}: "
+                              f"{request.get('summary')}{note}")
+        for button in (self.accept_button, self.deny_button, self.cancel_button):
+            button.setEnabled(bool(self._pending))
+
+    def _selected(self):
+        row = self.table.currentRow()
+        return self._pending[row] if 0 <= row < len(self._pending) else None
+
+    def _decide(self, accept):
+        request = self._selected()
+        if not request:
+            return
+        note = self.note.text()
+        self.main._run(lambda: self.main.sheets.decide_request(request["id"], accept, self.user_id, note),
+                       lambda _r: (self.note.clear(), self.refresh()),
+                       "ACCEPTING REQUEST" if accept else "DENYING REQUEST")
+
+    def _cancel(self):
+        request = self._selected()
+        if not request:
+            return
+        self.main._run(lambda: self.main.sheets.cancel_request(request["id"], self.user_id),
+                       lambda _r: self.refresh(), "TAKING THE REQUEST BACK")

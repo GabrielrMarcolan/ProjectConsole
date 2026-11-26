@@ -24,7 +24,7 @@ from app.database import LSHDatabase  # noqa: E402
 from app.operations import OperationService  # noqa: E402
 from qt_app import MainWindow  # noqa: E402
 from qt_icons import auto_icon, icon_for  # noqa: E402
-from test_qt_app import _Auth  # noqa: E402
+from test_qt_app import _Auth, _run_now  # noqa: E402
 
 def _png_1px():
     import struct
@@ -345,7 +345,7 @@ class QtBattleFichasTests(unittest.TestCase):
         window = MainWindow(_player_auth())
         try:
             self.assertTrue(window.discord_id_input.isReadOnly())        # can't type someone else's id
-            window._run = lambda operation, success, label, **_k: success(operation())
+            window._run = lambda operation, success, label, **_k: _run_now(operation, success, None)
             window.sheets = type("S", (), {"create_link_code": lambda self, uid: "K7Q2XB"})()
             window.link_discord()
             self.assertIn("!vincular K7Q2XB", window.discord_id_status.text())
@@ -530,7 +530,7 @@ class QtBattleFichasTests(unittest.TestCase):
             header = view.dice_table.horizontalHeader()               # attack first, then damage
             self.assertEqual([view.dice_table.horizontalHeaderItem(header.logicalIndex(position)).text()
                               for position in range(view.dice_table.columnCount())],
-                             ["NAME", "TYPE", "ACERTO", "DANO", "MODE", "ATTACK", "FV COST", "ON HIT"])
+                             ["NAME", "TYPE", "ACERTO", "DANO", "MODE", "ATTACK", "COST", "ON HIT", "HITS YOU"])
             sheet = {"id": 1, "name": "Raiva", "owner_discord_id": "5", "owner_name": "Flowerman",
                      "version": 3, "updated_by": "DISCORD", "editable": True, "data": {
                          "principal": True, "atributos": {"vigor": 5, "tecnica": 2, "mente": 4, "nucleo": 5},
@@ -679,12 +679,12 @@ class QtUpgrade104Tests(unittest.TestCase):
             self.assertEqual(window.arsenal_list.count(), 3)  # nothing disappears
             rows = [window.arsenal_list.itemWidget(window.arsenal_list.item(i)) for i in range(3)]
             locked = [bool(row.property("locked")) for row in rows]
-            self.assertEqual(locked, [False, True, True])
+            self.assertEqual(locked, [False, True, False])     # 10.24: money doesn't lock (the cart is free)
             texts = [" ".join(l.text() for l in row.findChildren(QLabel)) for row in rows]
             self.assertIn("NEEDS GRADE AGENTE ESPECIAL", texts[1])
-            self.assertIn("NOT ENOUGH RESOURCES", texts[2])
-            buttons = [next(b for b in row.findChildren(QPushButton) if b.text() == "ACQUIRE") for row in rows]
-            self.assertEqual([b.isEnabled() for b in buttons], [True, False, False])
+            self.assertIn("MORE THAN YOU HAVE", texts[2])
+            buttons = [next(b for b in row.findChildren(QPushButton) if b.text() == "ADD") for row in rows]
+            self.assertEqual([b.isEnabled() for b in buttons], [True, False, True])
         finally:
             window.close()
 
@@ -698,7 +698,7 @@ class QtUpgrade104Tests(unittest.TestCase):
                 window._show_session_state(_battle_state(admin=False))  # same turn: no second alert
                 alert.assert_called_once()
             self.assertIn("YOUR TURN", window.battle_banner_turn.text())
-            self.assertFalse(window.battle_me_vitals.isHidden())
+            self.assertTrue(window.battle_me_vitals.isHidden())   # 10.23: in the fight the app keeps VIDA / FV
             with patch.object(window, "_run") as run:
                 window._adjust_my_vitals("vida", -1)
                 window._adjust_my_vitals("vida", -1)
@@ -723,7 +723,8 @@ class QtUpgrade104Tests(unittest.TestCase):
         board = BattleBoard()
         state = _battle_state(admin=False, fog={"on": True, "revealed": ["1,1", "2,2"]})
         board.set_state(state, 2)
-        self.assertEqual(len(board._fog_items), 8 * 6 - 2)
+        self.assertEqual(len(board._fog_cells), 8 * 6 - 2)
+        self.assertIsNotNone(board._fog_layer)          # 10.24.1: one shape, not a square per cell
         origin, reach = board.reach_for(state["pins"][0])
         self.assertEqual(origin, (1, 1))
         self.assertNotIn((2, 1), reach)            # wall

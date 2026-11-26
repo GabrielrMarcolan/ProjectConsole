@@ -225,11 +225,32 @@ def _retry_after(error):
     return min(max(wait, 0.5), RATE_LIMIT_MAX_WAIT)
 
 
+# 10.22: while the app runs on a TEST COPY nothing reaches Discord (the players' channels).
+SUSPENDED = ""
+
+
+def suspend(reason="TEST COPY"):
+    """(Also in the environment: the app may have imported this module twice,
+    as ``discord_webhooks`` and ``app.discord_webhooks``.)"""
+    global SUSPENDED
+    SUSPENDED = str(reason or "")
+    if SUSPENDED:
+        os.environ["LSH_DISCORD_SUSPENDED"] = SUSPENDED
+    else:
+        os.environ.pop("LSH_DISCORD_SUSPENDED", None)
+
+
+def suspended():
+    return bool(SUSPENDED or os.environ.get("LSH_DISCORD_SUSPENDED"))
+
+
 def _post(url, payload):
     """Discord lets a webhook post about 5 messages every 2 seconds. A batch
     of battle events (an area attack hitting several pins) went over it: the
     6th message got HTTP 429 and every event after it was lost. Now we wait
     when Discord says the bucket is empty, and retry after a 429."""
+    if suspended():
+        return 204                      # (a test copy: pretend it went)
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     for attempt in range(RATE_LIMIT_RETRIES + 1):
         request = Request(url, data=body, headers={"Content-Type": "application/json", "User-Agent": "LSH-Data-Bank/10"}, method="POST")

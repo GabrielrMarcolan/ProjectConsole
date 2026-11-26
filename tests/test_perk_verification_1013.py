@@ -9,7 +9,7 @@ from perk_checks_1013 import PERKS, check  # noqa: E402
 
 class EveryPerkWorksTests(unittest.TestCase):
     def test_all_75_perks(self):
-        self.assertEqual(len(PERKS), 75)
+        self.assertEqual(len(PERKS), 75)           # 10.23: Contra-Ataque Paciente is inside Resposta Instantânea
         for key in PERKS:
             with self.subTest(perk=key):
                 ok, note = check(key)

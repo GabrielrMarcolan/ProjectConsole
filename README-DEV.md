@@ -4,7 +4,7 @@
 
 ## Current build status
 
-**Version: 10.13.0.** (The summary below dates from 10.2.x; see Checklist.txt and history/BugListing-1.0-to-10.14.txt for later changes.) The Windows build launches the PySide6 interface. PostgreSQL authentication and database requests use worker threads. The Qt app includes document/templates and trash, Operations/Admin Map workspace views, operation and squad workflows, messages, resources/arsenal, campaign and mission administration, audit log and Discord webhook settings. Seven built-in palettes and persistent custom themes are available; the tube-TV CRT tint follows the selected theme. The app has an in-window title bar and status bar. Console help is grouped by navigation, archive, and system commands. Operations history opens in a separate dialog, and player operation BP is distinguished from persistent NPC BP reserves. The Overview page includes an unread notification count and recent notification preview. Messenger has a dedicated styled navigation entry, contact list, compact chat header and message area; presence refreshes every five seconds and incoming messages are checked every two seconds. The map has a larger workspace with compact, stable territory tabs, simplified admin editing tools, a live operation BP summary, and an attendee roster showing each invited participant’s BP and online state. Mission completion is admin-only in both the service and map controls. Visual settings now live in a Preferences workspace page and are accessible with the `PREFERENCES` console command. CRT overlays the whole application window and has configurable strength, scanlines, film grain, vignette, and chroma blend, all saved per user. Existing preference files receive safe defaults for the new scanline setting; no database migration is needed. Custom themes can be deleted while built-in themes are protected. Notifications clearly label unread/read status, category, time, title, and message preview. The Resources/Arsenal page includes saving and applying standard loadout presets. `OPEN` console navigation now targets the correct pages, including Messenger, Resources, Notifications, Administration, and Preferences. CRT mode also clips the window to rounded corners; Messenger banner and contact labels use a consistent transparent treatment. Conquest preserves active-operation government intervention intel so the intervention remains visible. Document commands support lookup by ID, title, legacy filename, or template number, filtered listings, typed creation, restore, and template-based structured records. Template creation/editing includes a guided field builder, body fields, sample preview, choice options, defaults, required fields, and indentation. Administrators can import legacy `.txt` archives from the Documents page; already-migrated documents/templates remain in the shared database, subject to access rules. Login remembering uses Windows Credential Manager. The legacy Tk interface and its console easter eggs remain in `app/main.py` and `app/map_view.py` as references.
+**Version: 10.13.0.** (The summary below dates from 10.2.x; see Checklist.txt and history/BugListing-1.0-to-10.14.txt for later changes.) The Windows build launches the PySide6 interface. PostgreSQL authentication and database requests use worker threads. The Qt app includes document/templates and trash, Operations/Admin Map workspace views, operation and squad workflows, messages, resources/arsenal, campaign and mission administration, audit log and Discord webhook settings. Seven built-in palettes and persistent custom themes are available; the tube-TV CRT tint follows the selected theme. The app has an in-window title bar and status bar. Console help is grouped by navigation, archive, and system commands. Operations history opens in a separate dialog, and player operation BP is distinguished from persistent NPC BP reserves. The Overview page includes an unread notification count and recent notification preview. Messenger has a dedicated styled navigation entry, contact list, compact chat header and message area; presence refreshes every five seconds and incoming messages are checked every two seconds. The map has a larger workspace with compact, stable territory tabs, simplified admin editing tools, a live operation BP summary, and an attendee roster showing each invited participant’s BP and online state. Mission completion is admin-only in both the service and map controls. Visual settings now live in a Preferences workspace page and are accessible with the `PREFERENCES` console command. CRT overlays the whole application window and has configurable strength, scanlines, film grain, vignette, and chroma blend, all saved per user. Existing preference files receive safe defaults for the new scanline setting; no database migration is needed. Custom themes can be deleted while built-in themes are protected. Notifications clearly label unread/read status, category, time, title, and message preview. The Resources/Arsenal page includes saving and applying standard loadout presets. `OPEN` console navigation now targets the correct pages, including Messenger, Resources, Notifications, Administration, and Preferences. CRT mode also clips the window to rounded corners; Messenger banner and contact labels use a consistent transparent treatment. Conquest preserves active-operation government intervention intel so the intervention remains visible. Document commands support lookup by ID, title, legacy filename, or template number, filtered listings, typed creation, restore, and template-based structured records. Template creation/editing includes a guided field builder, body fields, sample preview, choice options, defaults, required fields, and indentation. Administrators can import legacy `.txt` archives from the Documents page; already-migrated documents/templates remain in the shared database, subject to access rules. Login remembering uses Windows Credential Manager. (10.24.1: the legacy Tk interface, `app/main.py` / `app/map_view.py` / `app/setup_wizard.py`, was removed; it is in git history up to v10.21.0.)
 
 Mission authoring now has four Portuguese danger levels (BAIXO, MÉDIO, ALTO, ALTÍSSIMO), a reusable Enemy Register with a quantity per selected entry, and optional Discord image/thumbnail URLs. The player webhook uses a CCTV-style embed based on the supplied example; the developer webhook gets a separate status summary. Operation-start announcements use the same canonical operation briefing as the map: one AUTO mission, at most one carried MANUAL mission, and unresolved completed objectives, with messages split into Discord-valid batches and attendees’ combined Resources/Data totals. Operation-start webhook errors are reported in the app status without exposing webhook URLs. Operations and squad chats show presence, conversation type, unread counts, and recent-message times; newly added members start with existing messages read. Administrators can open the operation Mission Bank directly from the admin GUI. The console input focuses when its tab opens, and CRT tracking lines are thinner, dimmer, and animate less often. Operation start disables its button while the dialog is open and while an operation is active. NPCs can be selected as operation leaders, and operation attendance is a plain all-active-users checkbox list plus a leader selector.
 
@@ -18,18 +18,16 @@ Migration 11 adds the Enemy Register, structured recon fields, image metadata, N
 python app/qt_main.py
 ```
 
-Install `requirements.txt` first. Production uses PostgreSQL as its only storage backend. Existing local SQLite files are left untouched and are not imported. `app/main.py` remains the legacy Tk interface during the staged PySide6 migration.
+Install `requirements.txt` first. Production uses PostgreSQL as its only storage backend. Existing local SQLite files are left untouched and are not imported.
 
 ## Code layout
 
-- `app/main.py` contains the Tkinter forms, application window, and console commands.
 - `app/database.py` contains database connections and record operations; SQLite is retained only for isolated unit tests.
 - `app/migrations.py` contains the ordered, versioned database schema upgrades.
 - `app/operations.py` contains shared map, mission, territory, and operation-point rules.
-- `app/map_view.py` contains the interactive plot map and mission/operation screens.
-- `app/postgres_connection.py` contains PostgreSQL settings and connectivity checks.
-- `app/setup_wizard.py` collects connection details and stores the password in Windows Credential Manager.
+- `app/postgres_connection.py` contains PostgreSQL settings (`DEFAULT_CONNECTION_SETTINGS`) and connectivity checks; the password is stored in Windows Credential Manager.
 - `app/qt_main.py`, `app/qt_app.py`, and `app/qt_auth.py` provide the shipped PySide6 interface and asynchronous database/authentication bridge.
+- `app/qt_map.py`, `app/qt_session.py` and the other `app/qt_*.py` modules are the map, battle board and page widgets.
 - `tests/` groups regression tests by database, form, and connection behavior.
 
 ## Database schema updates
@@ -76,13 +74,13 @@ Two undocumented console commands are intentionally omitted from `HELP`: `BADAPP
 
 ## Windows builds
 
-The distributable files are generated in `dist\`:
+The distributable files are generated in `dist-dev\` (the test build; `publish-dist.bat` copies it to `dist-published\` once the players get it):
 
 - `LSH.exe` is the portable application.
 - `LSH-Setup.exe` installs the application and creates Start Menu and optional desktop shortcuts.
 - Setup retains the stable LSH installer identity and previous install directory, so upgrades uninstall/replace the existing installation instead of registering a second app.
 
-Install the Python dependencies and Inno Setup 6, then double-click `build.bat` (or run it from a terminal). It runs `check_version.py` to verify that `BUILD` in `app/qt_main.py` matches `AppVersion` in `LSH-Installer.iss`, runs the tests, rebuilds `dist\LSH.exe` with PyInstaller, and then compiles `dist\LSH-Setup.exe` with Inno Setup 6. It deletes stale output files first and fails unless both fresh outputs exist. The compiler is searched for in the standard 32-bit, 64-bit, per-user, and `PATH` locations. If the script stops at the Inno Setup check, install Inno Setup 6 from https://jrsoftware.org/isdl.php. This build is still WIP; passing tests does not replace testing the GUI and installer on Windows.
+Install the Python dependencies and Inno Setup 6, then double-click `build.bat` (or run it from a terminal). It runs `check_version.py` to verify that `BUILD` in `app/qt_main.py` matches `AppVersion` in `LSH-Installer.iss`, runs the tests, rebuilds `dist-dev\LSH.exe` with PyInstaller, and then compiles `dist-dev\LSH-Setup.exe` with Inno Setup 6. It deletes stale output files first and fails unless both fresh outputs exist. The compiler is searched for in the standard 32-bit, 64-bit, per-user, and `PATH` locations. If the script stops at the Inno Setup check, install Inno Setup 6 from https://jrsoftware.org/isdl.php. This build is still WIP; passing tests does not replace testing the GUI and installer on Windows.
 
 To install Python dependencies first:
 
@@ -96,7 +94,7 @@ Build the application **and installer** from the project root on Windows with:
 build.bat
 ```
 
-Expected fresh outputs are `dist\LSH.exe` and `dist\LSH-Setup.exe`. Do not distribute an old Setup if the build fails. Increment `BUILD` in `app/qt_main.py` and `AppVersion` in `LSH-Installer.iss` together for a release; `check_version.py` enforces the match.
+Expected fresh outputs are `dist-dev\LSH.exe` and `dist-dev\LSH-Setup.exe`. Do not distribute an old Setup if the build fails. Increment `BUILD` in `app/qt_main.py` and `AppVersion` in `LSH-Installer.iss` together for a release; `check_version.py` enforces the match.
 
 ## PostgreSQL connection
 
@@ -149,7 +147,7 @@ Build the application **and installer** from the project root on Windows with:
 build.bat
 ```
 
-Expected fresh outputs are `dist\LSH.exe` and `dist\LSH-Setup.exe`. Do not distribute an old Setup if the build fails. Increment `BUILD` in `app/qt_main.py` and `AppVersion` in `LSH-Installer.iss` together for a release; `check_version.py` enforces the match.
+Expected fresh outputs are `dist-dev\LSH.exe` and `dist-dev\LSH-Setup.exe`. Do not distribute an old Setup if the build fails. Increment `BUILD` in `app/qt_main.py` and `AppVersion` in `LSH-Installer.iss` together for a release; `check_version.py` enforces the match.
 
 For environment-based configuration, set the variables in the same PowerShell window that launches the app. Use the VM DNS name in the URL so it matches the TLS certificate, and URL-encode special characters in the username or password:
 

@@ -748,11 +748,6 @@ class TerritoryMapCanvas(QGraphicsView):
         self.selected_plot_id = int(plot_id) if plot_id is not None else None
         self._apply_plot_styles()
 
-    def plot_by_id(self, plot_id):
-        if plot_id is None:
-            return None
-        return next((plot for plot in self.plots if int(plot["id"]) == int(plot_id)), None)
-
     def plot_at(self, point):
         return next(
             (

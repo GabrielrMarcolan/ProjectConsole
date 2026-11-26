@@ -4,7 +4,7 @@ pushd "%~dp0" || exit /b 1
 
 rem Version this script builds. Keep in sync with BUILD in app\qt_main.py
 rem and AppVersion in LSH-Installer.iss (the version check enforces it).
-set "BUILD_VERSION=10.21.0"
+set "BUILD_VERSION=10.24.1"
 
 echo.
 echo ==========================================
@@ -32,14 +32,14 @@ if not exist "root.crt" (
     goto :failed
 )
 
-rem A running copy of dist\LSH.exe can't be replaced ("Acesso negado" at
+rem A running copy of dist-dev\LSH.exe can't be replaced ("Acesso negado" at
 rem the end of the build), so check before spending time on the tests.
 set "EXE_LOCKED="
-if exist "dist\LSH.exe" 2>nul (>>"dist\LSH.exe" call ) || set "EXE_LOCKED=1"
+if exist "dist-dev\LSH.exe" 2>nul (>>"dist-dev\LSH.exe" call ) || set "EXE_LOCKED=1"
 if defined EXE_LOCKED (
-    echo ERROR: dist\LSH.exe is open ^(LSH DATA BANK is running from the dist folder^).
-    echo Close every LSH DATA BANK window started from dist\LSH.exe and run build.bat again.
-    echo Tip: install with dist\LSH-Setup.exe instead of running dist\LSH.exe directly.
+    echo ERROR: dist-dev\LSH.exe is open ^(LSH DATA BANK is running from the dist-dev folder^).
+    echo Close every LSH DATA BANK window started from dist-dev\LSH.exe and run build.bat again.
+    echo Tip: install with dist-dev\LSH-Setup.exe instead of running dist-dev\LSH.exe directly.
     goto :failed
 )
 
@@ -69,23 +69,23 @@ if not defined ISCC (
 )
 echo Found Inno Setup compiler: "%ISCC%"
 
-if not exist "dist" mkdir "dist"
-if exist "dist\LSH.exe" del /f /q "dist\LSH.exe"
-if exist "dist\LSH.exe" (
-    echo ERROR: dist\LSH.exe could not be removed - close LSH DATA BANK and run build.bat again.
+if not exist "dist-dev" mkdir "dist-dev"
+if exist "dist-dev\LSH.exe" del /f /q "dist-dev\LSH.exe"
+if exist "dist-dev\LSH.exe" (
+    echo ERROR: dist-dev\LSH.exe could not be removed - close LSH DATA BANK and run build.bat again.
     goto :failed
 )
-if exist "dist\LSH-Setup.exe" del /f /q "dist\LSH-Setup.exe"
+if exist "dist-dev\LSH-Setup.exe" del /f /q "dist-dev\LSH-Setup.exe"
 
 echo.
 echo [3/5] Building LSH.exe...
-python -m PyInstaller --noconfirm --clean LSH.spec
+python -m PyInstaller --noconfirm --clean --distpath dist-dev LSH.spec
 if errorlevel 1 (
     echo ERROR: PyInstaller failed.
     goto :failed
 )
-if not exist "dist\LSH.exe" (
-    echo ERROR: PyInstaller did not create dist\LSH.exe.
+if not exist "dist-dev\LSH.exe" (
+    echo ERROR: PyInstaller did not create dist-dev\LSH.exe.
     goto :failed
 )
 
@@ -96,16 +96,18 @@ if errorlevel 1 (
     echo ERROR: Inno Setup failed to compile LSH-Setup.exe.
     goto :failed
 )
-if not exist "dist\LSH-Setup.exe" (
-    echo ERROR: Inno Setup returned without creating dist\LSH-Setup.exe.
+if not exist "dist-dev\LSH-Setup.exe" (
+    echo ERROR: Inno Setup returned without creating dist-dev\LSH-Setup.exe.
     echo Check OutputDir and OutputBaseFilename in LSH-Installer.iss.
     goto :failed
 )
 
+> "dist-dev\VERSION.txt" echo %BUILD_VERSION% - test build ^(built %DATE% %TIME:~0,5%^)
+
 echo.
 echo [5/5] Verifying output files...
-echo Application: dist\LSH.exe
-echo Installer:   dist\LSH-Setup.exe
+echo Application: dist-dev\LSH.exe
+echo Installer:   dist-dev\LSH-Setup.exe
 echo Version:     %BUILD_VERSION% (app and installer version check passed)
 
 echo.

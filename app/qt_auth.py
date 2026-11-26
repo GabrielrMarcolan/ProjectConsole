@@ -4,7 +4,10 @@ from __future__ import annotations
 from PySide6.QtCore import QObject, Property, QRunnable, Signal, Slot, QThreadPool, QCoreApplication, QTimer
 
 try:
-    from .database import LSHDatabase
+    from . import discord_webhooks
+    from .database import LSHDatabase, is_admin_role
+    from .test_copy import (copy_info, hold_window_lock, make_test_copy, open_test_copy, pending_upgrade,
+                            redeem_ticket, release_window_lock)
     from .postgres_connection import (
         _connection_error_detail,
         connection_settings,
@@ -13,7 +16,10 @@ try:
         save_connection_settings,
     )
 except ImportError:  # direct script execution
-    from database import LSHDatabase
+    import discord_webhooks
+    from database import LSHDatabase, is_admin_role
+    from test_copy import (copy_info, hold_window_lock, make_test_copy, open_test_copy, pending_upgrade,
+                           redeem_ticket, release_window_lock)
     from postgres_connection import (
         _connection_error_detail,
         connection_settings,
@@ -21,6 +27,9 @@ except ImportError:  # direct script execution
         remembered_login,
         save_connection_settings,
     )
+
+
+USER_PRIORITY = 10    # QThreadPool priority of the user's own request (refreshes: 0)
 
 
 class _WorkerSignals(QObject):
@@ -49,29 +58,61 @@ class AuthController(QObject):
     sessionChanged = Signal()
     busyChanged = Signal()
 
-    def __init__(self):
+    def __init__(self, test_ticket=None):
         super().__init__()
         self._status = "DATABASE CONNECTING // PLEASE WAIT"
+        self._test_window = bool(test_ticket)   # 10.22.1: an extra window the GM opened on the TEST COPY
         self._db = None
         self._user = None
         self._bootstrap_required = False
+        self._upgrade = None          # 10.22: (current, latest) while the main database waits for the GM
+        self._test_mode = False       # 10.22: running on the TEST COPY
         self._busy = False
         self._next_task_id = 0
         self._tasks = {}
+        self._polls = {}              # 10.22: background refreshes, their own lane (see run_poll)
         self._workers = QThreadPool(self)
-        self._run_task(self._open_database, self._database_connected, "DATABASE ERROR")
+        # 10.24.1: the default is one thread per CPU core: on a 2-4 core PC a few
+        # background refreshes on a slow link filled it and the user's click
+        # waited in its queue. As many as the database pool's connections (6).
+        self._workers.setMaxThreadCount(max(self._workers.maxThreadCount(), 6))
+        if test_ticket:
+            self._status = "🧪 OPENING A TEST WINDOW // PLEASE WAIT"
+            self._run_task(lambda: self._open_ticket(test_ticket), self._ticket_opened, "TEST WINDOW ERROR")
+        else:
+            self._run_task(self._open_database, self._database_connected, "DATABASE ERROR")
 
     @Property(str, notify=statusChanged)
     def status(self):
         return self._status
 
     @Property(bool, notify=statusChanged)
-    def databaseReady(self):
-        return self._db is not None
-
-    @Property(bool, notify=statusChanged)
     def bootstrapRequired(self):
         return self._bootstrap_required
+
+    @Property(bool, notify=statusChanged)
+    def upgradePending(self):
+        return self._upgrade is not None
+
+    @Property(str, notify=statusChanged)
+    def upgradeText(self):
+        if not self._upgrade:
+            return ""
+        current, latest = self._upgrade
+        return f"{current} → {latest}"
+
+    @Property(bool, notify=statusChanged)
+    def testMode(self):
+        return self._test_mode
+
+    @Property(bool, notify=statusChanged)
+    def testWindow(self):
+        """10.22.1: this LSH is an extra window opened from 🧪 TEST TOOLS."""
+        return self._test_window
+
+    @property
+    def user(self):
+        return self._user
 
     @Property(bool, notify=busyChanged)
     def busy(self):
@@ -80,10 +121,6 @@ class AuthController(QObject):
     @Property(bool, notify=sessionChanged)
     def sessionActive(self):
         return self._user is not None
-
-    @Property(str, notify=sessionChanged)
-    def displayName(self):
-        return str(self._user.get("display_name", "")) if self._user else ""
 
     @Property(str, notify=sessionChanged)
     def role(self):
@@ -114,7 +151,7 @@ class AuthController(QObject):
         worker.signals.succeeded.connect(self._task_succeeded)
         worker.signals.failed.connect(self._task_failed)
         self._set_busy(True)
-        self._workers.start(worker)
+        self._workers.start(worker, USER_PRIORITY)
 
     @Slot(int, object)
     def _task_succeeded(self, task_id, result):
@@ -122,7 +159,7 @@ class AuthController(QObject):
         if task is None:
             return
         on_success, _failure_prefix, _on_error = task
-        self._set_busy(bool(self._tasks))
+        self._set_busy(self._requests_running())
         on_success(result)
 
     @Slot(int, object)
@@ -133,11 +170,15 @@ class AuthController(QObject):
         _on_success, failure_prefix, on_error = task
         if failure_prefix == "DATABASE ERROR":
             self._db = None
+            self._upgrade = None
         detail = self._error_detail(error)
         self._set_status(f"{failure_prefix} // {detail}")
-        self._set_busy(bool(self._tasks))
+        self._set_busy(self._requests_running())
         if on_error:
             on_error(error)
+
+    def _requests_running(self):
+        return any(task[0] != "poll" for task in self._tasks.values())
 
     @staticmethod
     def _error_detail(error):
@@ -162,8 +203,47 @@ class AuthController(QObject):
         worker.signals.succeeded.connect(self._task_succeeded)
         worker.signals.failed.connect(self._task_failed)
         self._set_busy(True)
+        self._workers.start(worker, USER_PRIORITY)     # (ahead of any refresh still waiting for a thread)
+        return True
+
+    def run_poll(self, key, operation, on_success, on_error=None):
+        """10.22: a background refresh (the battle, the chat, the activity
+        badges) runs beside the user's request instead of waiting for the one
+        request slot. They used to be skipped whenever anything else ran: a
+        player in the messenger never got the battle's new round (the chat
+        poll always started first), and a long battle load starved the chat.
+        One refresh per ``key`` at a time; it never sets ``busy``."""
+        if self._db is None or self._user is None or key in self._polls:
+            return False
+        self._next_task_id += 1
+        task_id = self._next_task_id
+        self._polls[key] = task_id
+        self._tasks[task_id] = ("poll", key, on_success, on_error)
+        worker = _Worker(task_id, operation)
+        worker.signals.succeeded.connect(self._poll_succeeded)
+        worker.signals.failed.connect(self._poll_failed)
         self._workers.start(worker)
         return True
+
+    @Slot(int, object)
+    def _poll_succeeded(self, task_id, result):
+        task = self._tasks.pop(task_id, None)
+        if task is None:
+            return
+        _kind, key, on_success, _on_error = task
+        self._polls.pop(key, None)
+        if self._user is not None:
+            on_success(result)
+
+    @Slot(int, object)
+    def _poll_failed(self, task_id, error):
+        task = self._tasks.pop(task_id, None)
+        if task is None:
+            return
+        _kind, key, _on_success, on_error = task
+        self._polls.pop(key, None)
+        if on_error and self._user is not None:
+            on_error(error)
 
     def _reconnect(self):
         self._run_task(self._open_database, self._database_connected, "DATABASE ERROR")
@@ -192,21 +272,27 @@ class AuthController(QObject):
                 f"@{host_value}:{port_number}/{quote(database_value, safe='')}"
             )
             db = LSHDatabase(
-                dsn=dsn, sslmode=sslmode, sslrootcert=sslrootcert, initialize=True
+                dsn=dsn, sslmode=sslmode, sslrootcert=sslrootcert, initialize=False
             )
             try:
-                bootstrap_required = db.user_count() == 0
+                # 10.22: never update the shared database from here either (the GM signs in to do it).
+                upgrade = pending_upgrade(db)
+                if not upgrade:
+                    db.initialize()
+                bootstrap_required = not upgrade and db.user_count() == 0
                 save_connection_settings(
                     host_value, port_number, database_value, username_value,
                     password, sslmode, sslrootcert
                 )
-                return db, bootstrap_required
+                return (db, bootstrap_required, upgrade) if upgrade else (db, bootstrap_required)
             except Exception:
                 db.close()
                 raise
 
         def connected(result):
             old_db = self._db
+            if self._test_mode:                  # (new settings: the main database again)
+                self._set_test_mode(False)
             self._database_connected(result)
             if old_db and old_db is not self._db:
                 old_db.close()
@@ -219,15 +305,29 @@ class AuthController(QObject):
         dsn, sslmode, sslrootcert = connection_settings()
         if not dsn:
             return None, False
-        db = LSHDatabase(dsn=dsn, sslmode=sslmode, sslrootcert=sslrootcert, initialize=True)
+        # 10.22: a new version no longer updates the shared database by
+        # itself: players on the old version would be locked out. Only the
+        # GM does it (signing in), or tests it first on a TEST COPY.
+        db = LSHDatabase(dsn=dsn, sslmode=sslmode, sslrootcert=sslrootcert, initialize=False)
         try:
+            upgrade = pending_upgrade(db)
+            if upgrade:
+                return db, False, upgrade
+            db.initialize()
             return db, db.user_count() == 0
         except Exception:
             db.close()
             raise
 
     def _database_connected(self, result):
-        self._db, self._bootstrap_required = result
+        self._db, self._bootstrap_required, *rest = result
+        self._upgrade = rest[0] if rest else None
+        if self._db is not None and self._upgrade:
+            current, latest = self._upgrade
+            self._set_status(
+                f"DATABASE UPDATE NEEDED ({current} → {latest}) // the GM signs in to update it (then everyone "
+                "installs this version), or uses 🧪 TEST COPY to try it first")
+            return
         if self._db is None:
             self._set_status("DATABASE NOT CONFIGURED // Open DATABASE CONNECTION SETTINGS")
         else:
@@ -256,9 +356,15 @@ class AuthController(QObject):
             return
 
         db = self._db
+        upgrade = self._upgrade
 
         def authenticate():
             user = db.authenticate(username, password)
+            if user and upgrade:
+                if not is_admin_role(user.get("role")):
+                    raise PermissionError("Only the GM can update the shared database. Ask the GM to update it "
+                                          "(or keep the previous LSH version until then).")
+                db.initialize()                  # the GM chose to update the main database
             audit_error = ""
             if user:
                 try:
@@ -272,6 +378,8 @@ class AuthController(QObject):
             if not user:
                 self._set_status("ACCESS DENIED // Invalid username or password")
                 return
+            if upgrade:
+                self._upgrade = None             # (updated)
             self._user = user
             status = "ACCESS GRANTED // SESSION ACTIVE"
             if audit_error:
@@ -282,6 +390,125 @@ class AuthController(QObject):
 
         self._set_status("AUTHENTICATING // PLEASE WAIT")
         self._run_task(authenticate, authenticated, "AUTHENTICATION ERROR")
+
+    # ------------------------------------------------------------ 10.22 TEST COPY
+    @staticmethod
+    def testCopyInfo():
+        return copy_info()
+
+    def _set_test_mode(self, on):
+        """Enter / leave the TEST COPY: Discord posts off, and a lock file
+        that tells a fresh copy this window is still using the old one."""
+        self._test_mode = bool(on)
+        discord_webhooks.suspend("TEST COPY" if on else "")
+        try:
+            (hold_window_lock if on else release_window_lock)()
+        except Exception:                         # (no lock: only the fresh-copy check is weaker)
+            pass
+
+    @Slot(bool)
+    @Slot(bool, str, str)
+    def openTestCopy(self, refresh=True, username="", password=""):
+        """Open the TEST COPY. ``refresh`` (or no copy yet) makes a fresh one
+        from the main database first: only the GM may, so it needs the GM's
+        login (checked on the main database). With a login, it also signs in
+        on the copy (same accounts and passwords as the main database)."""
+        if self._busy or self._user is not None:
+            return
+        main = self._db if self._db is not None and not self._test_mode else None
+        fresh = bool(refresh) or copy_info() is None
+        username = str(username or "").strip()
+        password = str(password or "")
+        if fresh and not (username and password):
+            self._set_status("🧪 A NEW TEST COPY NEEDS THE GM'S LOGIN // type it above, then press the button")
+            return
+
+        def build():
+            if fresh:
+                source, owned = main, False
+                if source is None:
+                    dsn, sslmode, sslrootcert = connection_settings()
+                    if not dsn:
+                        raise ValueError("Set the DATABASE CONNECTION SETTINGS first: the copy is made from "
+                                         "the main database.")
+                    source = LSHDatabase(dsn=dsn, sslmode=sslmode, sslrootcert=sslrootcert, initialize=False)
+                    owned = True
+                try:
+                    gm = source.authenticate(username, password)
+                    if not gm:
+                        raise PermissionError("Invalid username or password (the main database's).")
+                    if not is_admin_role(gm.get("role")):
+                        raise PermissionError("Only the GM makes a test copy.")
+                    make_test_copy(source)
+                finally:
+                    if owned:
+                        source.close()
+            copy = open_test_copy()
+            user = copy.authenticate(username, password) if username and password else None
+            if user:
+                try:
+                    copy.audit_event(user["id"], "LOGIN", "user", user["id"], "TEST COPY login")
+                except Exception:
+                    pass
+            return copy, copy.user_count() == 0, copy_info(), user, bool(username and password)
+
+        def opened(result):
+            copy, bootstrap, info, user, tried = result
+            if main is not None and main is not copy:
+                main.close()
+            self._db, self._bootstrap_required, self._upgrade = copy, bootstrap, None
+            self._set_test_mode(True)
+            made = str((info or {}).get("made_at") or "")[:16].replace("T", " ")
+            if user:
+                self._user = user
+                self._set_status(f"🧪 TEST COPY // copied {made} UTC // ACCESS GRANTED")
+                self.sessionChanged.emit()
+                self.authenticated.emit()
+                return
+            self._set_status(
+                f"🧪 TEST COPY OPEN // copied {made} UTC // "
+                + ("ACCESS DENIED: invalid username or password" if tried else
+                   "sign in with any account (same passwords as the main database)"))
+
+        self._set_status("🧪 MAKING A FRESH TEST COPY // reading the main database (read-only), please wait"
+                         if fresh else "🧪 OPENING THE TEST COPY // please wait")
+        self._run_task(build, opened, "TEST COPY ERROR")
+
+    @staticmethod
+    def _open_ticket(ticket):
+        copy = open_test_copy()
+        user = redeem_ticket(copy, ticket)
+        if user:
+            try:
+                copy.audit_event(user["id"], "LOGIN", "user", user["id"], "TEST COPY window")
+            except Exception:
+                pass
+        return copy, user, copy_info()
+
+    def _ticket_opened(self, result):
+        copy, user, info = result
+        self._db, self._bootstrap_required, self._upgrade = copy, False, None
+        self._set_test_mode(True)
+        if not user:
+            self._set_status("🧪 TEST COPY OPEN // this window's ticket expired: sign in with an account of the copy")
+            self.statusChanged.emit()
+            return
+        self._user = user
+        self._set_status(f"🧪 TEST WINDOW // {user.get('display_name') or user.get('username')} // ACCESS GRANTED")
+        self.sessionChanged.emit()
+        self.authenticated.emit()
+
+    @Slot()
+    def leaveTestCopy(self):
+        """Back to the main database (signed out)."""
+        if self._busy or not self._test_mode or self._user is not None:
+            return
+        if self._db is not None:
+            self._db.close()
+        self._db = None
+        self._set_test_mode(False)
+        self._set_status("DATABASE CONNECTING // PLEASE WAIT")
+        self._reconnect()
 
     @Slot(str, str, str, str)
     def createInitialAdmin(self, username, display_name, password, confirmation):
@@ -369,6 +596,10 @@ class AuthController(QObject):
             self._set_status("SESSION CLOSED // SIGN IN REQUIRED")
 
     def close(self):
+        try:
+            release_window_lock()
+        except Exception:
+            pass
         if self._workers.waitForDone(7000):
             QCoreApplication.processEvents()
             if self._db:

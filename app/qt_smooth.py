@@ -58,7 +58,7 @@ class SmoothScroller(QObject):
         if bar is None or bar.maximum() <= bar.minimum():
             return False                         # nothing to scroll here: the page around scrolls
         running = self._animations.get(bar)
-        start = running[1] if running and running[0].state() == QPropertyAnimation.State.Running else bar.value()
+        start = running[1] if running and self._running(running[0]) else bar.value()
         lines = max(1, QApplication.wheelScrollLines())
         step = PIXELS_PER_NOTCH * lines / 3
         target = int(round(min(bar.maximum(), max(bar.minimum(), start - notches * step))))
@@ -68,10 +68,17 @@ class SmoothScroller(QObject):
         event.accept()
         return True
 
+    @staticmethod
+    def _running(animation):
+        try:
+            return animation.state() == QPropertyAnimation.State.Running
+        except RuntimeError:                     # already deleted (it stopped)
+            return False
+
     def _glide(self, bar, target):
         running = self._animations.get(bar)
-        if running is not None:
-            running[0].stop()
+        if running is not None and self._running(running[0]):
+            running[0].stop()                    # (deleted by Qt once stopped)
         animation = QPropertyAnimation(bar, b"value", self)
         animation.setDuration(DURATION_MS)
         animation.setStartValue(bar.value())
@@ -79,11 +86,12 @@ class SmoothScroller(QObject):
         animation.setEasingCurve(QEasingCurve(QEasingCurve.Type.OutCubic))
         animation.finished.connect(lambda bar=bar: self._animations.pop(bar, None))
         # (a list closed while it glided: its entry goes on the next wheel turn)
-        for other in [key for key, (anim, _t) in self._animations.items()
-                      if anim.state() != QPropertyAnimation.State.Running]:
+        for other in [key for key, (anim, _t) in self._animations.items() if not self._running(anim)]:
             self._animations.pop(other, None)
         self._animations[bar] = (animation, target)
-        animation.start()
+        # 10.24.1: deleted once it ends (or is replaced). Each wheel turn used to leave its
+        # animation alive for good (300 turns: 300 objects; the app grew the more you scrolled).
+        animation.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
 
 
 def install(app):

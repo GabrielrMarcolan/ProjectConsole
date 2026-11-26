@@ -2,3 +2,8 @@ __pycache__/
 *.py[cod]
 /dist/
 backups/
+/build/
+# secrets: never commit
+.env
+.env.*
+*.env

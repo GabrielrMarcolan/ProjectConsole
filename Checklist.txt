@@ -1,13 +1,530 @@
 LSH DATA BANK — CHECKLIST
-Current build: 10.21.0 (an easier, livelier MAP EDITOR; map bugs)
-!! 10.21.0 does NOT change the database (still migration 40). PCs already on 10.20.x can update one at
-!! a time. A PC still on 10.19.x or older: install 10.21.0 on every PC at the same time. Restart the
-!! Discord bot if it still runs 10.20.0's code (its !reagir messages changed in 10.20.1).
+Current build: 10.24.1 (the battle page's lag and its long-session slowdown, pins jumping back
+during a quick walk) on top of
+10.24.0 (the arsenal loadout is a free shopping cart, BUY puts items straight into a
+ficha, the STORAGE tab, the tiers at a glance, carry fixes) on top of
+10.23.1 (every ARSENAL item is a catalog item, synced; new item features) and
+10.23.0 (ficha changes are requests to the GM, the loadout in the inventory with uses and
+duration, the counter upgrade inside Resposta Instantânea, attacks that hit their user, WHY THESE NUMBERS,
+the new punch, carry fixes, less text in the battle)
+!! 10.24 CHANGES THE DATABASE (migrations 42 + 43 + 44; 10.22 was 41; 10.24.1 adds none). The login screen says
+!! DATABASE UPDATE NEEDED. Test it first on 🧪 TEST COPY. When you're ready, pick 🌐 MAIN DATABASE and sign in as
+!! the GM (UPDATE THE DATABASE + SIGN IN): every PC needs 10.24.1 (10.21 / 10.22 / 10.23 can't open it any more).
+!! Restart the Discord bot after updating (its ficha commands changed).
 The old BUG LISTING (1.0 to 10.14.3) is history now: history\BugListing-1.0-to-10.14.txt
 
 HOW TO READ THIS
   [x] done            [ ] waiting for you (a decision, or a check only you can do)
   Each item: what it is -> what I did -> what you need to say or do.
+
+====================================================================
+10.24.1  (you: "continue fixing all bugs you can find, essentially on the session and the lag")
+          Database: no change (still 44).
+====================================================================
+[x] 1. THE BATTLE PAGE REDRAWS ONLY WHAT CHANGED. Every poll (and every
+    move anyone made) used to rebuild the whole map on the window's thread:
+    the floor, the image (rescaled each time), every tile, the grid, a square
+    per fog cell (1,200 on a 40x30 map, 2,400 for the GM), plus every TURN
+    ORDER card (a widget each) and the whole log. Now the map's layer stays
+    and only the cells that changed are painted again (a brush stroke the
+    server refused still goes away), the fog is one shape, the cards are made
+    again only when one of them changed (HP, turn, conditions — not a pin's
+    position) and the log only when a line came in. Measured on a 40x30 map
+    with 24 pins: a refresh 74 -> 32 ms (GM), 72 -> 24 ms (player); a tile
+    painted with fog on 109 -> 32 ms. The glow of the card acting now no
+    longer repaints while the page is hidden / the app minimized.
+[x] 2. FEWER ROUND TRIPS TO THE SERVER (what a player far from it feels
+    most). The board read each ficha twice per pin; now all of them in one
+    query: a player's board 27 -> 16 queries, the GM's 20 -> 15 (with 6
+    fichas; more fichas, more saved). The 5 s heartbeat was 3 transactions,
+    now 1. The GM's battle events (to Discord) and the messenger badge no
+    longer take the request slot: a GM click no longer waits for them.
+[x] 3. BUG: A QUICK WALK MADE THE PIN JUMP BACK AND FORTH. Several steps
+    dragged quickly go one request at a time; each one's reload drew the pin
+    back on the step the server had reached (7 jumps in a walk of 8 steps,
+    measured with a slow database). Now the board waits for your own moves
+    and the last one's reload draws it: 0 jumps (at 25, 60 and 100 ms per
+    query). A refused move still puts the pin back. Also: a reload asked
+    while another was on its way was dropped (the board after your move
+    came only with the next poll, up to 2 s); it now runs right after, and a
+    reload that read the board before your action isn't drawn over it.
+[x] 4. BUG: THE BATTLE GOT SLOWER AND BIGGER THE LONGER IT RAN. Every map
+    animation (attack, hit, move, reaction...) stayed in memory after it
+    ended, with the pins and shapes it drew: 186 of them and 151 dead pins
+    after 200 board refreshes. Now each one is deleted when it ends (or is
+    stopped). Same for the CRT's power-on animation. A 200-refresh soak:
+    widgets, map items and Python objects stay flat.
+[x] 5. TESTS: 751 OK after the second pass (754 before it: the 10 tests of the old Tk
+    app went with it, 7 new; 22 in tests\test_lag_10241.py), battle tests on a
+    real PostgreSQL 140 OK; battle / attack / reaction / targeting / player
+    fuzzers on new seeds, 0 problems; live-battle UI crawl 304 clicks, 0
+    errors; a scripted walk on the real worker threads with a slow database.
+    Second pass: every fuzzer on a new seed and two more UI crawls (305 +
+    271 clicks), 0 problems; the test run no longer prints stray errors.
+[ ] 6. Try it in a real battle: walk your pin quickly several steps; the GM
+    paints a few tiles with the fog on; leave the battle open a long time
+    and see if it still feels quick.
+[x] 7. (second pass) THE GM'S PLAYER SCREEN LOADED THE WHOLE BATTLE EVERY 3 s
+    (about 15 queries) even when nothing had changed, and it took the request
+    slot: with the player screen open on the TV, the GM's own clicks kept
+    waiting behind it. Now one small version check every 3 s, the battle only
+    when something changed (at least every 15 s), on the refresh lane. Same
+    for the MAP page's 8 s refresh (a click on the map waited "QUEUED"
+    behind it) and the FICHAS / SOUNDBOARD 5 s checks. A refresh that read
+    the map before your click isn't drawn over it.
+[x] 8. BUG (from item 4): closing a battle board while something was still
+    animating raised an error inside Qt ("Internal C++ object already
+    deleted"). Fixed; a test closes a board mid-animation.
+[x] 9. CLEANUP. Removed the old Tk app nobody runs any more (app\main.py,
+    app\map_view.py, app\setup_wizard.py: 8,950 lines; still in git up to
+    v10.21.0), app\database.py.backup, the unused Qt Quick preview
+    (app\qt_ui), Dockerfile / compose.yaml (they started the old Tk app),
+    the build\ cache and every __pycache__; Pillow left requirements.txt
+    (only the Tk app used it). 24 functions nobody called, unused imports
+    and variables (two of them a wasted query on every RECON). The two
+    useful old tests (MOON hidden in the audit log, the connection
+    defaults) now test the Qt app. REWORK-10.13.md moved to history\.
+    dist-10.22.0 / dist-10.22.1 deleted (only dist-dev and dist-published
+    are left).
+[x] 10. (third pass: "the session, the messenger and the lag")
+    MESSENGER: sending reloaded the last 100 messages and rebuilt every
+    bubble; now it adds only what's new (yours + anything that came in
+    meanwhile). A poll that left before a reload / a send and came back after
+    it drew the same messages twice: fixed. A NEW CHAT (someone writes to you
+    first, a new group) now shows up while the messenger is open (it only
+    showed after leaving the page and coming back). "typing..." no longer
+    takes the request slot (Enter right after typing said QUEUED). A
+    reaction rebuilt the reaction buttons of every message on screen; now
+    only the message that changed.
+[x] 11. BUG: THE GM DELETED A LIVE BATTLE -> every player got "Battle
+    session not found." every 2 s (5 dialogs before the 10 s check noticed
+    it). Now it closes like BATTLE ENDED, no dialog.
+[x] 12. THE APP GREW THE LONGER IT RAN: every dialog opened (pin details,
+    damage, conditions, new battle... 35 kinds), every right-click menu (a
+    pin's: a dozen actions) and every mouse-wheel glide (300 turns: 300
+    objects) stayed in memory for the whole session, and with the CRT text
+    effect on, every page change went over all of them. Now each one is
+    freed when it closes / ends. (A request's answer that comes back after
+    its dialog closed is dropped quietly.)
+[x] 13. ON A 2-4 CORE PC a few background refreshes on a slow link took
+    every worker thread and your click waited behind them. Now 6 threads
+    (as many as the database connections) and your own request always goes
+    first. The turn-order cards no longer make their fonts on every paint.
+[x] 14. DISCORD BOT: .env (the token) was still TRACKED by git (the
+    .gitignore line does nothing for a file git already has): it is
+    untracked now (your file stays on disk; your next commit records it as
+    removed, like on GitHub), and .gitignore also covers *.env / .env.* and
+    *.log (voice_debug.log was tracked too, and 3 old .pyc). The main
+    project's .gitignore ignores .env too. NOTE: the old token is still in
+    the repository's HISTORY (old commits): rotating it (item K) is what
+    makes it useless.
+[x] 15. TESTS: 760 OK (9 new this pass), UI crawls 301 + 268 clicks, 0 errors.
+
+====================================================================
+10.24.0  (order.txt: the arsenal tiers at a glance; the loadout as a free shopping cart, BUY;
+          a STORAGE tab, shared and personal; loadout items are ordinary items; carrying still buggy)
+          Database: migration 44.
+====================================================================
+[x] 1. THE TIERS AND WHAT MATTERS WHEN BUYING. Every arsenal item shows a
+    coloured tier badge (I–V), its price on the right, WHAT IT DOES (its
+    catalog attack / bonuses / slot), how long it lasts, its uses, and "YOU:
+    1/2 OF TIER I" when your grade has a limit. TIER chips (ALL, I…V) next to
+    the category chips filter by tier.
+[x] 2. THE LOADOUT IS A SHOPPING CART. 🛒 ADD / − / + / EMPTY CART cost
+    nothing (no question asked any more). The cart shows its TOTAL (RESOURCES
+    · DATA) against what you have, red when it's short. 💳 BUY pays the total
+    once, puts every item in the INVENTÁRIO of the ficha in BUY FOR (the main
+    ★ first, another of yours, or 📦 MY STORAGE) and empties the cart. Your
+    grade's tier limits count the cart + what your fichas carry (not the
+    storage). STANDARD LOADOUT: SAVE THE CART AS... keeps the cart (buys
+    nothing) and shows the standard's total price; PUT MY STANDARD LOADOUT IN
+    THE CART fills the cart with what you're MISSING of it; then BUY.
+[x] 3. STORAGE TAB (RESOURCES > 📦 STORAGE): pick a ficha; its inventory →
+    📦 MINE (only you see and take it; safe; NOTHING IN A STORAGE WEARS OUT)
+    or 🤝 SHARED (everyone's: anyone takes, anyone gives; it shows who put it
+    there). TAKE ▸ puts it in the ficha. Stacks ask how many. Not during a
+    battle (the storage is at the base). FICHAS > INVENTÁRIO > 📦 STORAGE
+    opens it with that ficha.
+[x] 4. BOUGHT ITEMS ARE ORDINARY ITEMS. No more 🎒 BRING MY LOADOUT and no
+    "🎒 loadout" mark: what you buy is in the ficha already, and it is like
+    any other item (its timer / uses are the only difference). Uses and
+    operations wear it in the ficha. The GM changing an arsenal item's
+    duration still updates the copies bought (in fichas and storages);
+    deleting the item keeps them (as plain catalog items).
+[x] 5. THE UPDATE (44): what players had bought before and not put in a ficha
+    goes to their 📦 MY STORAGE (they get a notification); the old loadouts
+    become empty carts. Nobody loses an item or a coin.
+[x] 6. CARRYING. The carried pin sat under its carrier (hard to click) and,
+    after a move, was left where the mouse let go until the map refreshed
+    (it "jumped"). Now: drawn small on the carrier's corner, ON TOP (front:
+    bottom right, back: top left); a click anywhere on its disc picks it; it
+    sits on the carrier after every drop / snap / refused move. A dragged
+    pin also no longer jumps its centre onto the mouse.
+[x] 8. (you: "emojis for the types of items are kinda cringe; the item's name is
+    smaller than its type; clean the view up") No more type emojis (🗡🛡🎒🧪📦)
+    anywhere items show: the INVENTÁRIO has a TYPE column of its own (plain,
+    grey) and the name is bold; the catalog, GIVE ITEM and the storage list
+    write the type in words. Item text is plain: "hit 1d20+tecnica, damage
+    1d8", "2 uses left · 1 op left", "worn on torso". On RESOURCES the name
+    leads each row (bigger, bold), then "ARMA: what it does" in normal text,
+    then the quiet details; the page's buttons and tabs lost their emojis too
+    (ADD, BUY, STORAGE, MINE, SHARED).
+[x] 9. (you: "the tier on the right, the icon top left as before, a filter for
+    the type of item, RESOURCES and DATA easier to tell apart, fix all bugs")
+    Each arsenal / cart row: icon top left, "TIER II" badge (its colour) top
+    right over the price. New TYPE filter (ARMA, EQUIPAMENTO, APETRECHO,
+    CONSUMÍVEL, MATERIAL) under the TIER one. RESOURCES are always amber
+    (R), DATA always cyan (D): coloured chips in the page's balance, every
+    price, the cart TOTAL ("you have" too), the standard loadout's price and
+    the GM's catalog table columns.
+    BUG fixed: PUT MY STANDARD LOADOUT IN THE CART emptied the cart first (what
+    you had added was lost, even when nothing new went in). It now adds only
+    what's missing, counting the cart, and keeps the rest.
+    Bug hunt: cart/storage fuzzer 5 more seeds, battle/item fuzzer 2, UI
+    crawls with junk typing (273 clicks) and with a live battle (307 clicks):
+    0 errors.
+[x] 10. (you: "continue fixing all bugs you can find") Every fuzzer (31 of them)
+    on new seeds, the whole test suite on a real PostgreSQL, the Discord bot
+    smoke test.
+    BUG fixed: saving an ARSENAL item another GM window had deleted meanwhile
+    crashed (TypeError); it now says it was deleted (REFRESH and make it
+    again).
+    Four old fuzzers were out of date (the one-attack-per-turn rule, attacks
+    at empty tiles, the cart), not the app: brought up to date, all clean.
+    Checked and fine: the Discord webhook messages are cut to Discord's
+    limits before posting; the map editor's undo stops at its 100-step
+    history (by design); on PostgreSQL only the tests that open raw SQLite
+    files fail (as before).
+[ ] 7. Try it: buy a loadout, put something in the shared storage from one
+    player and take it with another, carry someone and move.
+    TESTS: 735 OK (14 new in tests\test_order_1024.py; 8 old ones rewritten
+    for the cart). Cart/storage fuzzer (3 players: add, remove, BUY, standard
+    loadouts, store, take, operations wearing, GM edits): 10 seeds, 0 errors:
+    no coin or item appears or vanishes, storages never wear, tier limits
+    hold. 10.23 battle/item fuzzer on the new flow: 3 seeds, 0 errors. UI
+    crawl (now also clicks inside the STORAGE tab): 257 + 241 clicks, 0
+    errors. PostgreSQL: 43 -> 44 moves paid items into the storage; two
+    players taking the last shared item at once: one gets it; 28 tests OK.
+
+====================================================================
+10.23.1  (you: "make all the possible items from the resources to the item catalogue to sync them all;
+          if some is left because of a feature not added to the catalogue, add the feature and sync all")
+          Database: migration 43.
+====================================================================
+[x] 1. EVERY ARSENAL ITEM IS A CATALOG ITEM. The update links all of them
+    (yours too); a new arsenal item gets its catalog item at once. One item,
+    two screens: NAME, DESCRIPTION, USES and how long it LASTS are the same
+    on both (change them in either). 📚 ITEM CATALOG marks them 🛒. DELETE in
+    the catalog refuses an arsenal item (delete / deactivate it in the
+    arsenal); deleting it in the arsenal deletes its catalog item too when
+    no ficha has one. An arsenal item linked by you to a shared catalog item
+    (one weapon sold as two) keeps its own name.
+[x] 2. THE 18 BUILT-IN ITEMS GOT RULES (my starting numbers; change them in
+    the catalog). Your own arsenal items start as an APETRECHO with their
+    description: give them their attack / bonuses in the catalog.
+    - Guns: 1d6 range 6 / 1d8 range 8 / 1d12 range 8, ACERTO 1d20+TÉCNICA.
+    - Blades: 1d4 / 1d6 / 1d10 + VIGOR/2, adjacent only (the heavy one
+      hits with 1d20+VIGOR). Stun gun: 1d4 adjacent + ATORDOADO 1.
+    - Body armour light / medium / heavy: RES FÍSICO + ARMA 1 / 2 / 3 (heavy
+      also PODER 1), MOVIMENTO 0 / −1 / −2.
+    - Gas mask (head): immune to ENVENENADO. Dark energy suppressor: RES
+      PODER 2.
+    - Radio: +2 initiative. GPS: +2 MENTE tests. Notebook: +3 TÉCNICA tests.
+      Camera: +2 MENTE tests, +1 sight in the fog. Flashlight: +2 sight.
+    - Synesthesia grenade: area radius 1, range 5, 1d4 + ATORDOADO 1, 1 use.
+    - Durations come from the arsenal (a gun lasts 4 / 3 / 2 operations...).
+[x] 3. FEATURES THE CATALOG LACKED (added for those items, usable by any):
+    + an attribute's TESTS (its dice: TÉCNICA 3d20+3), +INITIATIVE, +SIGHT in
+    the fog, IMMUNE TO conditions (an ON HIT of them does nothing: "Zed's
+    gear keeps ENVENENADO out"), REACH of an attack without a shape (1 =
+    adjacent). Item names can be as long as arsenal names (100). WHY THESE
+    NUMBERS shows them.
+[ ] 4. Check the numbers of item 2 (they're mine) and say if any item should
+    work differently (e.g. the flashlight dazzling instead of lighting up).
+    TESTS: 721 OK (8 new: every arsenal item linked with its rules, edits both
+    ways, a shared catalog item left alone, name clashes refused, bought items
+    with their rules, the new features). A sync fuzzer (random arsenal /
+    catalog saves, renames, links, deletes; 20 seeds x 250 steps) found 3
+    gaps, fixed: a leftover of a shared link wasn't synced, and clashing
+    names left a pair different (now refused, or the other side's name is
+    taken). Battle / items fuzzer and UI crawl: 0 errors. On a throwaway
+    PostgreSQL: 41 -> 43, all 18 linked. Build: dist-dev\LSH.exe +
+    LSH-Setup.exe (starts fine).
+
+====================================================================
+10.23.0  (order.txt: ficha changes = requests to the DM, loadout -> inventory with how long / how many
+          uses, the counter perk inside an existing perk, attacks that can hurt / heal their user,
+          less info in the battle, perk / buff modifiers on the ficha, the punch, carrying buggy;
+          you: "keep test server local", "two dist folders")
+====================================================================
+[x] 1. FICHA CHANGES ARE REQUESTS ("modificar a ficha é um request pro dm").
+    A player's change to a ficha (attributes, powers, custom dice, dice
+    modes), a NEW FICHA or DELETE becomes a request; the ficha changes only
+    when the GM accepts.
+    - Player: FICHAS > change > 📨 SEND TO THE GM. A yellow line "⏳ Waiting
+      for the GM: VIGOR 2 → 3 · + die raio (2d6)" (TAKE BACK cancels). A new
+      request for the same ficha replaces the waiting one.
+    - GM: every GM gets a notification; FICHAS > 📨 REQUESTS (n): who, which
+      ficha, what changes; ACCEPT (checked again and made now) or DENY, with
+      an optional note. The player is notified either way.
+    - Discord: !ficha criar / editar / deletar, !poder and !dados add /
+      remove / modo / condicao / acerto / tipo / ataque by a player send the
+      same request ("📨 Pedido enviado ao mestre"). The GM's (server admins')
+      commands still change at once.
+    - Still the player's, no request: VIDA / FV buttons, the ★ main ficha,
+      the pin picture, the inventory (equip, use, give to research).
+[x] 2. LOADOUT -> INVENTÁRIO, with how long items last and their uses.
+    - Every catalog item (📚 ITEM CATALOG > HOW LONG) can have USES (each
+      unit; a 🧪 USE, or its attack used in a battle; the last use spends
+      it) and LASTS N operations (closing an operation ages the items of
+      everyone who took part; at 0 they're gone, with a notification). The
+      INVENTÁRIO shows "🔁 2 uses left · ⏳ 1 op left".
+    - Arsenal items (RESOURCES > CATALOG > an item) have USES too and "In
+      the inventory": the catalog item they become (its attack / bonuses),
+      or an APETRECHO made for them by default.
+    - 🎒 BRING MY LOADOUT (FICHAS > INVENTÁRIO) or 🎒 PUT IT IN MY FICHA'S
+      INVENTORY (RESOURCES > MY LOADOUT, the main ficha ★): the arsenal items
+      the player bought go into the inventory ("🎒 loadout"), never doubled.
+      The ARSENAL stays their owner: its durability is theirs, one sold or
+      worn out there leaves the inventory, one whose uses run out in the
+      inventory leaves the loadout.
+[x] 3. COUNTER PERK: "add it inside a perk with less stuff": Contra-Ataque
+    Paciente is gone as a perk; its effect is now part of RESPOSTA
+    INSTANTÂNEA (Neurobiologia, Reflexos Aprimorados, tier IV; it only made
+    you act first in round 1). Neurobiologia is 15 perks again (5 x 15).
+    The update (migration 42) gives Resposta Instantânea to whoever had
+    Contra-Ataque Paciente; someone with both gets that perk's DATA back
+    (and a notification saying to ask you for its TÉCNICA point).
+[x] 4. ATTACKS THAT HIT THEIR USER ("unstable powers"): a die's HITS YOU
+    (FICHAS dice table; also catalog items' attacks):
+    — never (default) · IN ITS AREA (when you stand in its area: an
+    explosion at your feet) · ALWAYS (every use: its DANO rolled again for
+    you). A negative DANO heals the user too. The ON HIT condition applies
+    to the user as well. The log says "⚠ Kai is caught by their own X".
+    (Zones / traps that stay on the map still never hit their owner.)
+[x] 5. LESS TEXT ("too many eye dirtying info... primarily the battle"):
+    - every page's explanation line is now the title's tooltip;
+    - battle banner: no ", then act", no "OPERATION: x" (tooltip);
+    - the player's YOU panel: VIDA · FV and what's left of the turn (no
+      INTACT / INITIATIVE / "FREE ACTIONS: ANY"); the −5 / +5 VIDA/FV rows
+      hide during the fight (the app and the GM keep VIDA);
+    - no "Press 🎯 AIM, then click..." / "Click a pin on the map..." lines;
+    - FICHAS: the long dice explanation is the DADOS CUSTOM title's tooltip;
+      no "Your Discord ID is linked" line when it is.
+[x] 6. WHY THESE NUMBERS (FICHAS > 📊 ... > SHOW): VIDA / FV max, MOVIMENTO,
+    the attribute dice, ACERTO, reactions, damage taken, initiative — each
+    as the base + every perk / item / GM bonus that changes it; the punch;
+    the perks (what each does), the equipped items, and in a live battle
+    the conditions on the ficha now.
+[x] 7. THE PUNCH ("vigor punches harder, técnica hits the right places,
+    both = a big punch, not exaggerated"):
+    ACERTO 1d20 + TÉCNICA · DANO 1d4 + VIGOR/2 · + PONTO CERTO = half the
+    LOWER of the two. VIG 4 / TÉC 4: 5-8 · VIG 4 / TÉC 0: 3-6 (misses more)
+    · VIG 0 / TÉC 4: 1-4 (lands). More only from a power / perk / item.
+[x] 8. CARRYING ("kinda buggy"), the bugs found and fixed:
+    - clicking the carrier's tile grabbed the carried pin (two pins on one
+      tile, the first in the list won) and dragging it failed: the nearest
+      wins now, the small carried one only right on it;
+    - a carried pin showed a walking range and could be dragged: no more;
+    - dragging the carrier left the carried one behind until the refresh;
+    - who followed the carried one stayed behind;
+    - the battle starting / ending put everyone down: carrying and
+      following stay now (closing the operation still puts them down).
+[x] 9. TEST SERVER: kept local (this PC), as you said.
+[x] 10. DIST FOLDERS: only two now. dist-published\ = the version the players
+    have (10.21.0), dist-dev\ = the newest build (build.bat writes there;
+    VERSION.txt says which). When you give dist-dev\LSH-Setup.exe to the
+    players (📢 PUBLISH AN UPDATE or by hand), run publish-dist.bat: it
+    copies dist-dev into dist-published. The 17 older dist folders are
+    deleted; dist-10.22.0 and dist-10.22.1 stay until you close the LSH
+    windows running from them (then delete them).
+    TESTS: 713 OK (22 new: requests, the bot's requests, the perk merge, the
+    punch, self-hits, carry, uses / durations / loadout, WHY THESE NUMBERS,
+    the REQUESTS window). New fuzzer (carry / follow / battle start-end /
+    self-hits / items / loadout / requests, 4 seeds x 300-400 steps): 0
+    errors. UI crawl fuzzer with a live battle: 230 clicks, 0 errors. On a
+    throwaway PostgreSQL: a version-41 database updated to 42 (the perk moved),
+    a TEST COPY made from it (the source untouched), requests / loadout / uses /
+    carry / self-hit there. The bot's commands checked offline.
+    Build: dist-dev\LSH.exe + LSH-Setup.exe (starts fine); publish-dist.bat
+    tried on a throwaway folder.
+
+====================================================================
+10.22.1  (you: "hard to tell how to use the test server with the login window", "create other
+          instances of the app for testing on the same test server", "refine it on all the adds")
+          No database change: same migration 41 as 10.22.0.
+====================================================================
+[x] 1. LOGIN WINDOW: the small 🧪 TEST COPY menu is gone. At the top there
+    are now two big buttons, 🌐 MAIN DATABASE | 🧪 TEST COPY; the picked one
+    is lit (green / orange) and the text under them says what it is and
+    what to do next:
+    - no copy yet: "type your GM login and press 🧪 MAKE THE COPY + SIGN IN".
+      One click makes the copy AND signs you in on it.
+    - a copy exists: when it was made, its size, its version; "🧪 SIGN IN TO
+      THE TEST COPY" with any account of the copy (same passwords as the
+      main database). Tick FRESH COPY to replace it with today's data (it
+      asks first: what you did on the old copy is lost).
+    - 🌐 MAIN DATABASE takes you back to the players' database.
+[x] 2. Only the GM can make a copy now (the GM's login is checked on the
+    main database). A player who clicks TEST COPY gets "Only the GM makes a
+    test copy". A TEST COPY login never changes your remembered login.
+[x] 3. MORE WINDOWS ON THE SAME COPY: signed in on the copy as GM, the
+    orange badge at the bottom right is now a button: 🧪 TEST COPY // TEST
+    TOOLS. It lists the copy's accounts (with their fichas): pick one and
+    ▶ OPEN A WINDOW AS <NAME> (or double-click): a second LSH opens, already
+    signed in as that player, on the same copy. Open as many as you like
+    (players, or yourself again for a 2nd GM view) and run the battle from
+    both sides at once on this PC.
+    - no passwords needed: the new window gets a one-time ticket (used
+      once, valid 2 minutes), and only a GM on a TEST COPY can make one
+      (never on the players' database).
+    - each window has its own settings file (window places, last tab...),
+      starting with your theme; never a remembered login.
+    - each window's title says whose it is: "🧪 TEST COPY // Ana // ...".
+    - a FRESH COPY is refused while other test windows are open ("Close the
+      other 🧪 test windows first"), so a window never ends up on a
+      half-replaced copy. A window that crashed doesn't count.
+[x] 4. "REFINE IT ON ALL THE ADDS": TEST TOOLS also has WHAT TO TRY IN 10.22,
+    one line per 10.22 addition (inventory/catalog, use/research, Revólver
+    de Sangue, mixed costs, punch, empty tiles, pin pictures, follow/carry,
+    short log, rounds reaching the messenger, Contra-Ataque Paciente,
+    updates) with how to try it (what the GM does, what the player window
+    does). Tick each when it works (✅, kept between sessions).
+[x] 5. (10.23: you said keep it local.) "The same test server" = this PC: the copy is a file on your PC, so
+    the extra windows run here (not on the players' PCs). If you want
+    friends on OTHER PCs to join a test, tell me: that needs a second
+    database on your PostgreSQL server (a "lsh_test"), a bigger change.
+    TESTS: 691 OK (15 new: tickets, windows, lock files, the login window,
+    TEST TOOLS). A real second LSH started from TEST TOOLS (from the source
+    and from the built LSH.exe) signed in as the player on the copy, and a
+    fresh copy was refused while it ran. UI crawl fuzzer: 0 errors.
+    Build: dist-10.22.1\LSH.exe + LSH-Setup.exe (starts fine).
+
+====================================================================
+10.22.0  (order.txt: the session's list: weapons / inventory, log, lag, empty tiles, punch, pin icons,
+          modular costs, follow / carry, auto-update, the counter perk; "test before publishing")
+====================================================================
+[x] 1. TEST BEFORE PUBLISHING. The login screen has 🧪 TEST COPY:
+    "New copy of the main database now" reads the main database (one
+    read-only snapshot: nothing is written there) into a file on THIS PC
+    and opens the app on it. It is the players' real data (users,
+    fichas, research, maps...; private chat messages are left out), so
+    you can try everything; nothing reaches the players, and Discord posts
+    are off. An orange "🧪 TEST COPY" badge and the window title say so.
+    "Open the last copy" reuses it; "Back to the main database" leaves.
+    The copy is made at the main database's own version and then THIS
+    version updates the copy: if an update would fail on the real data, it
+    fails on the copy, not on the players' database.
+[x] 2. A new version NEVER updates the shared database by itself any more
+    (before, the first PC to open 10.22 would have locked every 10.21 PC
+    out). It says DATABASE UPDATE NEEDED; only a GM account signing in
+    (with a "are you sure?") updates it; a player gets "ask the GM".
+[x] 3. LAG ("leave the messenger and come back", "stuck on round 1"): the
+    app did ONE database request at a time, and the background refreshes
+    (chat every 2 s, battle every 2 s, badges, presence) were skipped when
+    anything else ran. The chat's refresh always started first, so a
+    player in the messenger never got the battle's new round; a long
+    battle load starved the chat. Now the refreshes have their own lane
+    (beside your clicks); the battle also reloads in full every 15 s no
+    matter what; a chat whose first load failed loads again by itself (it
+    used to stay frozen until you reopened it).
+[x] 4. INVENTÁRIO (FICHAS page, under EQUIPAMENTOS). The GM's 📚 ITEM CATALOG
+    makes items: ARMA, EQUIPAMENTO (head / torso / legs / boots / gloves),
+    APETRECHO, CONSUMÍVEL, MATERIAL. An item can have:
+    - an ATTACK (DANO, ACERTO, TYPE, COST, ON HIT, a shape): equipped, it
+      is one of the ficha's dice in battle (and on !ficha);
+    - BONUSES while equipped: +VIDA / +FV max, +MOVIMENTO, +ACERTO on every
+      attack, RESISTÊNCIA físico / arma / poder;
+    - WHEN USED (consumables): VIDA / FV back, a condition removed;
+    - 1st USE / BATTLE: a cost paid the first time its attack is used in
+      each battle;
+    - LOADS + CHANGE COST (each load adds DANO / an ON HIT);
+    - its value TO RESEARCH (RESOURCES / DATA).
+    🎁 GIVE ITEM (GM) gives a ficha loot (the player gets a notification).
+    The player: EQUIP / TAKE OFF, 🧪 USE, 🩸 LOAD, 🔬 GIVE TO RESEARCH (the
+    RESOURCES / DATA go to the ficha's player account). DELETE in the
+    catalog deletes an item nobody has; one somebody has is retired (they
+    keep it, it can't be given any more). Editing an item updates every
+    ficha that has it equipped.
+[x] 5. Players can't equip what they don't have: the EQUIPAMENTOS boxes are
+    the GM's only (the inventory fills them), the app refuses a player's
+    typed gear, and the bot's !equipamentos tells players to use the app
+    (the GM can still type there). Gear typed before stays until you change
+    it.
+[x] 6. The BLOOD REVOLVER is in the catalog ("Revólver de Sangue"): 1d8 ARMA,
+    ACERTO 1d20+TÉCNICA, range 8; first use in each battle costs 1d4 VIDA;
+    5 bloods (Comum; Ácido +1d4 & ENVENENADO 2; Fervente QUEIMANDO 2;
+    Coagulante IMOBILIZADO 1; Denso +2); changing the blood costs 1d4 VIDA,
+    paid at once. Nothing had to be adapted beyond the loads / first-use
+    cost above.
+[ ] 7. The Blood Revolver's numbers (1d8, 1d4 VIDA, the 5 bloods) are my
+    starting point: set the real ones in 📚 ITEM CATALOG, then 🎁 GIVE ITEM it
+    to its player. Your note "not extactly custom since" was cut off: tell
+    me the rest if it changes anything.
+[x] 8. COSTS can take VIDA: "2d3 VIDA, 1d3 FV, 3d3+VIGOR FV" (parts split by
+    commas; no word = FV, so every old cost stays the same). The FICHAS
+    column is COST now. A VIDA cost never knocks you out: the app refuses
+    if it could take the ficha to 0. Research that makes powers cheaper
+    still only lowers the FV part.
+[x] 9. 👊 SOCO: every ficha punches in battle without a custom die:
+    1d4 + VIGOR/2 + TÉCNICA/2 (each half rounded down), ACERTO 1d20+VIGOR,
+    FÍSICO, an adjacent target only. It is also a strike-back for CONTRA
+    (against someone adjacent). It is not stored on the fichas (not in
+    their dice list); a ficha that already has a die called Soco keeps it
+    and gets "Soco_padrão".
+[x] 10. (10.23: replaced, see 10.23 item 7.) The punch formula was my pick for "1d4 + vigor/técnica": VIGOR 0 /
+    TÉC 0 -> 1-4; 2 / 2 -> 3-6; 4 / 4 -> 5-8. Say if you want it different.
+[x] 11. EMPTY TILES: every attack can be aimed at an empty tile in range (a
+    guess). It spends the action and the cost. If someone hidden (or in the
+    fog) stands there, they are hit: the players' log says only "?", the GM
+    sees who and accepts as usual. Nobody there: "💨 nothing there".
+[x] 12. SHORT LOG: the last 3 actions, one line each, under the round in the
+    battle banner (above the map: it covers nothing). 📜 LOG keeps all.
+[x] 13. PIN PICTURES: FICHAS > 🖼 PIN PICTURE: an icon of a gallery (36,
+    "like League of Legends") on a colour, your profile picture, or any
+    picture moved / zoomed under the circle like the profile picture. The
+    battle map shows it inside the pin's ring (the ring keeps the side's
+    colour). Only the changed pictures are downloaded.
+[x] 14. FOLLOW and CARRY (right-click a pin; the GM: the pin you selected
+    before, or the pin's own "Follow / carry" menu):
+    - FOLLOW: when the leader moves, the follower walks up next to it (up to
+      its own MOVIMENTO, without spending its turn); walking alone stops it.
+    - CARRY an ally, or anyone who is down, standing next to them: piggyback
+      (COSTAS: behind, hands free) or princess (COLO: in front, no weapon /
+      punch). The carrier loses 4 - VIGOR blocks a turn (COLO: 5 - VIGOR),
+      never under 1: VIGOR 4 piggyback = no slower. The carried one rides on
+      the carrier's tile (drawn small, in front / behind), can't walk off;
+      PUT DOWN / GET DOWN puts it on a free tile beside. A carrier who falls,
+      the battle starting / ending, or a deleted pin put it down too.
+[x] 15. (10.23: carry bugs fixed, item 8; these rules stayed.) Carry choices to confirm: allies and downed pins only (the GM may
+    carry anyone); princess blocks weapons and the punch, nothing else
+    changes (no protection, the carried one can still act but not move).
+[x] 16. AUTO-UPDATE: the version number (bottom right) opens UPDATES. The GM's
+    📢 PUBLISH AN UPDATE: paste where LSH-Setup.exe is (a Google Drive share
+    link, a tailnet PC serving it, or a shared folder \\PC\folder), PICK
+    THE FILE (its SHA-256 is computed), PUBLISH. Every PC (10.22 or newer)
+    sees "⬆ UPDATE x.y.z" within 10 minutes: INSTALL downloads it (Drive's
+    "can't scan big files" page included), refuses a file whose SHA-256
+    differs, runs the installer silently, and the new version opens by
+    itself. (This first 10.22 install is still by hand: 10.21 has no
+    updater.)
+[x] 17. COUNTER PERK: no perk upgraded the CONTRA-ATAQUE. I added "Contra-
+    Ataque Paciente" (Neurobiologia, tier IV, under Reflexos Aprimorados next
+    to its level-mate Reação Instintiva, same DATA price, 1 TÉCNICA): the
+    CONTRA waits for the miss against the passive DT 8 + (VIG + TÉC) / 2
+    (no dodge / block bonuses): a miss = no damage and the strike back
+    always lands; a hit = the full blow and the reaction is NOT spent.
+[x] 18. (10.23: merged into Resposta Instantânea, item 3.) That makes Neurobiologia 16 perks (the others 15): the trees were
+    built "all the same shape". If you'd rather keep them equal, tell me
+    which perk it should REPLACE (my suggestion: Resposta Instantânea, its
+    weaker sibling) and what to do for players who already have that one.
+[x] 19. Bugs the new fuzzer found (fixed before you saw them): giving several
+    weapons at once failed on SQLite; a carried pin was left behind by a
+    GM-accepted out-of-turn move, a dodge step, a map resize, a deleted
+    carrier and a battle start / end; closing the operation (it ends the
+    battle) crashed with someone carried. The built LSH.exe left SQLite
+    out (the app only used PostgreSQL) and would not have started: it is
+    in now, for the TEST COPY.
 
 ====================================================================
 10.21.0  (order.txt: "make the map creation feature a bit more easy to handle and dynamic"; fix bugs)
@@ -362,8 +879,12 @@ HOW TO READ THIS
 [x] 6. Old maps: tiles painted COVER now count as HALF COVER.
 
 ---- WAITING FOR YOU: checks only you can do ----
-[ ] H. Install 10.21.0 (close the LSH open from dist\ first; PCs on 10.20.x
-    can update one at a time) and restart the Discord bot.
+[ ] H. 10.24.1 (dist-dev\LSH-Setup.exe): install it on YOUR PC first. Login: 🧪 TEST COPY >
+    your GM login > MAKE A FRESH COPY + SIGN IN; then 🧪 TEST TOOLS (bottom right) to open
+    player windows and go down WHAT TO TRY (the 10.23 lines first). Then 🌐 MAIN DATABASE,
+    sign in as GM to UPDATE THE DATABASE and install 10.24.1 on every PC (by hand this
+    time if they are on 10.21: it has no updater), then run publish-dist.bat. Restart the
+    Discord bot (its ficha commands changed).
 [ ] I. In a real battle: the new ✨ USAR PERK window and a few perks the app
     applies (Engenharia Celular, Pulso, Simbiose...), half cover, a poisoning
     die with Contágio and Necrose, the aura switch, the 🦴 button, Pele de
@@ -386,9 +907,12 @@ HOW TO READ THIS
     Orgânica (water 1), the 15 text-only perks, migration 36, the RESEARCH
     page says how each perk is used.
 
-TESTS: 653 OK (12 new in tests\test_map_editor_1021.py: every QUICK MAP on every map size, pins moved
-off new walls, the preview and brush size keys, right-button clearing and the shape size, Ctrl+D /
-arrows / right-click removal, number keys not firing while typing, Space pan, quick map as one undo
-step, no empty fog step, the battle brush preview, no wall over a pin in battle). MAP EDITOR, layout,
-battle, perk and whole-app fuzzers: 0 problems.
-Build: dist-10.21.0\LSH.exe + dist-10.21.0\LSH-Setup.exe (starts fine).
+TESTS: 676 OK (23 new in tests\test_order_1022.py: the test copy from an older database (never
+touched), Discord off on a copy, VIDA+FV costs, the punch, empty tiles and a hidden enemy hit by a
+guess, Contra-Ataque Paciente, weapons / gear / loads / first use / consumables / research, players
+can't type gear, pin pictures, carry / follow / drop, the short log, the updater (Drive's confirm
+page, SHA-256, a shared folder), the refresh lane). Also on a real PostgreSQL (a throwaway server):
+migration 41, a test copy made from a PostgreSQL database at version 40 (it stays at 40), the
+inventory, pictures and updates. New fuzzer (inventory + carry / follow + empty tiles, 4 x 300 steps)
+and the old ones (battle, reactions, perks, whole sessions, layouts, editor, whole-app crawl, player): 0 problems.
+Build: dist-10.22.0\LSH.exe + dist-10.22.0\LSH-Setup.exe (starts fine).

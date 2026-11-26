@@ -366,14 +366,6 @@ class LSHDatabase:
         with self.connect() as con:
             return con.execute("SELECT COUNT(*) FROM users").fetchone()[0]
 
-    def storage_size(self):
-        if not self.is_postgres:
-            return self.db_path.stat().st_size if self.db_path.exists() else 0
-        with self.connect() as con:
-            return int(con.execute(
-                "SELECT pg_database_size(current_database())"
-            ).fetchone()[0])
-
     def create_user(self, username, display_name, password, rank="AGENT",
                     division=None, clearance=1, role="AGENT", actor=None, credit_grade="RECRUTA"):
         username = username.strip()

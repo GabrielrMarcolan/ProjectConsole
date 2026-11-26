@@ -64,6 +64,16 @@ LAYERS = (("background", "Background picture"), ("terrain", "Terrain"), ("fog", 
 UNDO_LIMIT = 100
 
 
+def _exec_menu(menu, position):
+    """Show a right-click / pop-up menu, then free it. 10.24.1: a menu made with a
+    parent lives as long as the parent: every right-click on a pin (a dozen
+    actions each) stayed in memory for the whole session."""
+    try:
+        menu.exec(position)
+    finally:
+        menu.deleteLater()
+
+
 def empty_layout(name="New map", cols=16, rows=10):
     return {"id": None, "version": None, "name": name, "description": "", "notes": "", "cols": cols, "rows": rows,
             "tiles": {}, "pins": [], "fog": {"on": False, "revealed": []}, "background": "",
@@ -1705,7 +1715,7 @@ class LayoutEditor(QWidget):
             sub = menu.addMenu("Onto a battle in SETUP (replaces its map, keeps its pins)")
             for row in setups:
                 sub.addAction(str(row["title"]), lambda sid=int(row["id"]): self.load_into_battle(sid, True))
-        menu.exec(self.cursor().pos())
+        _exec_menu(menu, self.cursor().pos())
 
     def load_into_battle(self, session_id, with_players):
         actor = int(self.main.user["id"])
@@ -1728,7 +1738,7 @@ class LayoutEditor(QWidget):
         for row in self._sessions:
             menu.addAction(f"{row['title']}  //  {row['status']}",
                            lambda sid=int(row["id"]), title=str(row["title"]): self.import_battle(sid, title))
-        menu.exec(self.cursor().pos())
+        _exec_menu(menu, self.cursor().pos())
 
     def import_battle(self, session_id, title):
         if not self._confirm_discard():

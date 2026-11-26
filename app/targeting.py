@@ -402,9 +402,11 @@ def affectable(ability, caster, pin):
 
 
 # ------------------------------------------------------------------ targets
-def target_tiles(origin, spec, board, caster=None):
+def target_tiles(origin, spec, board, caster=None, empty_ok=False):
     """(valid, blocked): tiles you may aim at, and tiles inside the range
-    you can't (a wall, no line of sight, nobody there for ALVO)."""
+    you can't (a wall, no line of sight, nobody there for ALVO). 10.22:
+    ``empty_ok`` lets an ALVO attack aim at an empty tile too (a guess:
+    someone hidden may stand there)."""
     ability = clean_ability(spec)
     if not ability:
         return set(), set()
@@ -428,7 +430,7 @@ def target_tiles(origin, spec, board, caster=None):
             ok = not board.wall(cell)
             if ok and ability["trajetoria"] == "RETA" and cell != origin:
                 ok = board.clear_between(origin, cell)
-            if ok and ability["mira"] == "ALVO":
+            if ok and ability["mira"] == "ALVO" and not empty_ok:
                 if not any(affectable(ability, caster or {"id": None, "kind": "PLAYER"}, pin)
                            for pin in board.pins_at(cell)):
                     continue   # nobody to aim at: neither valid nor blocked
@@ -509,7 +511,7 @@ def area_shape(ability, impact, origin, direction, path, board):
 
 
 # ------------------------------------------------------------------ resolve
-def resolve(origin, spec, aim, board, caster=None, ignore_range=False):
+def resolve(origin, spec, aim, board, caster=None, ignore_range=False, empty_ok=False):
     """Everything about one cast aimed at ``aim``:
 
     ``{"ok", "error", "ability", "aim", "path", "impact", "area", "hits",
@@ -538,7 +540,7 @@ def resolve(origin, spec, aim, board, caster=None, ignore_range=False):
             result["error"] = "Point away from your pin to give the direction."
             return result
     elif not ignore_range:
-        valid, _blocked = target_tiles(origin, ability, board, caster)
+        valid, _blocked = target_tiles(origin, ability, board, caster, empty_ok=empty_ok)
         if aim not in valid:
             if ability["mira"] == "ALVO" and distance(origin, aim) <= ability["alcance"] and not board.at.get(aim):
                 result["error"] = "Aim at someone."

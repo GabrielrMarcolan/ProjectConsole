@@ -232,7 +232,7 @@ class UsarPerkTests(unittest.TestCase):
         done = {node["key"]: node for node in tree["nodes"] if node["done"]}
         self.assertEqual(set(done), {"bio", "bio_cadeira", "bio_estrutural", "bsh", "bsh_genetica", "bsh_selecao"})
         self.assertEqual((done["bsh_selecao"]["kind"], done["bio"]["kind"]), ("USAR", "AUTO"))
-        self.assertEqual(len(tree["nodes"]), 75)
+        self.assertEqual(len(tree["nodes"]), 75)   # 10.23: back to 5 x 15
         self.assertIsNone(tree["battle"])                                   # not fighting yet
         self.assertIsNone(self.battle.discord_perks("999"))                 # no LSH account
         with self.assertRaisesRegex(ValueError, "não está numa batalha"):

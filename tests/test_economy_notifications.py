@@ -35,7 +35,7 @@ class EconomyAndNotificationTests(unittest.TestCase):
             self.service.adjust_economy(self.player, "DATA", -1, "Invalid debit", self.admin)
 
     def test_grade_tier_limits_cap_how_many_items_are_held(self):
-        # order.txt: AGENTE holds 2 tier I items; costs are still charged.
+        # order.txt: AGENTE holds 2 tier I items. 10.24: the cart counts; it is free until BUY.
         self.service.adjust_economy(self.player, "RESOURCES", 100, "Grant", self.admin)
         item_id = self.service.save_arsenal_item(
             "Field Kit", "Utility kit", 1, "AGENTE", True, 10, 0, 2, self.admin
@@ -45,12 +45,16 @@ class EconomyAndNotificationTests(unittest.TestCase):
         with self.assertRaisesRegex(PermissionError, "FULL \\(2/2 FOR AGENTE\\)"):
             self.service.acquire_arsenal_item(self.player, item_id)
         self.assertEqual(self.service.user_loadout(self.player)[0]["quantity"], 2)
-        self.assertEqual(self.service.economy_balances(self.player)["resources_balance"], 80)
-        # Removing one frees the slot.
+        self.assertEqual(self.service.economy_balances(self.player)["resources_balance"], 100)
+        # Removing one frees the slot (and costs nothing).
         self.service.release_arsenal_item(self.player, item_id)
         self.service.acquire_arsenal_item(self.player, item_id)
         limits = self.service.arsenal_limits_for(self.player)
         self.assertEqual((limits["caps"][1], limits["used"][1]), (2, 2))
+        bought = self.service.buy_cart(self.player)           # no ficha: into the STORAGE
+        self.assertEqual((bought["resources"], bought["where"]), (20, "your STORAGE"))
+        self.assertEqual(self.service.economy_balances(self.player)["resources_balance"], 80)
+        self.assertEqual(self.service.user_loadout(self.player), [])
 
     def test_recruta_holds_one_tier_one_item_and_superintendente_is_unlimited(self):
         item_id = self.service.save_arsenal_item(
@@ -79,24 +83,16 @@ class EconomyAndNotificationTests(unittest.TestCase):
         forever = self.service.save_arsenal_item(
             "Badge", "Forever", 1, "RECRUTA", True, 0, 0, 1, self.admin,
         )
+        # 10.24: bought items wear in a ficha (tests/test_order_1024.py); in the STORAGE they don't.
+        from app.inventory import InventoryService
         self.service.acquire_arsenal_item(self.player, item_id)
         self.service.acquire_arsenal_item(self.player, forever)
-        self.service.acquire_arsenal_item(self.recruit, item_id)  # not in the operation
-        held = {row["name"]: row["ops_left"] for row in self.service.user_loadout(self.player)}
-        self.assertEqual(held, {"Flare": 2, "Badge": None})
+        self.service.buy_cart(self.player)
         for title in ("One", "Two"):
             self.service.start_operation(title, [self.player], self.admin)
             self.service.close_operation(self.admin)
-        self.assertEqual([row["name"] for row in self.service.user_loadout(self.player)], ["Badge"])
-        self.assertEqual(self.service.user_loadout(self.recruit)[0]["ops_left"], 2)
-        titles = [row["title"] for row in self.service.notifications(self.player)]
-        self.assertIn("Arsenal items worn out", titles)
-        # Re-buying the standard loadout buys what wore out (and only that).
-        self.service.acquire_arsenal_item(self.player, item_id)
-        self.service.save_standard_loadout(self.player)
-        self.service.release_arsenal_item(self.player, item_id)
-        self.assertEqual(self.service.apply_standard_loadout(self.player), 1)
-        self.assertEqual(self.service.apply_standard_loadout(self.player), 0)
+        kept = {row["name"]: row["ops_left"] for row in InventoryService(self.db).storage(self.player)["mine"]}
+        self.assertEqual(kept, {"Flare": 2, "Badge": None})
 
     def test_admin_can_delete_unused_arsenal_item(self):
         item_id = self.service.save_arsenal_item(
@@ -117,12 +113,15 @@ class EconomyAndNotificationTests(unittest.TestCase):
             True, 0, 0, 1, self.admin,
         )
         self.service.acquire_arsenal_item(self.player, item_id)
-        with self.assertRaisesRegex(ValueError, "Deactivate it instead"):
-            self.service.delete_arsenal_item(item_id, self.admin)
         self.service.save_standard_loadout(self.player)
         self.service.release_arsenal_item(self.player, item_id)
         with self.assertRaisesRegex(ValueError, "Deactivate it instead"):
             self.service.delete_arsenal_item(item_id, self.admin)
+        # 10.24: a cart doesn't hold it back (it just leaves the cart).
+        other = self.service.save_arsenal_item("Cart Kit", "", 1, "RECRUTA", True, 0, 0, 1, self.admin)
+        self.service.acquire_arsenal_item(self.player, other)
+        self.service.delete_arsenal_item(other, self.admin)
+        self.assertEqual([row["name"] for row in self.service.user_loadout(self.player)], [])
 
     def test_only_admins_can_delete_arsenal_items(self):
         item_id = self.service.save_arsenal_item(
@@ -173,7 +172,7 @@ class EconomyAndNotificationTests(unittest.TestCase):
         self.assertEqual(self.service.save_standard_loadout(self.player), 1)
         self.service.release_arsenal_item(self.player, item_id)
         self.assertEqual(self.service.user_loadout(self.player), [])
-        self.assertEqual(self.service.apply_standard_loadout(self.player), 1)
+        self.assertEqual(self.service.apply_standard_loadout(self.player)["added"], 1)
         self.assertEqual(self.service.user_loadout(self.player)[0]["name"], "Standard Field Kit")
 
     def test_message_generates_notifications_and_typing_presence(self):

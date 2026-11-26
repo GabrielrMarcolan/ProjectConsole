@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 import random
 
-from PySide6.QtCore import QEasingCurve, QObject, QPointF, QRectF, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QObject, QPointF, QRectF, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QBrush, QColor, QFont, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QGraphicsEllipseItem, QGraphicsLineItem, QGraphicsPathItem, QGraphicsRectItem, QGraphicsSimpleTextItem,
@@ -88,18 +88,38 @@ class BoardFx(QObject):
                 except RuntimeError:
                     pass
 
+        def stopped(state, _old):
+            # 10.24.1: gone once it stops (ended, stopped, or its item deleted). A finished one used to
+            # stay a child of the board's fx for good, with its pins and shapes: every attack / move
+            # of a long battle added some (a slower and slower, ever bigger app).
+            if state == QAbstractAnimation.State.Stopped:
+                self._animations.discard(animation)
+                try:
+                    animation.deleteLater()
+                except RuntimeError:     # stopped by its own deletion (the board closed mid-animation)
+                    pass
+
+        def begin():
+            if animation in self._animations:          # (not stopped meanwhile: see stop)
+                animation.start()
+
         animation.valueChanged.connect(tick)
         animation.finished.connect(finished)
+        animation.stateChanged.connect(stopped)
         self._animations.add(animation)
         if delay > 0:
-            QTimer.singleShot(int(delay), self, animation.start)
+            QTimer.singleShot(int(delay), self, begin)
         else:
             animation.start()
         return animation
 
     def stop(self):
         for animation in list(self._animations):
-            animation.stop()
+            try:
+                animation.stop()
+                animation.deleteLater()      # (one still waiting for its delay never started: no stateChanged)
+            except RuntimeError:             # already deleted with the board
+                pass
         self._animations.clear()
         self._floats.clear()
 

@@ -400,6 +400,10 @@ class SoundboardView(QWidget):
             result = self.service.command_result(actor, pending) if pending else None
             return self.service.bot_status(actor), result
 
+        if quiet and getattr(self.main, "_poll_lane", lambda: False)():
+            # 10.24.1: the 5 s status check runs on the refresh lane (beside the GM's clicks).
+            self.main._poll("soundboard-status", load, self._show_status_and_result, "SOUNDBOARD STATUS")
+            return
         self.main._run(load, self._show_status_and_result, "SOUNDBOARD STATUS", quiet=quiet)
 
     def _show(self, result):

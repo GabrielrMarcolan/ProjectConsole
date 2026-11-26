@@ -274,6 +274,25 @@ def _second_reaction(key):
     return (base, perk) == (1, 2), f"reactions in one round: {base} → {perk} (2nd costs 2 FV)"
 
 
+def _patient_counter(key):
+    """Contra-Ataque Paciente: a miss costs nothing and the strike back lands; a hit doesn't spend it."""
+    def countered(env, acerto):
+        fight = env.battle()
+        before, thug = env.hp(env.kai_pin), env.hp(env.thug)
+        fight.npc_attack(env.thug, env.kai_pin, "Garra", str(acerto), "5", env.gm)
+        waiting = fight.session_state(env.session, env.kai)["reactions"]
+        fight.react(waiting[0]["id"], "CONTRA", env.kai, counter_key="soco")
+        with env.db.connect() as con:
+            used = int(con.execute("SELECT reactions_used FROM battle_pins WHERE id=?",
+                                   (env.kai_pin,)).fetchone()[0])
+        return before - env.hp(env.kai_pin), thug - env.hp(env.thug), used
+    base, perk = _pair(key, lambda env: countered(env, 1))
+    _base_hit, hit = _pair(key, lambda env: countered(env, 99))
+    ok = base[0] > 0 and perk[0] == 0 and perk[1] > 0 and hit[0] > 0 and hit[1] == 0 and hit[2] == 0
+    return ok, (f"a miss: took {base[0]} → {perk[0]}, struck back {perk[1]}; a hit: took {hit[0]}, "
+                f"reaction spent {hit[2]}")
+
+
 def _hidden(key):
     def waiting(env):
         fight = env.battle()
@@ -775,6 +794,8 @@ EFFECT_CHECKS = {
     "necrose": _necrosis,
     # 10.19
     "intensidade": _intensity, "veneno_imune": _organs, "visao_atraves": _see_through,
+    # 10.22
+    "contra_paciente": lambda key: _patient_counter(key),
 }
 FICHA_EFFECTS = ("vida", "fv", "movimento", "vida_por_vigor", "pontos_poder", "por_tipo", "ganha_pontos", "teste",
                  "teste_maior", "dado_extra")

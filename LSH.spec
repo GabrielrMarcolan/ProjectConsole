@@ -19,11 +19,13 @@ a = Analysis(
     hiddenimports=[
         'psycopg', 'psycopg_binary', 'psycopg_pool', 'psycopg_pool.pool',
         'psycopg_pool.base', 'keyring.backends.Windows',
+        'sqlite3',      # 10.22: the TEST COPY is a local SQLite file
+        'qt_test_tools',   # 10.22.1: imported only when TEST TOOLS opens
     ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['sqlite3'],
+    excludes=[],
     noarchive=False,
     optimize=0,
 )

@@ -1575,6 +1575,205 @@ def _turn_actions(connection, is_postgres):
             connection.execute("UPDATE research_nodes SET name=?, effect=? WHERE node_key=?", (name, effect, key))
 
 
+def _inventory_tokens_and_counter(connection, is_postgres):
+    """10.22.0 (order.txt): the INVENTÁRIO (the GM's item catalog and each
+    ficha's items: equipable weapons with their buffs, loot, consumables,
+    the Blood Revolver), the pins' pictures (a ficha's own token), and
+    Contra-Ataque Paciente (the perk that upgrades the CONTRA-ATAQUE)."""
+    connection.execute("""CREATE TABLE IF NOT EXISTS item_types (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        slot TEXT NOT NULL DEFAULT '',
+        description TEXT NOT NULL DEFAULT '',
+        spec_json TEXT NOT NULL DEFAULT '{}',
+        research_resources INTEGER NOT NULL DEFAULT 0,
+        research_data INTEGER NOT NULL DEFAULT 0,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""")
+    connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_item_types_name ON item_types(LOWER(name))")
+    connection.execute("""CREATE TABLE IF NOT EXISTS sheet_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        sheet_id INTEGER NOT NULL REFERENCES character_sheets(id) ON DELETE CASCADE,
+        item_type_id INTEGER NOT NULL REFERENCES item_types(id),
+        quantity INTEGER NOT NULL DEFAULT 1 CHECK(quantity >= 1),
+        equipped INTEGER NOT NULL DEFAULT 0,
+        state_json TEXT NOT NULL DEFAULT '{}',
+        source TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""")
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_sheet_items_sheet ON sheet_items(sheet_id)")
+    connection.execute("""CREATE TABLE IF NOT EXISTS app_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL
+    )""")                                                 # (text settings: where the newest installer is)
+    connection.execute("""CREATE TABLE IF NOT EXISTS sheet_tokens (
+        sheet_id INTEGER PRIMARY KEY REFERENCES character_sheets(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL DEFAULT 0,
+        image_b64 TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL
+    )""")
+    try:
+        from .inventory import seed_starter_items
+        from .research import ATTRIBUTE_COST, seed_research_nodes
+    except ImportError:
+        from inventory import seed_starter_items
+        from research import ATTRIBUTE_COST, seed_research_nodes
+    seed_starter_items(connection)
+    seed_research_nodes(connection)                      # Contra-Ataque Paciente (beside Reação Instintiva)
+    sibling = connection.execute("SELECT data_cost FROM research_nodes WHERE node_key='neu_instintiva'").fetchone()
+    # (10.23: the perk is gone from the tree; on a database that had it, migration 42 moves it.)
+    connection.execute("UPDATE research_nodes SET attr_cost=?, data_cost=COALESCE(?, data_cost) WHERE node_key=?",
+                       (ATTRIBUTE_COST.get("neu_paciente", "tecnica"), sibling["data_cost"] if sibling else None,
+                        "neu_paciente"))
+
+
+OLD_INSTANTANEA_10_22 = "Sempre age primeiro na rodada 1; depois segue a sua iniciativa normal (sem turno duplo)."
+
+
+def _requests_loadout_and_counter(connection, is_postgres):
+    """10.23.0 (order.txt): a player's change to a ficha is a request the GM
+    accepts (``sheet_requests``); items last N operations / have N uses
+    (``sheet_items.uses_left / ops_left``); the ARSENAL loadout goes into a
+    ficha's INVENTÁRIO (``sheet_items.arsenal_item_id``, ``arsenal_items.
+    item_type_id / uses``); 10.22's Contra-Ataque Paciente lives inside
+    Resposta Instantânea now."""
+    connection.execute("""CREATE TABLE IF NOT EXISTS sheet_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        sheet_id INTEGER REFERENCES character_sheets(id) ON DELETE CASCADE,
+        requester_id INTEGER NOT NULL REFERENCES users(id),
+        kind TEXT NOT NULL,
+        sheet_name TEXT NOT NULL DEFAULT '',
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        summary TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        decided_by INTEGER,
+        decided_at TEXT
+    )""")
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_sheet_requests_status ON sheet_requests(status)")
+    _add_columns(connection, is_postgres, "sheet_items", [
+        ("uses_left", "INTEGER"), ("ops_left", "INTEGER"), ("arsenal_item_id", "INTEGER"),
+    ])
+    _add_columns(connection, is_postgres, "arsenal_items", [
+        ("item_type_id", "INTEGER"), ("uses", "INTEGER NOT NULL DEFAULT 0"),
+    ])
+    try:
+        from .research import RESEARCH_NODES
+    except ImportError:
+        from research import RESEARCH_NODES
+    text = next(node[5] for node in RESEARCH_NODES if node[0] == "neu_instantanea")
+    connection.execute("UPDATE research_nodes SET effect=? WHERE node_key='neu_instantanea' AND effect=?",
+                       (text, OLD_INSTANTANEA_10_22))
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    moved = []
+    for row in connection.execute(
+            "SELECT user_id, data_spent FROM user_research WHERE node_key='neu_paciente'").fetchall():
+        user_id = int(row["user_id"])
+        has = connection.execute("SELECT 1 FROM user_research WHERE user_id=? AND node_key='neu_instantanea'",
+                                 (user_id,)).fetchone()
+        if has:
+            # Both: the DATA paid for the one that went comes back.
+            connection.execute("DELETE FROM user_research WHERE user_id=? AND node_key='neu_paciente'", (user_id,))
+            spent = int(row["data_spent"] or 0)
+            if spent:
+                if not connection.execute("SELECT 1 FROM user_economy WHERE user_id=?", (user_id,)).fetchone():
+                    connection.execute("INSERT INTO user_economy(user_id,resources_balance,data_balance,updated_at) "
+                                       "VALUES(?,0,0,?)", (user_id, now))
+                connection.execute("UPDATE user_economy SET data_balance=data_balance+?, updated_at=? WHERE user_id=?",
+                                   (spent, now, user_id))
+                connection.execute("INSERT INTO economy_ledger(user_id,currency,amount,reason,created_at) "
+                                   "VALUES(?,?,?,?,?)", (user_id, "DATA", spent,
+                                                        "Contra-Ataque Paciente merged into Resposta Instantânea",
+                                                        now))
+            body = ("Contra-Ataque Paciente is now part of Resposta Instantânea, which you already have: its DATA "
+                    "came back. Ask the GM for its TÉCNICA point.")
+        else:
+            connection.execute("UPDATE user_research SET node_key='neu_instantanea' WHERE user_id=? "
+                               "AND node_key='neu_paciente'", (user_id,))
+            body = ("Contra-Ataque Paciente is now part of Resposta Instantânea: you have that perk now "
+                    "(the patient CONTRA-ATAQUE and acting first in round 1).")
+        connection.execute("INSERT INTO user_notifications(user_id,title,body,category,created_at) VALUES(?,?,?,?,?)",
+                           (user_id, "Perk merged", body, "RESEARCH", now))
+        moved.append(user_id)
+    connection.execute("DELETE FROM research_nodes WHERE node_key='neu_paciente'")
+    if moved:
+        try:
+            from .fichas import sync_user_perks
+        except ImportError:
+            from fichas import sync_user_perks
+        for user_id in moved:
+            sync_user_perks(connection, user_id, "UPDATE 42")
+
+
+def _arsenal_in_the_catalog(connection, is_postgres):
+    """10.23.1 (order.txt: "make all the items from the resources into the item
+    catalogue, synced"): every ARSENAL item gets its catalog item (the built-in
+    ones with their rules: weapons, armour, the gas mask...), linked and in
+    line (name, description, uses, duration)."""
+    try:
+        from .inventory import sync_all_arsenal
+    except ImportError:
+        from inventory import sync_all_arsenal
+    sync_all_arsenal(connection)
+
+
+def _cart_and_storage(connection, is_postgres):
+    """10.24 (order.txt): the ARSENAL loadout is a shopping CART (free until
+    BUY; BUY puts the items in a ficha's INVENTÁRIO, where they are ordinary
+    items), and there is a STORAGE: one per player (safe, nothing wears) and a
+    shared one (anyone takes / gives). What the players had already bought
+    and had not put in a ficha goes to their STORAGE: nobody loses an item."""
+    connection.execute("""CREATE TABLE IF NOT EXISTS storage_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        item_type_id INTEGER NOT NULL REFERENCES item_types(id),
+        quantity INTEGER NOT NULL DEFAULT 1 CHECK(quantity >= 1),
+        uses_left INTEGER,
+        ops_left INTEGER,
+        arsenal_item_id INTEGER,
+        state_json TEXT NOT NULL DEFAULT '{}',
+        added_by INTEGER,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""")
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_storage_items_owner ON storage_items(owner_id)")
+    try:
+        from .inventory import _life, owned_arsenal_counts, put_in_storage, sync_arsenal_item
+    except ImportError:
+        from inventory import _life, owned_arsenal_counts, put_in_storage, sync_arsenal_item
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    stored = {}
+    for row in connection.execute(
+            "SELECT l.user_id, l.quantity, l.ops_left, i.* FROM user_loadout l JOIN arsenal_items i "
+            "ON i.id=l.item_id ORDER BY l.user_id, i.id").fetchall():
+        row = dict(row)
+        user_id = int(row["user_id"])
+        have = owned_arsenal_counts(connection, user_id).get(int(row["id"]), 0)
+        missing = int(row["quantity"]) - have
+        if missing <= 0:
+            continue                                   # (already in one of their fichas)
+        arsenal = {key: row[key] for key in row if key not in ("user_id", "quantity", "ops_left")}
+        kind = sync_arsenal_item(connection, arsenal)
+        uses, duration = _life(kind["spec_json"])
+        uses = int(row.get("uses") or 0) or uses
+        ops = row["ops_left"] if row["ops_left"] is not None else (int(row.get("durability_ops") or 0) or None)
+        put_in_storage(connection, user_id, kind["id"], missing, uses, ops, row["id"], "{}", user_id)
+        stored.setdefault(user_id, []).append(row["name"] + (f" ×{missing}" if missing > 1 else ""))
+    connection.execute("DELETE FROM user_loadout")       # (now the cart: it starts empty)
+    for user_id, names in stored.items():
+        connection.execute(
+            "INSERT INTO user_notifications(user_id,title,body,category,created_at) VALUES(?,?,?,?,?)",
+            (user_id, "Your arsenal items are in your STORAGE",
+             ("The loadout is a shopping cart now (BUY puts items straight into a ficha). What you had bought "
+              "and not put in a ficha is in RESOURCES > STORAGE: " + ", ".join(names))[:1000], "ARSENAL", now))
+
+
 def _add_discord_link_codes(connection, is_postgres):
     """10.12.0: players link their Discord account with a one-use code they
     type on Discord (!vincular): only the bot knows who really typed it, so
@@ -1713,11 +1912,16 @@ MIGRATIONS = (
     Migration(38, "profile_picture_history", _profile_picture_history),
     Migration(39, "perks_apply_themselves", _perks_apply_themselves),
     Migration(40, "turn_actions", _turn_actions),
+    Migration(41, "inventory_tokens_and_counter", _inventory_tokens_and_counter),
+    Migration(42, "sheet_requests_item_uses_and_loadout", _requests_loadout_and_counter),
+    Migration(43, "arsenal_items_in_the_catalog", _arsenal_in_the_catalog),
+    Migration(44, "arsenal_cart_and_storage", _cart_and_storage),
 )
 
 
-def apply_migrations(connection, is_postgres):
-    """Apply every pending migration atomically and record its version."""
+def apply_migrations(connection, is_postgres, up_to=None):
+    """Apply every pending migration atomically and record its version.
+    ``up_to`` (10.22, the TEST COPY): stop after that version."""
     if is_postgres:
         connection.execute("SELECT pg_advisory_xact_lock(?)", (724139205518,))
     else:
@@ -1749,6 +1953,8 @@ def apply_migrations(connection, is_postgres):
         raise MigrationError("Database migration history has a missing version.")
 
     for migration in MIGRATIONS:
+        if up_to is not None and migration.version > int(up_to):
+            break
         if migration.version in applied:
             if applied[migration.version] != migration.name:
                 raise MigrationError(

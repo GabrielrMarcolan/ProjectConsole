@@ -1,5 +1,5 @@
 #define AppName "LSH DATA BANK"
-#define AppVersion "10.21.0"
+#define AppVersion "10.24.1"
 #define AppPublisher "LSH"
 
 [Setup]
@@ -10,7 +10,7 @@ AppPublisher={#AppPublisher}
 DefaultDirName={autopf}\LSH DATA BANK
 UsePreviousAppDir=yes
 DefaultGroupName={#AppName}
-OutputDir=dist
+OutputDir=dist-dev
 OutputBaseFilename=LSH-Setup
 SetupIconFile=icon.ico
 Compression=lzma2
@@ -23,7 +23,7 @@ UninstallDisplayIcon={app}\LSH.exe
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"
 
 [Files]
-Source: "dist\LSH.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist-dev\LSH.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "root.crt"; DestDir: "{localappdata}\LSHDataBank"; Flags: ignoreversion
 
 [Icons]
@@ -32,6 +32,8 @@ Name: "{autodesktop}\LSH DATA BANK"; Filename: "{app}\LSH.exe"; Tasks: desktopic
 
 [Run]
 Filename: "{app}\LSH.exe"; Description: "Launch LSH DATA BANK"; Flags: postinstall nowait skipifsilent
+; 10.22: an update installed by LSH itself (silent) opens the new version by itself.
+Filename: "{app}\LSH.exe"; Flags: postinstall nowait skipifnotsilent
 
 [Code]
 function InitializeSetup(): Boolean;

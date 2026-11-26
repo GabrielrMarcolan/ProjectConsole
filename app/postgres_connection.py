@@ -14,6 +14,15 @@ from urllib.parse import quote, urlsplit
 
 KEYRING_SERVICE = "LSH DATA BANK PostgreSQL"
 LOGIN_KEYRING_SERVICE = "LSH DATA BANK remembered operator"
+# What the PostgreSQL connection dialog starts with (no secrets: the
+# password only ever goes to Windows Credential Manager).
+DEFAULT_CONNECTION_SETTINGS = {
+    "host": "cloudhost.tail138cf8.ts.net",
+    "port": "5432",
+    "database": "lsh_data_bank",
+    "username": "lsh_app",
+    "sslmode": "verify-full",
+}
 
 
 def _settings_path():
@@ -24,6 +33,11 @@ def _settings_path():
     return base / "LSHDataBank" / "postgresql.json"
 
 def _preferences_path():
+    # 10.22.1: an extra 🧪 test window (LSH_PROFILE=test-<user>) keeps its own
+    # preferences, so it never takes the GM's window places or remembered login.
+    profile = "".join(ch for ch in os.environ.get("LSH_PROFILE", "") if ch.isalnum() or ch in "-_")[:40]
+    if profile:
+        return _settings_path().parent / "test-copy" / f"preferences-{profile}.json"
     return _settings_path().with_name("preferences.json")
 
 
@@ -443,29 +457,6 @@ def save_connection_settings(host, port, database, username, password, sslmode, 
     os.replace(temporary, path)
 
 
-def forget_connection_settings(username=""):
-    """Remove the persisted connection profile and its stored password."""
-    path = _settings_path()
-    try:
-        if path.exists():
-            saved = json.loads(path.read_text(encoding="utf-8"))
-            username = username or str(saved.get("username", ""))
-    except (OSError, json.JSONDecodeError, TypeError):
-        pass
-    try:
-        path.unlink(missing_ok=True)
-    except OSError as exc:
-        raise ValueError("Saved PostgreSQL parameters could not be removed.") from exc
-    if username:
-        try:
-            import keyring
-            keyring.delete_password(KEYRING_SERVICE, username)
-        except Exception:
-            # Removing the profile is sufficient to stop automatic use; stale keyring
-            # entries are not referenced by any saved connection configuration.
-            pass
-
-
 class PostgreSQLConnectionError(RuntimeError):
     """Raised when the configured PostgreSQL connection cannot be checked."""
 
@@ -489,7 +480,7 @@ def _connection_error_detail(exc, sslrootcert=""):
     if "does not match" in message or "hostname" in message or "host name" in message:
         return (
             "The server certificate name does not match the configured host. Use "
-            f"{'cloudhost.tail138cf8.ts.net'!r} as the host, not its Tailscale IP."
+            f"{DEFAULT_CONNECTION_SETTINGS['host']!r} as the host, not its Tailscale IP."
         )
     if "root certificate file" in message or "root.crt" in message or "no such file" in message:
         path_detail = f" PostgreSQL was given this path: {sslrootcert}." if sslrootcert else ""

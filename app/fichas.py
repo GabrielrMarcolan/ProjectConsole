@@ -35,17 +35,19 @@ from datetime import datetime, timedelta, timezone
 
 try:
     from .database import is_admin_role
-    from .perks import perk_totals, summary as perk_summary
+    from .perks import AUTO, perk_of, perk_totals, summary as perk_summary
     from .targeting import ability_text, clean_ability
 except ImportError:
     from database import is_admin_role
-    from perks import perk_totals, summary as perk_summary
+    from perks import AUTO, perk_of, perk_totals, summary as perk_summary
     from targeting import ability_text, clean_ability
 
 
 ATTRIBUTES = ("vigor", "tecnica", "mente", "nucleo")
 ATTRIBUTE_LABELS = {"vigor": "VIGOR", "tecnica": "TÉCNICA", "mente": "MENTE", "nucleo": "NÚCLEO"}
 POWERS = ("emissor", "intensificador", "manipulador", "acumulador")
+POWER_LABELS = {"emissor": "EMISSOR", "intensificador": "INTENSIFICADOR", "manipulador": "MANIPULADOR",
+                "acumulador": "ACUMULADOR"}
 EQUIPMENT_SLOTS = ("cabeca", "torso", "pernas", "botas", "luvas", "arma")
 SLOT_LABELS = {
     "cabeca": "Cabeça", "torso": "Torso", "pernas": "Pernas", "botas": "Botas",
@@ -65,10 +67,21 @@ def clean_resistance(value):
     return {kind: _whole(value.get(kind), 0, 0, MAX_RESISTANCE) for kind in RESISTANCE_TYPES}
 
 
+def equipped_bonus(ficha):
+    """10.22: the bonuses of the ficha's equipped items (``itens.bonus``,
+    written by inventory.sync_sheet_items)."""
+    section = (ficha or {}).get("itens")
+    bonus = section.get("bonus") if isinstance(section, dict) else None
+    return bonus if isinstance(bonus, dict) else {}
+
+
 def item_resistance(ficha, category):
-    """The ficha's item resistance against one type of hit (0 = none)."""
-    return clean_resistance((ficha or {}).get("resistencia")).get(category if category in RESISTANCE_TYPES
-                                                                   else "fisico", 0)
+    """The ficha's item resistance against one type of hit (0 = none): the
+    GM's RESISTÊNCIA plus the equipped items' (at most 20)."""
+    kind = category if category in RESISTANCE_TYPES else "fisico"
+    worn = equipped_bonus(ficha).get("resistencia") if isinstance(equipped_bonus(ficha).get("resistencia"), dict)         else {}
+    return min(MAX_RESISTANCE, clean_resistance((ficha or {}).get("resistencia")).get(kind, 0)
+               + _whole(worn.get(kind), 0, 0, MAX_RESISTANCE))
 MODES = ("qualitativo", "quantitativo")
 BASE_MOVEMENT = 3         # blocos por turno com VIGOR 0 e TÉCNICA 0
 DEFAULT_MOVEMENT = BASE_MOVEMENT
@@ -101,7 +114,9 @@ def stats_of(ficha):
     vida, vontade = calcular_stats(_whole(attributes.get("vigor"), 0, 0), _whole(attributes.get("mente"), 0, 0))
     bonus = research_bonus(ficha)
     vida += _whole(attributes.get("vigor"), 0, 0) * _whole(bonus.get("vida_por_vigor"), 0, 0, 99)
-    return vida + _whole(bonus.get("vida"), 0, 0, 999), vontade + _whole(bonus.get("fv"), 0, 0, 999)
+    worn = equipped_bonus(ficha)
+    return (max(1, vida + _whole(bonus.get("vida"), 0, 0, 999) + _whole(worn.get("vida"), 0, -99, 99)),
+            max(1, vontade + _whole(bonus.get("fv"), 0, 0, 999) + _whole(worn.get("fv"), 0, -99, 99)))
 
 
 def attribute_bonus(ficha, attr):
@@ -109,6 +124,9 @@ def attribute_bonus(ficha, attr):
     bonus = research_bonus(ficha)
     tests = bonus.get("teste") if isinstance(bonus.get("teste"), dict) else {}
     total = _whole(tests.get(attr), 0, 0, 99)
+    worn = equipped_bonus(ficha).get("teste")
+    if isinstance(worn, dict):
+        total += _whole(worn.get(attr), 0, -99, 99)       # 10.23.1: an item's +tests (the notebook: TÉCNICA)
     if bonus.get("teste_maior"):
         attributes = ficha.get("atributos") if isinstance(ficha.get("atributos"), dict) else {}
         values = {key: _whole(attributes.get(key), 0, 0) for key in ATTRIBUTES}
@@ -202,7 +220,13 @@ def clean_attack(spec):
     return clean_ability(spec)
 
 
-MAX_FV_COST_TEXT = 30
+MAX_FV_COST_TEXT = 60
+# 10.22: a cost may take from more than FV: '2d3 VIDA, 1d3 FV, 3d3+VIGOR FV'
+# (parts split by commas; a part without a word is FV, as before).
+COST_RESOURCES = ("FV", "VIDA")
+COST_WORDS = {"fv": "FV", "vontade": "FV", "forca_vontade": "FV", "força_vontade": "FV",
+              "vida": "VIDA", "hp": "VIDA", "pv": "VIDA"}
+COST_PART_RE = re.compile(r"^(.*?)(?:\s*(" + "|".join(sorted(COST_WORDS, key=len, reverse=True)) + r"))?$")
 
 # An attribute name inside a roll: '1d2+VIGOR', 'NÚCLEOd4', '1d6+MENTE/2'
 # (also 'tec', 'vig'...). It becomes the roller's attribute value.
@@ -239,23 +263,84 @@ def resolve_attributes(expr, attributes=None):
     return ATTRIBUTE_TERM_RE.sub(value, str(expr if expr is not None else "").replace(" ", "").lower())
 
 
-def clean_fv_cost(value):
-    """Optional FORÇA DE VONTADE cost of a custom die: a whole number ('3'),
-    dice ('1d4', '2d3+1') or with attributes ('1+MENTE/2').
-    '' / 0 / None -> '' (free). Raises ValueError."""
-    text = str(value if value is not None else "").strip().lower().replace(" ", "")
+def _clean_cost_formula(text):
+    """One part's formula: '3', '1d4', '2d3+1', '1+mente/2' ('' = free)."""
+    text = str(text if text is not None else "").strip().lower().replace(" ", "")
     if text in ("", "0", "-", "—"):
         return ""
-    if len(text) > MAX_FV_COST_TEXT:
-        raise ValueError("FV cost is too long: write a number like 3 or dice like 1d4.")
     if text.isdigit():
         if int(text) > 999:
-            raise ValueError("FV cost must be at most 999.")
+            raise ValueError("A cost must be at most 999.")
         return str(int(text))
     if not re.fullmatch(r"(\d*d\d+|\d+)([+-](\d*d\d+|\d+))*", resolve_attributes(text)):
-        raise ValueError("FV cost: write a number (3), dice (1d4, 2d3+1) or use an attribute (1+MENTE).")
+        raise ValueError("Cost: write a number (3), dice (1d4, 2d3+1) or use an attribute (1+MENTE), "
+                         "and what it takes: '2d3 VIDA, 1d3 FV'.")
     rolar_expr(text, "quantitativo", random.Random(0))  # validates sizes
     return text
+
+
+def cost_parts(value):
+    """[(formula, 'FV' | 'VIDA')] of a cost ('2d3 VIDA, 1d3 FV, 3d3+VIGOR FV'). Raises ValueError."""
+    text = str(value if value is not None else "").strip()
+    if text in ("", "0", "-", "—"):
+        return []
+    if len(text) > MAX_FV_COST_TEXT:
+        raise ValueError(f"The cost is too long (at most {MAX_FV_COST_TEXT} letters).")
+    parts = []
+    for piece in re.split(r"[,;]", text):
+        piece = piece.strip()
+        if not piece:
+            continue
+        match = COST_PART_RE.match(piece.lower())
+        formula = _clean_cost_formula(match.group(1))
+        if formula:
+            parts.append((formula, COST_WORDS.get(match.group(2) or "", "FV")))
+    return parts
+
+
+def clean_fv_cost(value):
+    """Optional cost of a custom die: FORÇA DE VONTADE as a whole number
+    ('3'), dice ('1d4', '2d3+1') or with attributes ('1+MENTE/2'); 10.22: or
+    several parts that take VIDA and / or FV: '2d3 VIDA, 1d3 FV'. A cost
+    with only FV parts and no word is kept as it was ('1d4').
+    '' / 0 / None -> '' (free). Raises ValueError."""
+    parts = cost_parts(value)
+    if not parts:
+        return ""
+    words = str(value).lower()
+    if len(parts) == 1 and parts[0][1] == "FV" and not any(word in words for word in COST_WORDS):
+        return parts[0][0]
+    return ", ".join(f"{formula} {resource}" for formula, resource in parts)
+
+
+def cost_range(cost, attributes=None):
+    """{'FV': (lowest, highest), 'VIDA': (lowest, highest)} of a cost."""
+    ranges = {resource: [0, 0] for resource in COST_RESOURCES}
+    for formula, resource in cost_parts(cost):
+        low, high = _formula_range(resolve_attributes(formula, attributes))
+        ranges[resource][0] += low
+        ranges[resource][1] += high
+    return {resource: (low, high) for resource, (low, high) in ranges.items()}
+
+
+def roll_cost(cost, rng=None, attributes=None):
+    """{'FV': n, 'VIDA': n, 'details': [...]} of one payment of a cost."""
+    paid = {resource: 0 for resource in COST_RESOURCES}
+    details = []
+    for formula, resource in cost_parts(cost):
+        rolled, total = rolar_expr(formula, "quantitativo", rng, attributes=attributes)
+        paid[resource] += max(0, int(total))
+        details.append(f"{formula} {resource}: " + "+".join(str(d) for d in rolled))
+    paid["details"] = details
+    return paid
+
+
+def cost_note(paid, extra=""):
+    """'−2 VIDA, −3 FV' ('' when nothing was paid)."""
+    parts = [f"−{int(paid.get(resource) or 0)} {resource}" for resource in ("VIDA", "FV")
+             if int(paid.get(resource) or 0)]
+    text = ", ".join(parts)
+    return f"{text} ({extra})" if text and extra else text
 
 
 MAX_ON_HIT_ROUNDS = 20
@@ -324,9 +409,12 @@ def on_hit_text(condition):
 
 
 def fv_cost_range(cost, attributes=None):
-    """(lowest, highest) an FV cost can come out as (with the payer's
-    attributes when it names one)."""
-    cost = resolve_attributes(clean_fv_cost(cost), attributes)
+    """(lowest, highest) the FV part of a cost can come out as (with the
+    payer's attributes when it names one)."""
+    return cost_range(cost, attributes)["FV"]
+
+
+def _formula_range(cost):
     if not cost:
         return 0, 0
     low = high = 0
@@ -353,6 +441,7 @@ def movement_of(ficha):
     ficha = ficha if isinstance(ficha, dict) else {}
     bonus = _whole(ficha.get("movimento_bonus"), 0, -MAX_MOVEMENT, MAX_MOVEMENT_BONUS)
     bonus += _whole(research_bonus(ficha).get("movimento"), 0, 0, MAX_MOVEMENT)
+    bonus += _whole(equipped_bonus(ficha).get("movimento"), 0, -MAX_MOVEMENT, MAX_MOVEMENT)
     return max(0, min(MAX_MOVEMENT, base_movement(ficha.get("atributos")) + bonus))
 
 
@@ -577,6 +666,75 @@ def unlink_sheet_pins(con, row):
     )
 
 
+# 10.22: every ficha can punch (in battle; not one of its custom dice), at an
+# adjacent target. 10.23 (order.txt: "high vigor punches harder, better
+# técnica hits the right places, both: a big punch, not exaggerated"):
+#   ACERTO 1d20 + TÉCNICA       técnica: it lands, and where it should;
+#   DANO   1d4 + VIGOR/2        vigor: how hard it hits;
+#   + PONTO CERTO: half of the LOWER of the two (a strong punch in the right
+#     place needs both). VIGOR 4 / TÉC 4: 1d4+2+2 (5-8); VIGOR 4 / TÉC 0: 1d4+2
+#     (3-6, and it misses more); VIGOR 0 / TÉC 4: 1d4 (1-4, but it lands).
+# More than that only comes from a power, a perk or an item.
+PUNCH_NAME = "Soco"
+PUNCH_EXPR = "1d4+vigor/2"
+PUNCH_ACERTO = "1d20+tecnica"
+PUNCH_REACH = 1
+
+
+def punch_bonus(data):
+    """PONTO CERTO: half the lower of VIGOR and TÉCNICA (0, 1, 2...)."""
+    attributes = (data or {}).get("atributos") if isinstance((data or {}).get("atributos"), dict) else {}
+    return min(_whole(attributes.get("vigor"), 0, 0), _whole(attributes.get("tecnica"), 0, 0)) // 2
+
+
+def punch_expr(data):
+    """'1d4+vigor/2' (+ the PONTO CERTO bonus: '1d4+vigor/2+1')."""
+    bonus = punch_bonus(data)
+    return PUNCH_EXPR + (f"+{bonus}" if bonus else "")
+
+
+def punch_text(data):
+    """How the ficha's punch works, in words (FICHAS page, tooltips)."""
+    attributes = (data or {}).get("atributos") if isinstance((data or {}).get("atributos"), dict) else {}
+    vigor, tecnica = _whole(attributes.get("vigor"), 0, 0), _whole(attributes.get("tecnica"), 0, 0)
+    bonus = punch_bonus(data)
+    low, high = 1 + vigor // 2 + bonus, 4 + vigor // 2 + bonus
+    return (f"👊 SOCO: ACERTO 1d20+TÉCNICA ({tecnica}) → DANO 1d4 + VIGOR/2 ({vigor // 2})"
+            + (f" + {bonus} ponto certo" if bonus else "") + f" = {low}-{high}")
+
+
+def punch_key(data):
+    """'Soco' (or 'Soco_padrão' when the ficha has a custom die called Soco)."""
+    custom = ((data or {}).get("dados") or {}).get("custom") or {}
+    taken = {str(name).casefold() for name, spec in custom.items() if not (isinstance(spec, dict) and spec.get("padrao"))}
+    return PUNCH_NAME if PUNCH_NAME.casefold() not in taken else f"{PUNCH_NAME}_padrão"
+
+
+def is_builtin(spec):
+    return isinstance(spec, dict) and bool(spec.get("padrao"))
+
+
+def with_punch(data):
+    """The ficha (changed in place, also returned) with the standard punch
+    among its dice, for the battle."""
+    custom = data.setdefault("dados", {}).setdefault("custom", {})
+    for name in [name for name, spec in custom.items() if is_builtin(spec)]:
+        custom.pop(name)
+    custom[punch_key(data)] = {"expr": punch_expr(data), "modo": "quantitativo", "acerto": PUNCH_ACERTO,
+                              "padrao": True, "alcance_max": PUNCH_REACH}
+    return data
+
+
+def without_builtins(data):
+    """A copy of the ficha without the battle's built-in dice (what is saved)."""
+    custom = ((data or {}).get("dados") or {}).get("custom")
+    if not isinstance(custom, dict) or not any(is_builtin(spec) for spec in custom.values()):
+        return data
+    clean = dict(data)
+    clean["dados"] = {**data["dados"], "custom": {name: spec for name, spec in custom.items() if not is_builtin(spec)}}
+    return clean
+
+
 def ficha_data(text):
     """A stored ``data_json`` as a normalized ficha. Never raises: text that
     isn't readable JSON counts as an empty ficha, so one broken row can't take
@@ -606,6 +764,22 @@ def dice_for(ficha, key):
 
 DEFAULT_ACERTO = "1d20"
 ATTACK_CATEGORIES = {"fisico": "FÍSICO", "arma": "ARMA", "poder": "PODER"}
+# 10.23 (order.txt: "choose whether an attack can hurt (or heal, if negative)
+# its own user, for unstable powers"): a die's ``si_mesmo``.
+SELF_HIT = {"": "—", "AREA": "IN ITS AREA", "SEMPRE": "ALWAYS"}
+SELF_HIT_HELP = {"": "never hits you",
+                 "AREA": "hits you too when you stand in its area (an explosion at your feet)",
+                 "SEMPRE": "hits you too every time you use it (rolled again for you): an unstable power"}
+
+
+def clean_self_hit(value):
+    """'' (the user is never hit), 'AREA' or 'SEMPRE'."""
+    word = str(value or "").strip().upper().replace("Á", "A").replace("ÁREA", "AREA")
+    aliases = {"": "", "NAO": "", "NÃO": "", "NO": "", "NEVER": "", "—": "", "-": "", "AREA": "AREA",
+               "IN ITS AREA": "AREA", "NA AREA": "AREA", "SEMPRE": "SEMPRE", "ALWAYS": "SEMPRE"}
+    if word not in aliases:
+        raise ValueError("Hits its user: — (never), AREA (when in its area) or SEMPRE (always).")
+    return aliases[word]
 
 
 def _category(value):
@@ -800,10 +974,197 @@ def sync_user_perks(con, user_id, label="RESEARCH"):
         sync_owner_perks(con, row["discord_id"], label)
 
 
+def _signed(value):
+    return f"+{value}" if int(value) >= 0 else str(value)
+
+
+def explain_ficha(data, perks=(), items=(), conditions=()):
+    """10.23 (order.txt: "the perk modifiers and buffs on the ficha, so they
+    see why their numbers are like that"). ``perks``: [(name, node_key,
+    choice)] researched (the main ficha's); ``items``: [(name, spec)] equipped;
+    ``conditions``: the pin's conditions in a live battle. Returns
+    {'rows': [{'what', 'total', 'parts'}], 'perks': [(name, text)],
+     'items': [(name, text)], 'conditions': [text], 'punch': text}."""
+    data = normalize_ficha(data or {})
+    attributes = data["atributos"]
+    research_on = bool(research_bonus(data))            # (only the main ficha ★ carries the research)
+    perks = list(perks) if research_on else []
+    effects = [(name, perk_of(key)["efeito"], choice) for name, key, choice in perks if perk_of(key)["tipo"] == AUTO]
+    items = list(items)
+
+    def from_perks(key):
+        return [(name, int(effect[key])) for name, effect, _choice in effects
+                if isinstance(effect.get(key), int) and not isinstance(effect.get(key), bool) and effect.get(key)]
+
+    def from_items(key):
+        out = []
+        for name, spec in items:
+            value = ((spec or {}).get("bonus") or {}).get(key)
+            if value:
+                out.append((name, int(value)))
+        return out
+
+    rows = []
+    vigor, mente = int(attributes.get("vigor") or 0), int(attributes.get("mente") or 0)
+    vida_max, fv_max = stats_of(data)
+    parts = [f"{10 + 10 * vigor} base (10 + 10 × VIGOR {vigor})"]
+    for name, value in from_perks("vida_por_vigor"):
+        parts.append(f"+{value * vigor} {name} ({value} per VIGOR)")
+    parts += [f"{_signed(value)} {name}" for name, value in from_perks("vida") + from_items("vida")]
+    rows.append({"what": "❤ VIDA max", "total": vida_max, "parts": parts})
+    parts = [f"{10 + 10 * mente} base (10 + 10 × MENTE {mente})"]
+    parts += [f"{_signed(value)} {name}" for name, value in from_perks("fv") + from_items("fv")]
+    rows.append({"what": "💡 FV max", "total": fv_max, "parts": parts})
+    move = movement_of(data)
+    parts = [f"{base_movement(attributes)} base (3 + (VIGOR + TÉCNICA) / 2)"]
+    parts += [f"{_signed(value)} {name}" for name, value in from_perks("movimento") + from_items("movimento")]
+    if int(data.get("movimento_bonus") or 0):
+        parts.append(f"{_signed(int(data['movimento_bonus']))} the GM's bonus")
+    rows.append({"what": "👣 MOVIMENTO", "total": f"{move} blocks", "parts": parts})
+    for attr in ATTRIBUTES:
+        value = int(attributes.get(attr) or 0)
+        parts = [f"({ATTRIBUTE_LABELS[attr]} {value} + 1)d20"]
+        for name, effect, choice in effects:
+            extra = effect.get("dado_extra")
+            if isinstance(extra, dict):
+                amount = sum(int(n) for key, n in extra.items() if (choice if key == "escolha" else key) == attr)
+                if amount:
+                    parts.append(f"+{amount} die {name}")
+            tests = effect.get("teste")
+            if isinstance(tests, dict) and tests.get(attr):
+                parts.append(f"+{int(tests[attr])} {name}")
+            if effect.get("teste_maior") and value == max(int(v or 0) for v in attributes.values()):
+                parts.append(f"+{int(effect['teste_maior'])} {name} (your highest)")
+        for name, spec in items:
+            amount = (((spec or {}).get("bonus") or {}).get("teste") or {}).get(attr)
+            if amount:
+                parts.append(f"{_signed(int(amount))} {name}")
+        if len(parts) > 1:
+            rows.append({"what": f"🎲 {ATTRIBUTE_LABELS[attr]}", "total": attribute_expr(data, attr), "parts": parts})
+    acerto = from_items("acerto") + from_perks("dt_poder") + from_perks("dt_distancia")
+    if acerto:
+        labels = {"dt_poder": "powers", "dt_distancia": "ranged"}
+        parts = [f"{_signed(value)} {name}" for name, value in from_items("acerto")]
+        for key, label in labels.items():
+            parts += [f"{_signed(value)} {name} ({label})" for name, value in from_perks(key)]
+        rows.append({"what": "🎯 ACERTO", "total": "", "parts": parts})
+    defence = from_perks("esquiva") + from_perks("bloqueio")
+    if defence:
+        parts = [f"+{value} {name} (ESQUIVA)" for name, value in from_perks("esquiva")]
+        parts += [f"+{value} {name} (BLOQUEIO)" for name, value in from_perks("bloqueio")]
+        rows.append({"what": "🛡 REACTIONS", "total": "", "parts": parts})
+    armour = []
+    for name, spec in items:
+        for kind, value in (((spec or {}).get("bonus") or {}).get("resistencia") or {}).items():
+            armour.append(f"{kind.upper()} −{int(value)} {name}")
+    for name, value in sorted(from_perks("reducao_fisica"), key=lambda pair: -pair[1])[:1]:
+        armour.append(f"FÍSICO / ARMA −{value} {name}")       # (the biggest one counts, they don't add up)
+    if armour:
+        rows.append({"what": "🧱 DAMAGE TAKEN", "total": "", "parts": armour})
+    starts = from_perks("iniciativa") + from_items("iniciativa")
+    if starts:
+        rows.append({"what": "⚡ INITIATIVE", "total": "1d20 + " + str(sum(v for _n, v in starts)),
+                     "parts": [f"{_signed(value)} {name}" for name, value in starts]})
+    sight = from_perks("visao_nevoa") + from_items("visao")
+    if sight:
+        rows.append({"what": "👁 SIGHT IN THE FOG", "total": f"{3 + sum(v for _n, v in sight)} blocks",
+                     "parts": ["3 base"] + [f"{_signed(value)} {name}" for name, value in sight]})
+    immune = [(name, ", ".join(((spec or {}).get("bonus") or {}).get("imune") or [])) for name, spec in items
+              if ((spec or {}).get("bonus") or {}).get("imune")]
+    if immune:
+        rows.append({"what": "🛡 IMMUNE TO", "total": "", "parts": [f"{what} ({name})" for name, what in immune]})
+    perk_lines = []
+    for name, key, choice in perks:
+        perk = perk_of(key)
+        if perk["tipo"] == AUTO:
+            text = perk_summary(perk_totals([(key, choice)])) or "always on"
+        elif perk.get("reacao"):
+            text = "a reaction: tick it in the REACT! box"
+        elif perk["tipo"] == "MESTRE":
+            text = "the GM applies it"
+        else:
+            text = "in battle: ✨ USAR PERK"
+        perk_lines.append((name, text))
+    item_lines = []
+    for name, spec in items:
+        bits = []
+        bonus = (spec or {}).get("bonus") or {}
+        for key, label in (("vida", "VIDA"), ("fv", "FV"), ("movimento", "MOVIMENTO"), ("acerto", "ACERTO")):
+            if bonus.get(key):
+                bits.append(f"{_signed(int(bonus[key]))} {label}")
+        for kind, value in (bonus.get("resistencia") or {}).items():
+            bits.append(f"RES {kind.upper()} {int(value)}")
+        for attr, value in (bonus.get("teste") or {}).items():
+            bits.append(f"{_signed(int(value))} {attr.upper()} tests")
+        if bonus.get("iniciativa"):
+            bits.append(f"{_signed(int(bonus['iniciativa']))} INITIATIVE")
+        if bonus.get("visao"):
+            bits.append(f"+{int(bonus['visao'])} sight in the fog")
+        if bonus.get("imune"):
+            bits.append("immune to " + ", ".join(bonus["imune"]))
+        if (spec or {}).get("ataque"):
+            bits.append(f"attack {spec['ataque'].get('expr')}")
+        item_lines.append((name, " · ".join(bits) or "no bonus"))
+    return {"rows": rows, "perks": perk_lines, "items": item_lines, "conditions": list(conditions),
+            "punch": punch_text(data), "research": research_on}
+
+
+REQUEST_KINDS = {"EDIT": "change", "CREATE": "new ficha", "DELETE": "delete"}
+REQUEST_KEYS = ("attributes", "powers", "custom_dice", "modes")
+
+
+def _plain_dice(data):
+    """A ficha's own custom dice (not the items' attacks, not the punch)."""
+    return {name: spec for name, spec in (((data or {}).get("dados") or {}).get("custom") or {}).items()
+            if not (isinstance(spec, dict) and (spec.get("item") or spec.get("padrao")))}
+
+
+def change_summary(before, after):
+    """What a change does, in a few words: 'VIGOR 2 → 3 · EMISSOR 0 → 1 ·
+    + die raio (2d6)'. ``before`` / ``after`` are fichas."""
+    before, after = normalize_ficha(before or {}), normalize_ficha(after or {})
+    parts = []
+    for attr in ATTRIBUTES:
+        old, new = before["atributos"].get(attr), after["atributos"].get(attr)
+        if old != new:
+            parts.append(f"{ATTRIBUTE_LABELS[attr]} {old} → {new}")
+    for power in POWERS:
+        old, new = before["poderes"].get(power), after["poderes"].get(power)
+        if old != new:
+            parts.append(f"{POWER_LABELS[power]} {old} → {new}")
+    for attr in ATTRIBUTES:
+        old = (before["dados"].get(attr) or {}).get("modo")
+        new = (after["dados"].get(attr) or {}).get("modo")
+        if old != new:
+            parts.append(f"{ATTRIBUTE_LABELS[attr]} rolls {new}")
+    old_dice, new_dice = _plain_dice(before), _plain_dice(after)
+    for name, spec in new_dice.items():
+        if name not in old_dice:
+            parts.append(f"+ die {name} ({spec.get('expr')})")
+        elif old_dice[name] != spec:
+            was = old_dice[name]
+            what = [f"{was.get('expr')} → {spec.get('expr')}"] if was.get("expr") != spec.get("expr") else []
+            for key, label in (("acerto", "ACERTO"), ("custo_fv", "COST"), ("categoria", "TYPE"),
+                               ("condicao", "ON HIT"), ("ataque", "ATTACK"), ("si_mesmo", "SELF"), ("modo", "MODE")):
+                if was.get(key) != spec.get(key):
+                    what.append(label)
+            parts.append(f"die {name}: " + ", ".join(what))
+    for name in old_dice:
+        if name not in new_dice:
+            parts.append(f"− die {name}")
+    return " · ".join(parts)
+
+
 class SheetService:
-    def __init__(self, database, rng=None):
+    def __init__(self, database, rng=None, player_requests=False):
+        """``player_requests`` (10.23, order.txt: "changing the ficha is a
+        request to the DM"): a player's change to a ficha (attributes,
+        powers, dice), a new ficha or deleting one becomes a request the GM
+        accepts. The app and the Discord bot turn it on; VIDA / FV, the ★
+        and the pin picture stay the player's."""
         self.db = database
         self.rng = rng or random.SystemRandom()
+        self.player_requests = bool(player_requests)
 
     # ------------------------------------------------------------ access
     @staticmethod
@@ -889,6 +1250,50 @@ class SheetService:
                 raise PermissionError("That sheet belongs to someone else.")
             return self._pack(row, viewer, attribute_max(con))
 
+    # -------------------------------------------------- 10.22: pin pictures
+    MAX_TOKEN_BYTES = 400_000
+
+    def set_token(self, sheet_id, actor_id, image_b64):
+        """The picture of the ficha's pin on the battle map (a PNG / JPEG in
+        base64, '' to go back to the initials). Its owner or the GM."""
+        image_b64 = str(image_b64 or "").strip()
+        if len(image_b64) > self.MAX_TOKEN_BYTES:
+            raise ValueError("That picture is too big: pick a smaller one.")
+        if image_b64:
+            import base64
+            import binascii
+            try:
+                head = base64.b64decode(image_b64[:64] + "=" * (-len(image_b64[:64]) % 4), validate=False)[:8]
+            except (binascii.Error, ValueError):
+                raise ValueError("That isn't a picture.") from None
+            if not (head.startswith(b"\x89PNG") or head.startswith(b"\xff\xd8")):
+                raise ValueError("The pin picture must be a PNG or JPEG.")
+        with self.db.connect() as con:
+            viewer = self._viewer(con, actor_id)
+            row = self._row(con, sheet_id)
+            if not self._can_edit(viewer, row):
+                raise PermissionError("Only its owner or the GM changes a ficha's pin picture.")
+            if con.execute("SELECT 1 FROM sheet_tokens WHERE sheet_id=?", (int(sheet_id),)).fetchone():
+                con.execute("UPDATE sheet_tokens SET image_b64=?, version=version+1, updated_at=? WHERE sheet_id=?",
+                            (image_b64, _now(), int(sheet_id)))
+            else:
+                con.execute("INSERT INTO sheet_tokens(sheet_id,version,image_b64,updated_at) VALUES(?,1,?,?)",
+                            (int(sheet_id), image_b64, _now()))
+
+    def tokens(self, sheet_ids, known=None):
+        """{sheet_id: {version, image}} of the pin pictures whose version
+        isn't ``known[sheet_id]`` (pictures are only sent when they change)."""
+        known = {int(key): int(value) for key, value in (known or {}).items()}
+        ids = sorted({int(sheet_id) for sheet_id in sheet_ids or () if sheet_id})
+        if not ids:
+            return {}
+        with self.db.connect() as con:
+            rows = con.execute(
+                "SELECT sheet_id, version, image_b64 FROM sheet_tokens WHERE sheet_id IN ("
+                + ",".join("?" for _ in ids) + ")", tuple(ids)).fetchall()
+        return {int(row["sheet_id"]): {"version": int(row["version"]), "image": row["image_b64"]}
+                for row in rows if known.get(int(row["sheet_id"])) != int(row["version"])}
+
     def attribute_limit(self):
         """The GM's attribute limit (operation setting ``attribute_max``)."""
         with self.db.connect() as con:
@@ -919,6 +1324,11 @@ class SheetService:
                 raise ValueError("Link your Discord first (PREFERENCES > LINK DISCORD), so the bot knows the sheet is yours.")
             if con.execute("SELECT 1 FROM character_sheets WHERE name=?", (name,)).fetchone():
                 raise ValueError("A sheet with that name already exists.")
+            if self.player_requests and not admin:
+                payload = {"name": name, **dict(zip(ATTRIBUTES, values))}
+                summary = f"new ficha {name}: " + " · ".join(
+                    f"{ATTRIBUTE_LABELS[attr]} {value}" for attr, value in zip(ATTRIBUTES, values))
+                return self._file_request(con, viewer, None, name, "CREATE", payload, summary)
             data = criar_ficha_json(*values, int(owner) if owner and owner.isdigit() else owner)
             has_any = owner and con.execute(
                 "SELECT 1 FROM character_sheets WHERE owner_discord_id=?", (owner,)
@@ -945,6 +1355,21 @@ class SheetService:
             row = self._row(con, sheet_id, lock=True)
             if not self._can_edit(viewer, row):
                 raise PermissionError("You can only edit your own sheets.")
+            data = self._edited(con, viewer, row, attributes, powers, equipment, custom_dice, modes,
+                                owner_discord_id, movement, movement_bonus, resistance)
+            if self.player_requests and not is_admin_role(viewer["role"]):
+                return self._file_edit(con, viewer, row, data, {"attributes": attributes, "powers": powers,
+                                                                "custom_dice": custom_dice, "modes": modes})
+            self._save(con, row, normalize_ficha(data), self._label(viewer))
+            if owner_discord_id is not None and is_admin_role(viewer["role"]):
+                for who in {_discord_text(row["owner_discord_id"]), _discord_text(owner_discord_id)}:
+                    sync_owner_perks(con, who)    # the research goes with the player, not the ficha
+            return None
+
+    def _edited(self, con, viewer, row, attributes=None, powers=None, equipment=None, custom_dice=None,
+                modes=None, owner_discord_id=None, movement=None, movement_bonus=None, resistance=None):
+        """The ficha ``row`` with an edit applied (checked; not saved)."""
+        if True:
             data = ficha_data(row["data_json"])
             if attributes:
                 change_attributes(data, attributes, attribute_max(con))
@@ -974,19 +1399,37 @@ class SheetService:
                     if not is_admin_role(viewer["role"]):
                         raise PermissionError("Only the GM sets the RESISTÊNCIA of the items.")
                     data["resistencia"] = wanted
+            if equipment is not None and not is_admin_role(viewer["role"]):
+                # 10.22: players equip what their ficha has (INVENTÁRIO), not what they type.
+                if len([item for item in equipment.get("apetrechos") or [] if str(item).strip()]) > MAX_APETRECHOS:
+                    raise ValueError("At most 2 apetrechos.")
+                current = data["equipamentos"]
+                for slot in EQUIPMENT_SLOTS:
+                    if slot in equipment and str(equipment[slot] or "").strip()[:100] != str(current.get(slot) or ""):
+                        raise PermissionError("Equip items from the ficha's INVENTÁRIO (only what the ficha has); "
+                                              "the GM gives the items.")
+                if "apetrechos" in equipment and [str(item).strip()[:100] for item in equipment["apetrechos"]
+                                                  if str(item).strip()] != list(current.get("apetrechos") or []):
+                    raise PermissionError("Equip items from the ficha's INVENTÁRIO (only what the ficha has); "
+                                          "the GM gives the items.")
+                equipment = None
             if equipment is not None:
                 for slot in EQUIPMENT_SLOTS:
                     if slot in equipment:
                         text = str(equipment[slot] or "").strip()
-                        data["equipamentos"][slot] = text[:60] or None
+                        data["equipamentos"][slot] = text[:100] or None
                 if "apetrechos" in equipment:
-                    items = [str(item).strip()[:60] for item in equipment["apetrechos"] if str(item).strip()]
+                    items = [str(item).strip()[:100] for item in equipment["apetrechos"] if str(item).strip()]
                     if len(items) > MAX_APETRECHOS:
                         raise ValueError("At most 2 apetrechos.")
                     data["equipamentos"]["apetrechos"] = items
             if custom_dice is not None:
-                cleaned = {}
+                # 10.22: the attacks of equipped items stay (the inventory writes them).
+                cleaned = {name: spec for name, spec in data["dados"]["custom"].items()
+                           if isinstance(spec, dict) and spec.get("item")}
                 for dice_name, spec in custom_dice.items():
+                    if isinstance(spec, dict) and (spec.get("item") or spec.get("padrao")):
+                        continue
                     dice_name = str(dice_name).strip().replace(" ", "_")[:30]
                     expr = str(spec.get("expr") if isinstance(spec, dict) else spec).strip()
                     if not dice_name or not expr:
@@ -1010,6 +1453,9 @@ class SheetService:
                     if on_hit:
                         check_on_hit(con, on_hit, dice_name)
                         cleaned[dice_name]["condicao"] = on_hit
+                    self_hit = clean_self_hit(spec.get("si_mesmo")) if isinstance(spec, dict) else ""
+                    if self_hit:
+                        cleaned[dice_name]["si_mesmo"] = self_hit
                 data["dados"]["custom"] = cleaned
             if modes:
                 for attr, modo in modes.items():
@@ -1023,14 +1469,11 @@ class SheetService:
                     # two main fichas and !ficha a random one).
                     others = [ficha_data(other["data_json"]) for other in con.execute(
                         "SELECT data_json FROM character_sheets WHERE owner_discord_id=? AND id<>?",
-                        (owner, int(sheet_id)),
+                        (owner, int(row["id"])),
                     ).fetchall()] if owner else []
                     data["principal"] = bool(owner) and not any(other.get("principal") for other in others)
                 data["dono"] = int(owner) if owner and owner.isdigit() else (owner or None)
-            self._save(con, row, normalize_ficha(data), self._label(viewer))
-            if owner_discord_id is not None and is_admin_role(viewer["role"]):
-                for who in {_discord_text(row["owner_discord_id"]), _discord_text(owner_discord_id)}:
-                    sync_owner_perks(con, who)    # the research goes with the player, not the ficha
+            return data
 
     def adjust_stats(self, sheet_id, actor_id, vida=0, vontade=0, absolute=False):
         """The bot's ±HP / ±FV buttons: never below 0, but both may go over
@@ -1078,8 +1521,16 @@ class SheetService:
             row = self._row(con, sheet_id)
             if not self._can_edit(viewer, row):
                 raise PermissionError("You can only delete your own sheets.")
+            if self.player_requests and not is_admin_role(viewer["role"]):
+                return self._file_request(con, viewer, row["id"], row["name"], "DELETE", {},
+                                          f"delete the ficha {row['name']}")
+            self._delete(con, viewer, row)
+            return None
+
+    def _delete(self, con, viewer, row):
+        if True:
             unlink_sheet_pins(con, row)
-            con.execute("DELETE FROM character_sheets WHERE id=?", (int(sheet_id),))
+            con.execute("DELETE FROM character_sheets WHERE id=?", (int(row["id"]),))
             owner = _discord_text(row["owner_discord_id"])
             if owner and ficha_data(row["data_json"]).get("principal"):
                 # The main ficha went: the owner's oldest other one takes the
@@ -1104,6 +1555,187 @@ class SheetService:
             "modo": modo, "details": details, "total": total,
             "text": roll_text(sheet["name"], label, expr, modo, details, total),
         }
+
+    def explain(self, sheet_id, viewer_id):
+        """10.23: why the ficha's numbers are what they are (``explain_ficha``)."""
+        with self.db.connect() as con:
+            viewer = self._viewer(con, viewer_id)
+            row = self._row(con, sheet_id)
+            if not is_admin_role(viewer["role"]) and not self._can_edit(viewer, row):
+                raise PermissionError("You can only see your own sheets.")
+            data = ficha_data(row["data_json"])
+            names = {r["node_key"]: r["name"] for r in con.execute("SELECT node_key, name FROM research_nodes").fetchall()}
+            perks = [(names.get(key, key), key, choice) for key, choice in owner_research(con, row["owner_discord_id"])]
+            items = []
+            try:
+                for item in con.execute(
+                        "SELECT t.name, t.spec_json FROM sheet_items s JOIN item_types t ON t.id=s.item_type_id "
+                        "WHERE s.sheet_id=? AND s.equipped=1 ORDER BY s.id", (int(sheet_id),)).fetchall():
+                    try:
+                        items.append((item["name"], json.loads(item["spec_json"] or "{}")))
+                    except ValueError:
+                        items.append((item["name"], {}))
+            except Exception:                    # (a database older than the INVENTÁRIO)
+                items = []
+            conditions = []
+            pin = con.execute(
+                "SELECT p.conditions_json FROM battle_pins p JOIN battle_sessions s ON s.id=p.session_id "
+                "WHERE p.sheet_id=? AND s.status='BATTLE' ORDER BY s.id DESC LIMIT 1", (int(sheet_id),)).fetchone()
+            if pin is not None:
+                try:
+                    for entry in json.loads(pin["conditions_json"] or "[]"):
+                        rounds = entry.get("rounds")
+                        conditions.append(f"{entry.get('name')}" + (f" ({rounds} rd)" if rounds else ""))
+                except (ValueError, AttributeError):
+                    pass
+            return explain_ficha(data, perks, items, conditions)
+
+    # ---------------------------------------------- 10.23: requests to the GM
+    def _file_edit(self, con, viewer, row, data, args):
+        before = ficha_data(row["data_json"])
+        after = normalize_ficha(data)
+        summary = change_summary(before, after)
+        if not summary:
+            return {"request_id": None, "summary": "", "pending": False}
+        changed = {
+            "attributes": before["atributos"] != after["atributos"],
+            "powers": before["poderes"] != after["poderes"],
+            "custom_dice": _plain_dice(before) != _plain_dice(after),
+            "modes": any((before["dados"].get(a) or {}).get("modo") != (after["dados"].get(a) or {}).get("modo")
+                         for a in ATTRIBUTES),
+        }
+        payload = {key: args[key] for key in REQUEST_KEYS if changed[key] and args.get(key) is not None}
+        return self._file_request(con, viewer, row["id"], row["name"], "EDIT", payload, summary)
+
+    def _file_request(self, con, viewer, sheet_id, name, kind, payload, summary):
+        """A player's request (EDIT / CREATE / DELETE): a newer one for the same
+        ficha replaces the one still waiting; every GM is notified."""
+        now = _now()
+        if sheet_id is not None:
+            con.execute("UPDATE sheet_requests SET status='REPLACED', decided_at=? WHERE status='PENDING' "
+                        "AND requester_id=? AND sheet_id=? AND kind=?", (now, int(viewer["id"]), int(sheet_id), kind))
+        else:
+            con.execute("UPDATE sheet_requests SET status='REPLACED', decided_at=? WHERE status='PENDING' "
+                        "AND requester_id=? AND sheet_id IS NULL AND kind=? AND LOWER(sheet_name)=LOWER(?)",
+                        (now, int(viewer["id"]), kind, name))
+        cursor = con.execute(
+            "INSERT INTO sheet_requests(sheet_id,requester_id,kind,sheet_name,payload_json,summary,status,created_at) "
+            "VALUES(?,?,?,?,?,?,'PENDING',?) RETURNING id",
+            (int(sheet_id) if sheet_id is not None else None, int(viewer["id"]), kind, str(name)[:60],
+             json.dumps(payload, ensure_ascii=False), summary[:1000], now))
+        request_id = int(cursor.fetchone()[0])
+        who = viewer.get("display_name") or viewer.get("username") or "A player"
+        for gm in con.execute("SELECT id, role FROM users WHERE active=1").fetchall():
+            if is_admin_role(gm["role"]):
+                con.execute(
+                    "INSERT INTO user_notifications(user_id,title,body,category,created_at) VALUES(?,?,?,?,?)",
+                    (int(gm["id"]), f"📨 Ficha request: {name}"[:180],
+                     f"{who}: {summary}. FICHAS > 📨 REQUESTS."[:1000], "FICHAS", now))
+        return {"request_id": request_id, "summary": summary, "pending": True}
+
+    @staticmethod
+    def _pack_request(row, names=None):
+        request = dict(row)
+        try:
+            request["payload"] = json.loads(request.pop("payload_json") or "{}")
+        except ValueError:
+            request["payload"] = {}
+        request["requester_name"] = (names or {}).get(int(request["requester_id"]), "")
+        return request
+
+    def sheet_requests(self, actor_id, history=10):
+        """The GM: every request waiting (and the last decided ones). A player:
+        their own."""
+        with self.db.connect() as con:
+            viewer = self._viewer(con, actor_id)
+            names = {int(row["id"]): row["display_name"] or row["username"]
+                     for row in con.execute("SELECT id, display_name, username FROM users").fetchall()}
+            mine = "" if is_admin_role(viewer["role"]) else " AND requester_id=?"
+            args = () if is_admin_role(viewer["role"]) else (int(viewer["id"]),)
+            pending = con.execute(f"SELECT * FROM sheet_requests WHERE status='PENDING'{mine} ORDER BY id",
+                                  args).fetchall()
+            done = con.execute(f"SELECT * FROM sheet_requests WHERE status IN ('ACCEPTED','DENIED'){mine} "
+                               f"ORDER BY id DESC LIMIT {int(history)}", args).fetchall()
+            return {"pending": [self._pack_request(row, names) for row in pending],
+                    "done": [self._pack_request(row, names) for row in done]}
+
+    def requests_waiting(self):
+        """How many requests wait for the GM (the FICHAS button's count)."""
+        with self.db.connect() as con:
+            return int(con.execute("SELECT COUNT(*) AS n FROM sheet_requests WHERE status='PENDING'").fetchone()["n"])
+
+    def cancel_request(self, request_id, actor_id):
+        """A player takes back their own request (still waiting)."""
+        with self.db.connect() as con:
+            viewer = self._viewer(con, actor_id)
+            row = con.execute("SELECT * FROM sheet_requests WHERE id=?", (int(request_id),)).fetchone()
+            if not row or row["status"] != "PENDING":
+                raise ValueError("That request isn't waiting any more.")
+            if int(row["requester_id"]) != int(viewer["id"]) and not is_admin_role(viewer["role"]):
+                raise PermissionError("That request is someone else's.")
+            con.execute("UPDATE sheet_requests SET status='CANCELLED', decided_at=? WHERE id=?",
+                        (_now(), int(request_id)))
+
+    def decide_request(self, request_id, accept, actor_id, note=""):
+        """The GM ACCEPTs (the change is made now, checked again) or DENYs a
+        player's request; the player is told. Returns the request."""
+        note = " ".join(str(note or "").split())[:300]
+        with self.db.connect() as con:
+            viewer = self._viewer(con, actor_id)
+            if not is_admin_role(viewer["role"]):
+                raise PermissionError("Only the GM decides ficha requests.")
+            sql = "SELECT * FROM sheet_requests WHERE id=?" + (" FOR UPDATE" if getattr(self.db, "is_postgres", False)
+                                                               else "")
+            row = con.execute(sql, (int(request_id),)).fetchone()
+            if not row or row["status"] != "PENDING":
+                raise ValueError("That request isn't waiting any more (decided, replaced or cancelled).")
+            request = self._pack_request(row)
+            requester = con.execute("SELECT * FROM users WHERE id=?", (int(request["requester_id"]),)).fetchone()
+            if accept:
+                self._apply_request(con, viewer, request, dict(requester) if requester else {})
+            con.execute("UPDATE sheet_requests SET status=?, note=?, decided_by=?, decided_at=? WHERE id=?",
+                        ("ACCEPTED" if accept else "DENIED", note, int(viewer["id"]), _now(), int(request_id)))
+            if requester is not None:
+                verdict = "accepted" if accept else "denied"
+                con.execute(
+                    "INSERT INTO user_notifications(user_id,title,body,category,created_at) VALUES(?,?,?,?,?)",
+                    (int(requester["id"]), f"Ficha request {verdict}: {request['sheet_name']}"[:180],
+                     (f"The GM {verdict}: {request['summary']}" + (f" — “{note}”" if note else ""))[:1000],
+                     "FICHAS", _now()))
+            request.update(status="ACCEPTED" if accept else "DENIED", note=note)
+            return request
+
+    def _apply_request(self, con, viewer, request, requester):
+        payload = request["payload"]
+        if request["kind"] == "CREATE":
+            owner = _discord_text(requester.get("discord_id"))
+            if not owner:
+                raise ValueError("The player has no Discord linked any more: the ficha would be nobody's.")
+            values = [_number(payload.get(attr), ATTRIBUTE_LABELS[attr]) for attr in ATTRIBUTES]
+            limit = attribute_max(con)
+            if any(v < 0 or v > limit for v in values):
+                raise ValueError(f"Attributes must be between 0 and {limit} (the GM's attribute limit).")
+            name = str(payload.get("name") or request["sheet_name"])
+            if con.execute("SELECT 1 FROM character_sheets WHERE name=?", (name,)).fetchone():
+                raise ValueError(f"A sheet called {name} exists now: deny it (the player picks another name).")
+            data = criar_ficha_json(*values, int(owner) if owner.isdigit() else owner)
+            has_any = con.execute("SELECT 1 FROM character_sheets WHERE owner_discord_id=?", (owner,)).fetchone()
+            data["principal"] = not has_any
+            con.execute(
+                "INSERT INTO character_sheets(name,owner_discord_id,data_json,version,updated_at,updated_by) "
+                "VALUES(?,?,?,1,?,?) RETURNING id",
+                (name, owner, json.dumps(data, ensure_ascii=False), _now(), self._label(viewer))).fetchone()
+            sync_owner_perks(con, owner)
+            return
+        row = self._row(con, request["sheet_id"], lock=True) if request.get("sheet_id") is not None else None
+        if row is None:
+            raise ValueError("That ficha is gone.")
+        if request["kind"] == "DELETE":
+            self._delete(con, viewer, row)
+            return
+        args = {key: payload.get(key) for key in REQUEST_KEYS if payload.get(key) is not None}
+        data = self._edited(con, viewer, row, **args)
+        self._save(con, row, normalize_ficha(data), self._label(viewer))
 
     # ------------------------------------------------------- import/link
     def import_fichas(self, fichas, actor_id, overwrite=False):

@@ -4,13 +4,15 @@ from __future__ import annotations
 import html
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QApplication, QFrame, QGraphicsItem, QGraphicsPathItem, QGraphicsPixmapItem, QGraphicsPolygonItem,
     QGraphicsRectItem, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QToolButton, QVBoxLayout,
 )
 
 CELL = 48.0
+CARRY_SCALE = 0.62     # a carried pin is drawn this small ...
+CARRY_SHIFT = 0.34     # ... on this corner of its carrier (front: bottom right, back: top left)
 KIND_COLORS = {"PLAYER": "#2f7fe0", "ALLY": "#2fa866", "ENEMY": "#d03a3a"}
 STATE_COLORS = {"INTACT": None, "HURT": "#ff9d45", "DEFEATED": "#6f7d74"}
 TILE_COLORS = {
@@ -39,6 +41,7 @@ def remember_terrains(terrains):
     for item in terrains or []:
         if isinstance(item, dict) and item.get("name") and item.get("color"):
             TERRAIN_COLORS[str(item["name"])] = str(item["color"])
+STATIC_TAG = "layer"     # 10.24.1: the floor / tiles / grid / fog items kept between redraws
 FLOOR = QColor("#0f1a14")
 GRID_LINE = QColor("#22392c")
 FOG_BRUSHES = ("FOG_REVEAL", "FOG_COVER")
@@ -90,6 +93,9 @@ class TokenItem(QGraphicsItem):
         self.accent = QColor(accent)
         self.selected = False
         self.current_turn = False
+        self.picture = None          # 10.22: the ficha's pin picture (a QImage), else the initials
+        self.carry = None            # 10.22: "front" / "back" when another pin carries this one
+        self.carry_offset = None     # 10.23: where it sits on its carrier (it follows a drag)
         self.setZValue(5)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         self.name_font = _font(7.5)
@@ -121,6 +127,14 @@ class TokenItem(QGraphicsItem):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(fill)
         painter.drawEllipse(QPointF(0, 0), r, r)
+        if self.picture is not None and not self.picture.isNull():
+            # 10.22: the ficha's own picture inside the ring (the ring keeps the side's colour).
+            clip = QPainterPath()
+            clip.addEllipse(QPointF(0, 0), r - 1.2, r - 1.2)
+            painter.save()
+            painter.setClipPath(clip)
+            painter.drawImage(QRectF(-r, -r, 2 * r, 2 * r), self.picture)
+            painter.restore()
         ring_color = QColor(STATE_COLORS.get(state) or kind_color.lighter(140).name())
         ring = QPen(ring_color, 3.2)
         if state == "HURT":
@@ -128,10 +142,11 @@ class TokenItem(QGraphicsItem):
         painter.setPen(ring)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawEllipse(QPointF(0, 0), r, r)
-        initials = "".join(part[0] for part in str(pin.get("name", "?")).split()[:2]).upper() or "?"
-        painter.setFont(self.initials_font)
-        painter.setPen(QColor("#f2f6f0"))
-        painter.drawText(QRectF(-r, -r, 2 * r, 2 * r), Qt.AlignmentFlag.AlignCenter, initials[:2])
+        if self.picture is None or self.picture.isNull():
+            initials = "".join(part[0] for part in str(pin.get("name", "?")).split()[:2]).upper() or "?"
+            painter.setFont(self.initials_font)
+            painter.setPen(QColor("#f2f6f0"))
+            painter.drawText(QRectF(-r, -r, 2 * r, 2 * r), Qt.AlignmentFlag.AlignCenter, initials[:2])
         if defeated:
             painter.setPen(QPen(QColor("#e6e6e6"), 2.4))
             painter.drawLine(QPointF(-r * 0.6, -r * 0.6), QPointF(r * 0.6, r * 0.6))
@@ -391,6 +406,7 @@ class BattleBoard(QGraphicsView):
         self.admin = False
         self.viewer_id = None
         self.brush = None
+        self.token_images = {}           # 10.22: sheet_id -> QImage (the fichas' pin pictures)
         self.door_shape = (2, False)     # PLACE DOOR: (cells, downwards) — the GM's door boxes
         self._brush_ghost = None         # 10.21: what the brush would paint, under the mouse
         self.context_cell = None
@@ -403,8 +419,15 @@ class BattleBoard(QGraphicsView):
         self._user_zoomed = False
         self.background = None
         self.background_opacity = 0.7
+        self._background_serial = 0      # 10.24.1: bumped with each new image (the cached layer redraws)
+        self._static_key = None          # 10.24.1: what the floor / tiles / grid / fog layer shows now
+        self._drawn_tiles = {}           # (x, y) -> the tile drawn there
+        self._fog_drawn = None           # the fog drawn (_fog_signature)
         self.fog = {"on": False, "revealed": set()}
-        self._fog_items = {}
+        self._fog_layer = None           # 10.24.1: the fog, one shape
+        self._fog_hatch = None
+        self._layer_items = []           # the floor / image / grid lines (held while on the map)
+        self._fog_cells = set()          # the cells it covers
         self._range_items = []
         self._attack_items = []
         self._preview_items = []
@@ -425,6 +448,15 @@ class BattleBoard(QGraphicsView):
         """Image under the grid (a floor plan, a photo...). None clears it."""
         self.background = pixmap if pixmap is not None and not pixmap.isNull() else None
         self.background_opacity = max(0.1, min(1.0, int(opacity) / 100))
+        self._background_serial += 1
+    def set_token_images(self, images):
+        """10.22: {sheet_id: QImage}; redraws the pins that show one."""
+        self.token_images = dict(images or {})
+        for token in self.tokens.values():
+            sheet = token.pin.get("sheet_id")
+            token.picture = self.token_images.get(sheet) if sheet else None
+            token.update()
+
     def set_state(self, state, viewer_id):
         session = state["session"]
         old_pins, old_tiles = [dict(pin) for pin in self.pins], dict(self.tiles)
@@ -452,8 +484,10 @@ class BattleBoard(QGraphicsView):
     def clear_board(self):
         self.fx.stop()
         self._scene.clear()
+        self._static_key, self._drawn_tiles, self._fog_drawn = None, {}, None
+        self._layer_items, self._fog_hatch = [], None
         self.tokens, self._tile_items = {}, {}
-        self._fog_items, self._range_items, self.pins = {}, [], []
+        self._fog_layer, self._fog_cells, self._range_items, self.pins = None, set(), [], []
         self._attack_items, self._preview_items, self._effect_items = [], [], []
 
     def fit(self):
@@ -478,22 +512,64 @@ class BattleBoard(QGraphicsView):
             token.update()
 
     def can_move(self, pin):
+        if pin.get("carried_by") is not None:
+            return False                  # 10.23: carried: it rides on the carrier (DROP / GET DOWN first)
         return self.admin or (pin.get("own") and pin.get("kind") == "PLAYER")
 
+    def _layer_key(self):
+        """What the whole floor / image / tiles / grid / fog layer depends on (the tiles and the fog
+        themselves are compared with what's drawn, cell by cell: see _rebuild)."""
+        return (self.cols, self.rows, self.admin, self._background_serial, self.background_opacity,
+                tuple(sorted(TERRAIN_COLORS.items())))
+
+    def _fog_signature(self):
+        return bool(self.fog["on"]), frozenset(self.fog["revealed"]) if self.fog["on"] else frozenset()
+
     def _rebuild(self, pins):
-        # Everything but the animations playing right now (they finish on their own).
+        # 10.24.1: the floor, the image, the tiles, the grid and the fog stay when none of them
+        # changed (every poll redrew all of them: 1,200 fog squares on a 40x30 map, the image
+        # rescaled each time), only the pins / zones / range / aim are drawn again.
+        key = self._layer_key()
+        keep = key == self._static_key
+        # Everything else but the animations playing right now (they finish on their own).
+        # (topLevelItem, not parentItem: on PySide6 6.12 parentItem() of a top-level item hands it
+        # to Python, which deletes it as soon as nothing in Python holds it — the kept map vanished)
         for item in self._scene.items():
-            if item.parentItem() is None and item.data(0) != FX_TAG:
+            if item.topLevelItem() is item and item.data(0) != FX_TAG and not (keep and item.data(1) == STATIC_TAG):
                 self._scene.removeItem(item)
-        self.tokens, self._tile_items = {}, {}
-        self._fog_items, self._range_items = {}, []
+        self.tokens = {}
+        self._range_items = []
         self._attack_items, self._preview_items, self._effect_items = [], [], []
         self._valid = None
+        if not keep:
+            self._tile_items, self._fog_layer, self._fog_cells, self._layer_items = {}, None, set(), []
+            self._drawn_tiles = {}
+            self._build_layer()
+            self._static_key = key
+        else:
+            # Only the cells that changed (a brush stroke of the GM's, a door opened...: it used to
+            # repaint the whole map), measured against what's drawn: a stroke drawn here that the
+            # server refused goes too.
+            wanted = {}
+            for cell, tile in self.tiles.items():
+                x, y = (int(part) for part in str(cell).split(","))
+                if tile and tile != "FLOOR":
+                    wanted[(x, y)] = tile
+            for x, y in set(self._drawn_tiles) | set(wanted):
+                if self._drawn_tiles.get((x, y)) != wanted.get((x, y)):
+                    self._paint_tile_item(x, y, wanted.get((x, y), ""))
+            if self._fog_drawn != self._fog_signature():
+                self._paint_fog()
+        self._place_pins(pins)
+
+    def _build_layer(self):
         self._scene.setSceneRect(0, 0, self.cols * CELL, self.rows * CELL)
         floor = QGraphicsRectItem(0, 0, self.cols * CELL, self.rows * CELL)
         floor.setBrush(FLOOR)
         floor.setPen(Qt.PenStyle.NoPen)
+        floor.setData(1, STATIC_TAG)
         self._scene.addItem(floor)
+        self._layer_items = [floor]      # (held: see _rebuild)
         if self.background is not None:
             scaled = self.background.scaled(
                 int(self.cols * CELL), int(self.rows * CELL),
@@ -502,23 +578,44 @@ class BattleBoard(QGraphicsView):
             picture = QGraphicsPixmapItem(scaled)
             picture.setOpacity(self.background_opacity)
             picture.setZValue(0.5)
+            picture.setData(1, STATIC_TAG)
             self._scene.addItem(picture)
+            self._layer_items.append(picture)
         for key, tile in self.tiles.items():
             x, y = (int(part) for part in key.split(","))
             self._paint_tile_item(x, y, tile)
         pen = QPen(GRID_LINE, 1)
         pen.setCosmetic(True)
-        for col in range(self.cols + 1):
-            self._scene.addLine(col * CELL, 0, col * CELL, self.rows * CELL, pen).setZValue(2)
-        for row in range(self.rows + 1):
-            self._scene.addLine(0, row * CELL, self.cols * CELL, row * CELL, pen).setZValue(2)
-        if self.fog["on"]:
-            for y in range(self.rows):
-                for x in range(self.cols):
-                    self._paint_fog_item(x, y)
+        lines = [self._scene.addLine(col * CELL, 0, col * CELL, self.rows * CELL, pen) for col in range(self.cols + 1)]
+        lines += [self._scene.addLine(0, row * CELL, self.cols * CELL, row * CELL, pen) for row in range(self.rows + 1)]
+        for line in lines:
+            line.setZValue(2)
+            line.setData(1, STATIC_TAG)
+        self._layer_items += lines
+        self._paint_fog()
+
+    def _place_pins(self, pins):
+        carried = {}
+        for pin in pins:
+            carry = pin.get("carrying")
+            if carry:
+                carried[int(carry["pin"])] = carry.get("mode")
         for pin in pins:
             token = TokenItem(pin, self.accent)
-            token.setPos(self.cell_center(int(pin["grid_x"]), int(pin["grid_y"])))
+            token.picture = self.token_images.get(pin.get("sheet_id")) if pin.get("sheet_id") else None
+            spot = self.cell_center(int(pin["grid_x"]), int(pin["grid_y"]))
+            mode = carried.get(int(pin["id"]))
+            if mode:
+                # 10.22: carried: drawn small on the carrier, in front (princess) or behind (piggyback).
+                token.carry = mode
+                token.setScale(CARRY_SCALE)
+                # 10.24: beside the carrier, on top (it was mostly under it: hard to click).
+                token.carry_offset = QPointF(CELL * CARRY_SHIFT * (1 if mode == "COLO" else -1),
+                                             CELL * CARRY_SHIFT * (1 if mode == "COLO" else -1))
+                token.setPos(spot + token.carry_offset)
+                token.setZValue(7)
+            else:
+                token.setPos(spot)
             token.selected = pin["id"] == self.selected_pin
             token.current_turn = pin["id"] == self.current_turn
             self._scene.addItem(token)
@@ -530,25 +627,48 @@ class BattleBoard(QGraphicsView):
         self._show_attack()
 
     # ---------------------------------------------------------- fog / range
-    def _paint_fog_item(self, x, y):
-        old = self._fog_items.pop((x, y), None)
-        if old is not None:
-            self._scene.removeItem(old)
-        if not (self.fog["on"] and f"{x},{y}" not in self.fog["revealed"]):
+    def _paint_fog(self):
+        """The fog over every cell not revealed. 10.24.1: one shape (the GM's hatch inside it)
+        instead of a square per cell: a 40x30 map in the fog was 1,200 items (2,400 for the GM)
+        to draw again on every change and to paint on every frame."""
+        self._fog_drawn = self._fog_signature()
+        if self._fog_layer is not None and self._fog_layer.scene() is self._scene:
+            self._scene.removeItem(self._fog_layer)
+        self._fog_layer, self._fog_hatch = None, None
+        self._fog_cells = set()
+        if not self.fog["on"]:
             return
-        item = QGraphicsRectItem(x * CELL, y * CELL, CELL, CELL)
+        revealed = self.fog["revealed"]
+        path = QPainterPath()
+        path.setFillRule(Qt.FillRule.WindingFill)
+        for y in range(self.rows):
+            x = 0
+            while x < self.cols:
+                if f"{x},{y}" in revealed:
+                    x += 1
+                    continue
+                start = x
+                while x < self.cols and f"{x},{y}" not in revealed:
+                    self._fog_cells.add((x, y))
+                    x += 1
+                path.addRect(QRectF(start * CELL, y * CELL, (x - start) * CELL, CELL))   # a row's run
+        if not self._fog_cells:
+            return
+        item = QGraphicsPathItem(path)
         if self.admin:
             # The GM sees through the fog, shaded so it's clear what players don't see.
             item.setBrush(QBrush(QColor(0, 0, 0, 165), Qt.BrushStyle.SolidPattern))
-            hatch = QGraphicsRectItem(x * CELL, y * CELL, CELL, CELL, item)
+            hatch = QGraphicsPathItem(path, item)
             hatch.setBrush(QBrush(QColor(150, 165, 158, 70), Qt.BrushStyle.BDiagPattern))
             hatch.setPen(Qt.PenStyle.NoPen)
+            self._fog_hatch = hatch
         else:
             item.setBrush(QColor(3, 5, 4, 248))
         item.setPen(Qt.PenStyle.NoPen)
         item.setZValue(3)
+        item.setData(1, STATIC_TAG)
         self._scene.addItem(item)
-        self._fog_items[(x, y)] = item
+        self._fog_layer = item
 
     def range_pin(self):
         """The pin whose movement range is shown: the selected pin you may
@@ -560,7 +680,7 @@ class BattleBoard(QGraphicsView):
         if selected and self.can_move(selected) and selected.get("state") != "DEFEATED":
             return selected
         current = by_id.get(self.current_turn)
-        if current and current.get("own"):
+        if current and current.get("own") and current.get("carried_by") is None:
             return current
         return None
 
@@ -639,27 +759,13 @@ class BattleBoard(QGraphicsView):
                                        self.engine_board(), caster)
         return self._valid
 
-    def attack_area(self, pin_id, spec):
-        """Tiles ``pin_id`` may aim ``spec`` at (None for no attack)."""
-        pin = next((pin for pin in self.pins if pin["id"] == pin_id), None)
-        if pin is None or not clean_ability(spec):
-            return None
-        return target_tiles((int(pin["grid_x"]), int(pin["grid_y"])), spec, self.engine_board(), pin)[0]
-
     def preview(self):
         """targeting.resolve for the tile under the mouse (or None)."""
         caster = self._caster()
         if caster is None or self.aim is None:
             return None
         return resolve((int(caster["grid_x"]), int(caster["grid_y"])), self.attack[1], self.aim,
-                       self.engine_board(), caster, ignore_range=False)
-
-    def area_hit(self):
-        """(cells, error) the aimed ability covers right now."""
-        shot = self.preview()
-        if shot is None:
-            return None, ""
-        return (shot["area"] if shot["ok"] else None), shot["error"]
+                       self.engine_board(), caster, ignore_range=False, empty_ok=True)
 
     def area_targets(self):
         """Pins the aimed ability would hit right now."""
@@ -667,8 +773,19 @@ class BattleBoard(QGraphicsView):
         return list(shot["hits"]) if shot and shot["ok"] else []
 
     def can_fire_at(self, cell):
+        """A tile the attack may be fired at: one lit up, or (10.22) an empty
+        tile in range and in sight (a guess: someone hidden may be there)."""
         valid, _blocked = self.target_cells()
-        return cell in valid
+        if cell in valid:
+            return True
+        caster = self._caster()
+        if caster is None or not self.attack:
+            return False
+        if getattr(self, "_valid_any", None) is None or self._valid_any[0] != self._valid:
+            self._valid_any = (self._valid, target_tiles((int(caster["grid_x"]), int(caster["grid_y"])),
+                                                         self.attack[1], self.engine_board(), caster,
+                                                         empty_ok=True)[0])
+        return cell in self._valid_any[1]
 
     def _aim_at(self, cell):
         if cell == self.aim:
@@ -846,8 +963,10 @@ class BattleBoard(QGraphicsView):
         old = self._tile_items.pop((x, y), None)
         if old is not None:
             self._scene.removeItem(old)
+        self._drawn_tiles.pop((x, y), None)
         if not tile or tile == "FLOOR":
             return
+        self._drawn_tiles[(x, y)] = tile           # 10.24.1: what the map shows (see _rebuild)
         item = QGraphicsRectItem(x * CELL, y * CELL, CELL, CELL)
         color = QColor(tile_color(tile))
         if self.background is not None:
@@ -863,6 +982,7 @@ class BattleBoard(QGraphicsView):
                 item.setBrush(QBrush(color))
             item.setToolTip("Door (closed): blocks like a wall" if tile == "DOOR" else "Door (open)")
         item.setZValue(1)
+        item.setData(1, STATIC_TAG)
         self._scene.addItem(item)
         self._tile_items[(x, y)] = item
 
@@ -877,10 +997,35 @@ class BattleBoard(QGraphicsView):
         return None
 
     def token_at(self, scene_point):
+        """The pin under the mouse. 10.23: the NEAREST one (a carrier and the
+        one it carries share a tile: the first in the list used to win, so a
+        click on the carrier grabbed the carried pin and its drag failed); a
+        carried pin is drawn small, so it is hit only right on it."""
+        # 10.24: a click right on a carried pin (drawn small, on top of its
+        # carrier's corner) is that pin; anywhere else, the nearest full pin.
         for pin_id, token in self.tokens.items():
-            if (token.pos() - scene_point).manhattanLength() <= TokenItem.RADIUS * 1.6:
-                return pin_id
-        return None
+            if token.carry is not None:
+                gap = token.pos() - scene_point
+                if (gap.x() ** 2 + gap.y() ** 2) ** 0.5 <= TokenItem.RADIUS * CARRY_SCALE + 3:
+                    return pin_id
+        best, best_distance = None, None
+        for pin_id, token in self.tokens.items():
+            if token.carry is not None:
+                continue
+            distance = (token.pos() - scene_point).manhattanLength()
+            if distance > TokenItem.RADIUS * 1.6:
+                continue
+            if best_distance is None or distance < best_distance:
+                best, best_distance = pin_id, distance
+        return best
+
+    def _place_load(self, pin_id):
+        """10.24: what ``pin_id`` carries sits on it again (after a drag, a
+        snap to the tile or a refused move: it was left where the mouse let go)."""
+        token = self.tokens.get(pin_id)
+        load = ((token.pin.get("carrying") or {}).get("pin")) if token is not None else None
+        if load in self.tokens and self.tokens[load].carry_offset is not None:
+            self.tokens[load].setPos(token.pos() + self.tokens[load].carry_offset)
 
     def select_pin(self, pin_id):
         self.selected_pin = pin_id
@@ -939,6 +1084,7 @@ class BattleBoard(QGraphicsView):
             return
         if event.button() == Qt.MouseButton.RightButton:
             self.context_cell = self.cell_at(point)        # (a door there: open / close it)
+            self.previous_selection = self.selected_pin    # (10.22: "the selected pin carries this one")
             if pin_id is not None:
                 self.select_pin(pin_id)
                 self.pinSelected.emit(pin_id)
@@ -967,13 +1113,15 @@ class BattleBoard(QGraphicsView):
         self.pinSelected.emit(pin_id)
         if pin_id is not None and self.can_move(self.tokens[pin_id].pin):
             self._drag = pin_id
+            self._grab = self.tokens[pin_id].pos() - point     # 10.24: no jump to the mouse
             self.tokens[pin_id].setZValue(9)
         event.accept()
 
     def mouseMoveEvent(self, event):
         point = self.mapToScene(event.position().toPoint())
         if self._drag is not None:
-            self.tokens[self._drag].setPos(point)
+            self.tokens[self._drag].setPos(point + getattr(self, "_grab", QPointF(0, 0)))
+            self._place_load(self._drag)
         elif self.aiming():
             cell = self.cell_at(point)
             if cell is not None:
@@ -1037,6 +1185,7 @@ class BattleBoard(QGraphicsView):
                 # Out of your turn the move goes to the GM as a request.
                 if pin_id != self.current_turn:
                     token.setPos(self.cell_center(*start))
+                    self._place_load(pin_id)
                     if self.tiles.get(f"{cell[0]},{cell[1]}") not in BLOCKING_TILES and cell not in self.barrier_cells():
                         self.moveRequested.emit(pin_id, cell[0], cell[1])
                     super().mouseReleaseEvent(event)
@@ -1046,10 +1195,12 @@ class BattleBoard(QGraphicsView):
                     rejected = f"TOO FAR // {left} of {int(token.pin.get('move_speed') or 0)} blocks left this turn"
             if rejected or cell is None or self.tiles.get(f"{cell[0]},{cell[1]}") in BLOCKING_TILES:
                 token.setPos(self.cell_center(*start))
+                self._place_load(pin_id)
                 if rejected:
                     self.moveRejected.emit(rejected)
             else:
                 token.setPos(self.cell_center(*cell))
+                self._place_load(pin_id)
                 if cell != start:
                     step = self.reach_for(token.pin, with_parity=True)[1].get(cell)
                     token.pin["grid_x"], token.pin["grid_y"] = cell
@@ -1106,7 +1257,7 @@ class BattleBoard(QGraphicsView):
                 self.fog["revealed"].add(key)
             else:
                 self.fog["revealed"].discard(key)
-            self._paint_fog_item(cell[0], cell[1])
+            self._paint_fog()
             return
         tile = "" if self.brush == "FLOOR" else self.brush
         key = f"{cell[0]},{cell[1]}"

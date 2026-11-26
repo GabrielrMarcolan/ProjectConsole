@@ -111,7 +111,8 @@ class AreaAndVisionBattleTests(unittest.TestCase):
         for request in sorted(requests, key=lambda r: r["target_name"] != "Thug"):
             self.battle.resolve_damage_request(request["id"], True, self.gm)
         self.assertEqual((self.hp(thug), self.hp(brute), self.hp(far)), (6, 7, 10))
-        with self.assertRaisesRegex(ValueError, "Nobody"):
+        # 10.22: a shot at an empty tile is a miss that still needs the action (already spent here).
+        with self.assertRaisesRegex(ValueError, "standard action"):
             self.battle.damage_roll(pin, "explosao", None, self.raiva, aim=(0, 4))
 
     def test_gm_cone_applies_at_once_and_the_report_counts_it(self):

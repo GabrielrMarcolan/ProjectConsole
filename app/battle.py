@@ -49,7 +49,7 @@ from datetime import datetime, timedelta, timezone
 
 try:
     from .perks import (
-        AUTO, TEST_BONUS, USE_LABELS, battle_mode, is_direct, is_target_perk, perk_of, usable_in_battle, use_limit,
+        AUTO, TEST_BONUS, USE_LABELS, is_direct, is_target_perk, perk_of, usable_in_battle, use_limit,
         use_spec,
     )
     from . import reactions as rx
@@ -63,8 +63,10 @@ try:
     from .database import is_admin_role
     from .targeting import BLOCKING_TILES, Board, affectable, deals_damage_now, effect_cells, line as cells_between, resolve
     from .fichas import (
-        ATTRIBUTE_LABELS, ATTRIBUTES, DEFAULT_MOVEMENT, MAX_MOVEMENT, MODES,
-        base_movement, clean_attack, clean_fv_cost, dice_for, fv_cost_range, ficha_data, movement_of,
+        ATTRIBUTE_LABELS, ATTRIBUTES, MAX_MOVEMENT, MODES,
+        base_movement, clean_attack, clean_fv_cost, cost_note, cost_range, dice_for,
+        ficha_data as _sheet_data, movement_of, roll_cost, with_punch, without_builtins, is_builtin,
+        equipped_bonus,
         normalize_ficha, rolar_expr, roll_text, ATTRIBUTE_NAMES, has_attribute_terms, resolve_attributes,
         research_bonus, main_sheet, owner_research, DEFAULT_ACERTO, attack_info, attribute_expr, tidy_expr,
         item_resistance, clean_on_hit, check_on_hit, CONDITION_PRESETS as FICHA_CONDITION_PRESETS,
@@ -73,15 +75,38 @@ except ImportError:
     from database import is_admin_role
     from targeting import BLOCKING_TILES, Board, affectable, deals_damage_now, effect_cells, line as cells_between, resolve
     from fichas import (
-        ATTRIBUTE_LABELS, ATTRIBUTES, DEFAULT_MOVEMENT, MAX_MOVEMENT, MODES,
-        base_movement, clean_attack, clean_fv_cost, dice_for, fv_cost_range, ficha_data, movement_of,
+        ATTRIBUTE_LABELS, ATTRIBUTES, MAX_MOVEMENT, MODES,
+        base_movement, clean_attack, clean_fv_cost, cost_note, cost_range, dice_for,
+        ficha_data as _sheet_data, movement_of, roll_cost, with_punch, without_builtins, is_builtin,
+        equipped_bonus,
         normalize_ficha, rolar_expr, roll_text, ATTRIBUTE_NAMES, has_attribute_terms, resolve_attributes,
         research_bonus, main_sheet, owner_research, DEFAULT_ACERTO, attack_info, attribute_expr, tidy_expr,
         item_resistance, clean_on_hit, check_on_hit, CONDITION_PRESETS as FICHA_CONDITION_PRESETS,
     )
 
 
+def ficha_data(text):
+    """10.22: the battle's view of a ficha: the ficha plus the standard punch
+    (Soco) every ficha has. ``_saved`` takes it out again before a write."""
+    return with_punch(_sheet_data(text))
+
+
+def _saved(data):
+    return json.dumps(without_builtins(data), ensure_ascii=False)
+
+
 PIN_KINDS = ("PLAYER", "ALLY", "ENEMY")
+# 10.22: carrying someone (order.txt): piggyback (COSTAS, the carried one
+# behind) or princess (COLO, in front, the hands busy: no weapon, no punch).
+# The carrier walks fewer blocks, less of a problem the more VIGOR:
+# COSTAS -(4 - VIGOR), COLO -(5 - VIGOR), never under 1 block.
+CARRY_MODES = {"COSTAS": "piggyback", "COLO": "princess"}
+CARRY_WEIGHT = {"COSTAS": 4, "COLO": 5}
+
+
+def carry_penalty(mode, vigor):
+    """Blocks the carrier loses per turn."""
+    return max(0, CARRY_WEIGHT.get(mode, 4) - max(0, int(vigor or 0)))
 MAX_NPC_ATTACKS = 12
 NPC_CATEGORIES = ("fisico", "arma", "poder")
 
@@ -196,10 +221,6 @@ def tile_move_cost(tile):
     return 1 if tile in TILE_TYPES else DIFFICULT_COST
 
 
-def is_custom_terrain(tile):
-    return bool(tile) and tile not in TILE_TYPES
-
-
 def clean_terrain_name(name):
     """A GM terrain's name: letters, digits, spaces and - (upper case, 2-20).
     Raises ValueError."""
@@ -296,14 +317,6 @@ def reachable_cells(origin, speed, cols, rows, tiles, blockers=(), occupied=(), 
     if with_parity:
         return reach
     return {cell: value[0] for cell, value in reach.items()}
-
-
-def _wall_step(tiles, x, y, dx, dy):
-    """True when stepping (dx, dy) from (x, y) hits a wall or squeezes
-    diagonally between two walls."""
-    if tiles.get(f"{x + dx},{y + dy}") in BLOCKING_TILES:
-        return True
-    return bool(dx and dy and tiles.get(f"{x + dx},{y}") in BLOCKING_TILES and tiles.get(f"{x},{y + dy}") in BLOCKING_TILES)
 
 
 def _line_clear(tiles, x0, y0, x1, y1):
@@ -472,6 +485,8 @@ def movement_blockers(pins, mover):
     for pin in pins:
         if pin.get("id") == mover.get("id") or pin.get("hidden"):
             continue
+        if pin.get("carried_by") is not None and pin.get("carried_by") == mover.get("id"):
+            continue                       # 10.23: who you carry rides on your tile, it never blocks you
         cell = (int(pin["grid_x"]), int(pin["grid_y"]))
         if pin.get("state") == "DEFEATED":
             continue
@@ -666,6 +681,11 @@ class BattleService:
         row = con.execute("SELECT * FROM character_sheets WHERE id=?", (int(sheet_id),)).fetchone()
         return dict(row) if row else None
 
+    def _gear(self, con, pin):
+        """10.23.1: the bonuses of the pin's ficha's equipped items ({} without one)."""
+        sheet = self._sheet(con, (pin or {}).get("sheet_id")) if (pin or {}).get("sheet_id") else None
+        return equipped_bonus(ficha_data(sheet["data_json"])) if sheet else {}
+
     def _perks(self, con, pin):
         """The research perks on a pin's ficha ({} without one)."""
         sheet = self._sheet(con, pin.get("sheet_id"))
@@ -680,10 +700,13 @@ class BattleService:
         return int(pin["hp"]), int(pin["max_hp"]), None
 
     @staticmethod
-    def _owns(con, pin, viewer):
+    def _owns(con, pin, viewer, sheets=None):
         if pin.get("user_id") is not None and int(pin["user_id"]) == int(viewer["id"]):
             return True
         if pin.get("sheet_id") and viewer.get("discord_id"):
+            known = (sheets or {}).get(pin["sheet_id"])
+            if known is not None:          # 10.24.1: the ficha already read (no query per pin)
+                return str(known.get("owner_discord_id") or "") == str(viewer["discord_id"])
             row = con.execute(
                 "SELECT owner_discord_id FROM character_sheets WHERE id=?", (int(pin["sheet_id"]),)
             ).fetchone()
@@ -921,6 +944,7 @@ class BattleService:
             taken.add(spot)
             con.execute("UPDATE battle_pins SET grid_x=?, grid_y=?, updated_at=? WHERE id=?",
                         (spot[0], spot[1], _now(), int(pin["id"])))
+        self._resync_loads(con, session_id)
 
     def delete_session(self, session_id, actor_id):
         with self.db.connect() as con:
@@ -1022,14 +1046,26 @@ class BattleService:
             rows = self._pins(con, session_id)
             sheet_ids = {row["sheet_id"] for row in rows if row.get("sheet_id")}
             sheets = {}
-            for sheet_id in sheet_ids:
-                sheet = self._sheet(con, sheet_id)
-                if sheet:
-                    sheets[sheet_id] = sheet
+            if sheet_ids:
+                # 10.24.1: every ficha in one query (it was one per pin: each a round trip to the server)
+                for sheet in con.execute(
+                        "SELECT * FROM character_sheets WHERE id IN (" + ",".join("?" for _ in sheet_ids) + ")",
+                        tuple(int(i) for i in sheet_ids)).fetchall():
+                    sheet = dict(sheet)
+                    sheets[int(sheet["id"])] = sheet
+                sheets = {sheet_id: sheets[int(sheet_id)] for sheet_id in sheet_ids if int(sheet_id) in sheets}
             users = {
                 int(row["id"]): row["display_name"]
                 for row in con.execute("SELECT id, display_name FROM users").fetchall()
             }
+            token_versions = {}
+            if sheet_ids:
+                try:                    # 10.22: the fichas' pin pictures (fetched only when they change)
+                    token_versions = {int(row["sheet_id"]): int(row["version"]) for row in con.execute(
+                        "SELECT sheet_id, version FROM sheet_tokens WHERE image_b64<>'' AND sheet_id IN ("
+                        + ",".join("?" for _ in sheet_ids) + ")", tuple(int(i) for i in sheet_ids)).fetchall()}
+                except Exception:       # (a database from before 10.22)
+                    token_versions = {}
             fog = fog_of(session)
             pins = []
             by_id = {int(row["id"]): row for row in rows}
@@ -1039,7 +1075,8 @@ class BattleService:
                 pin["state"] = pin_state(hp, max_hp)
                 pin["hidden"] = bool(pin["hidden"])
                 pin["user_name"] = users.get(int(pin["user_id"])) if pin.get("user_id") else None
-                pin["own"] = self._owns(con, pin, viewer)
+                pin["own"] = self._owns(con, pin, viewer, sheets)
+                pin["token_version"] = token_versions.get(pin.get("sheet_id")) if pin.get("sheet_id") else None
                 pin["conditions"] = clean_conditions(_stored(pin.pop("conditions_json", None), list, []))
                 saved_attacks = pin.pop("attacks_json", None)
                 if admin:
@@ -1080,7 +1117,12 @@ class BattleService:
                             for name, spec in data["dados"]["custom"].items()
                             if (attack := clean_attack(spec.get("ataque") if isinstance(spec, dict) else None))
                         }
-                pin["move_speed"] = movement_of(data) if data is not None else self._speed(con, pin)
+                pin["move_speed"] = self._speed(con, pin, data)
+                flags_now = self._flags(pin)
+                carry = flags_now.get("carrega")
+                pin["carrying"] = {"pin": int(carry["pin"]), "mode": carry.get("modo")} if carry else None
+                pin["carried_by"] = flags_now.get("carregado_por")
+                pin["following"] = flags_now.get("segue")
                 pin["free_terrain"] = bool(data is not None and research_bonus(data).get("terreno_livre"))
                 pin["move_left"] = (
                     self._move_budget(con, session, pin)
@@ -1131,13 +1173,11 @@ class BattleService:
                 ).fetchone()
                 operation = dict(row) if row else None
             own_ids = {pin["id"] for pin in pins if pin.get("own")}
-            requests = [
-                self._pack_request(row) for row in con.execute(
-                    "SELECT * FROM battle_damage_requests WHERE session_id=? AND status='PENDING' ORDER BY id",
-                    (int(session_id),),
-                ).fetchall()
-                if admin or int(row["pin_id"]) in own_ids
-            ]
+            pending = con.execute(
+                "SELECT * FROM battle_damage_requests WHERE session_id=? AND status='PENDING' ORDER BY id",
+                (int(session_id),),
+            ).fetchall()
+            requests = [self._pack_request(row) for row in pending if admin or int(row["pin_id"]) in own_ids]
             names = {int(row["id"]): row["name"] for row in rows}
             for request in requests:
                 request["pin_name"] = names.get(request["pin_id"], "?")
@@ -1152,7 +1192,7 @@ class BattleService:
                         for key, option in self._reaction_perks(con, dict(target_row)).items()
                     ] if target_row is not None and target_row["sheet_id"] else []
             return {
-                "reactions": self._my_reactions(con, session_id, viewer, names, sheets),
+                "reactions": self._my_reactions(con, session_id, viewer, names, sheets, pending),
                 "session": session, "pins": pins, "order": order, "admin": admin,
                 "operation": operation,
                 "active_operation_id": self._active_operation_id(con),
@@ -1160,13 +1200,15 @@ class BattleService:
                 "condition_types": self._condition_types(con) if admin else [],
             }
 
-    def _my_reactions(self, con, session_id, viewer, names, sheets):
+    def _my_reactions(self, con, session_id, viewer, names, sheets, pending=None):
         """Attacks waiting for THIS viewer's reaction (never their damage)."""
         found = []
-        for row in con.execute(
-            "SELECT * FROM battle_damage_requests WHERE session_id=? AND status='PENDING' ORDER BY id",
-            (int(session_id),),
-        ).fetchall():
+        if pending is None:
+            pending = con.execute(
+                "SELECT * FROM battle_damage_requests WHERE session_id=? AND status='PENDING' ORDER BY id",
+                (int(session_id),),
+            ).fetchall()
+        for row in pending:
             request = self._pack_request(row)
             info = request["payload"].get("reacao") or {}
             if info.get("estado") != "AGUARDANDO" or int(info.get("controller") or 0) != int(viewer["id"]):
@@ -1269,7 +1311,8 @@ class BattleService:
     def _roll_pin(self, con, pin_id, kind, preset):
         uses_preset = kind == "ENEMY" and preset not in (None, "")
         roll = None if uses_preset else self.rng.randint(1, 20)
-        bonus = 0 if uses_preset else int(self._perks(con, self._pin(con, pin_id)).get("iniciativa") or 0)
+        bonus = 0 if uses_preset else int(self._perks(con, self._pin(con, pin_id)).get("iniciativa") or 0) \
+            + int(self._gear(con, self._pin(con, pin_id)).get("iniciativa") or 0)    # 10.23.1: the radio
         initiative = int(preset) if uses_preset else roll + bonus
         con.execute(
             "UPDATE battle_pins SET roll=?, initiative=? WHERE id=?",
@@ -1289,6 +1332,9 @@ class BattleService:
                     raise PermissionError("You can only move your own pin.")
                 self._require_view(con, session, viewer)
             x, y = int(x), int(y)
+            carrier = self._flags(pin).get("carregado_por")
+            if carrier and (x, y) != (int(pin["grid_x"]), int(pin["grid_y"])):
+                raise ValueError(f"{pin['name']} is being carried: DROP first (or the one carrying moves).")
             if not (0 <= x < session["grid_cols"] and 0 <= y < session["grid_rows"]):
                 raise ValueError("That cell is outside the map.")
             if tiles_of(session["tiles_json"]).get(f"{x},{y}") in BLOCKING_TILES:
@@ -1332,13 +1378,243 @@ class BattleService:
                 "UPDATE battle_pins SET grid_x=?, grid_y=?, updated_at=? WHERE id=?",
                 (x, y, _now(), int(pin_id)),
             )
-            if pin["kind"] == "PLAYER":
-                self._reveal_around_players(con, pin["session_id"])
             events = []
-            if fighting and (x, y) != (int(pin["grid_x"]), int(pin["grid_y"])):
+            moved = (x, y) != (int(pin["grid_x"]), int(pin["grid_y"]))
+            if moved:
+                if self._flags(pin).get("segue"):
+                    # Walking on its own: it stops following.
+                    self._set_flag(con, pin, "segue", None)
+                self._bring_along(con, session, self._pin(con, pin_id), events)
+            if pin["kind"] == "PLAYER" or moved:
+                self._reveal_around_players(con, pin["session_id"])
+            if fighting and moved:
                 self._spring_traps(con, session["id"], self._pin(con, pin_id), events)
             self._touch(con, pin["session_id"], events)
             return {"pending": False}
+
+    # ------------------------------------------------ 10.22: carry and follow
+    def _bring_along(self, con, session, leader, events):
+        """After ``leader`` moved: what it carries goes with it, and the pins
+        following it walk up to a tile next to it (as far as their own
+        MOVIMENTO goes; they don't spend their turn)."""
+        moved = {int(leader["id"])}
+        queue = [leader]
+        while queue:
+            mover = queue.pop(0)
+            carry = self._flags(mover).get("carrega")
+            if carry:
+                con.execute("UPDATE battle_pins SET grid_x=?, grid_y=?, updated_at=? WHERE id=? AND session_id=?",
+                            (int(mover["grid_x"]), int(mover["grid_y"]), _now(), int(carry["pin"]),
+                             int(session["id"])))
+                load = con.execute("SELECT * FROM battle_pins WHERE id=? AND session_id=?",
+                                   (int(carry["pin"]), int(session["id"]))).fetchone()
+                if load is not None and int(load["id"]) not in moved:
+                    moved.add(int(load["id"]))
+                    queue.append(dict(load))   # 10.23: who follows the carried one comes along too
+            for row in self._pins(con, session["id"]):
+                follower = dict(row)
+                if int(follower["id"]) in moved or self._flags(follower).get("segue") != int(mover["id"]):
+                    continue
+                if self._flags(follower).get("carregado_por"):
+                    continue
+                hp, max_hp, _data = self._live_hp(con, follower)
+                if pin_state(hp, max_hp) == "DEFEATED":
+                    continue
+                lx, ly = int(mover["grid_x"]), int(mover["grid_y"])
+                fx, fy = int(follower["grid_x"]), int(follower["grid_y"])
+                if max(abs(lx - fx), abs(ly - fy)) <= 1:
+                    continue                                  # already beside it
+                reach = self._reach(con, session, follower)
+                spots = [(cost[0], max(abs(cx - fx), abs(cy - fy)), (cx, cy)) for (cx, cy), cost in reach.items()
+                         if max(abs(cx - lx), abs(cy - ly)) == 1]
+                if not spots:
+                    if not follower["hidden"]:
+                        events.append(f"{follower['name']} can't keep up with {mover['name']}")
+                    continue
+                _cost, _far, (nx, ny) = min(spots)
+                con.execute("UPDATE battle_pins SET grid_x=?, grid_y=?, updated_at=? WHERE id=?",
+                            (nx, ny, _now(), int(follower["id"])))
+                if not follower["hidden"]:
+                    events.append(f"{follower['name']} follows {mover['name']}")
+                moved.add(int(follower["id"]))
+                queue.append(self._pin(con, follower["id"]))
+
+    def _resync_loads(self, con, session_id):
+        """10.22: every carried pin back on its carrier's tile."""
+        for row in self._pins(con, session_id):
+            carry = self._flags(row).get("carrega")
+            if carry:
+                con.execute("UPDATE battle_pins SET grid_x=?, grid_y=? WHERE id=? AND session_id=?",
+                            (int(row["grid_x"]), int(row["grid_y"]), int(carry["pin"]), int(session_id)))
+
+    def _put_everyone_down(self, con, session_id, events=None):
+        """10.22: before the battle's flags are cleared (start / end): who is
+        carried is put down beside the carrier (two pins never stay on one tile)."""
+        session = self._session(con, session_id)
+        for row in self._pins(con, session_id):
+            if self._flags(row).get("carrega"):
+                self._drop(con, session, dict(row), events if events is not None else [])
+
+    KEPT_FLAGS = ("carrega", "carregado_por", "segue")
+
+    def _clear_battle_flags(self, con, session_id):
+        """10.23: the battle starting / ending clears the turn's flags (actions,
+        once-per-battle uses...) but not who carries / follows whom: before,
+        it put everyone down (carrying a downed ally out of the fight broke)."""
+        for row in self._pins(con, session_id):
+            kept = {key: value for key, value in self._flags(row).items()
+                    if key in self.KEPT_FLAGS and value is not None}
+            con.execute("UPDATE battle_pins SET reactions_used=0, flags_json=? WHERE id=?",
+                        (json.dumps(kept), int(row["id"])))
+        self._resync_loads(con, session_id)
+
+    def _forget_pin(self, con, session_id, pin_id):
+        """10.22: a deleted pin: whoever it carried / followed is let go."""
+        for row in self._pins(con, session_id):
+            flags = self._flags(row)
+            changed = False
+            for key in ("segue", "carregado_por"):
+                if flags.get(key) is not None and int(flags[key]) == int(pin_id):
+                    flags[key] = None
+                    changed = True
+            if flags.get("carrega") and int(flags["carrega"]["pin"]) == int(pin_id):
+                flags["carrega"] = None
+                changed = True
+            if changed:
+                con.execute("UPDATE battle_pins SET flags_json=? WHERE id=?", (json.dumps(flags), int(row["id"])))
+
+    def _may_steer(self, con, session, pin, viewer, what):
+        """The GM, or the pin's own player (in battle: on their turn)."""
+        if is_admin_role(viewer["role"]):
+            return True
+        if not self._owns(con, pin, viewer):
+            raise PermissionError(f"You can only {what} with your own pin.")
+        self._require_view(con, session, viewer)
+        if session["status"] == "BATTLE" and int(session["battle_round"] or 0) > 0 \
+                and session.get("turn_pin_id") != pin["id"]:
+            raise ValueError(f"On your turn: then {pin['name']} can {what}.")
+        return False
+
+    def set_follow(self, pin_id, leader_id, actor_id):
+        """``pin_id`` follows ``leader_id`` (None: stops following)."""
+        with self.db.connect() as con:
+            viewer = self._viewer(con, actor_id)
+            pin = self._locked_pin(con, pin_id)
+            session = self._session(con, pin["session_id"])
+            if leader_id is None:
+                if not is_admin_role(viewer["role"]) and not self._owns(con, pin, viewer):
+                    raise PermissionError("You can only do that with your own pin.")
+                self._set_flag(con, pin, "segue", None)
+                self._touch(con, session["id"], [] if pin["hidden"] else [f"{pin['name']} stops following"])
+                return None
+            self._may_steer(con, session, pin, viewer, "follow someone")
+            leader = self._pin(con, leader_id)
+            if leader["session_id"] != pin["session_id"] or int(leader["id"]) == int(pin["id"]):
+                raise ValueError("Follow someone else on this map.")
+            if not is_admin_role(viewer["role"]) and (leader["hidden"] or hidden_by_fog(fog_of(session), leader)):
+                raise ValueError("You can't see who you want to follow.")
+            # (no circles: A follows B follows A)
+            seen, step = {int(pin["id"])}, leader
+            while step is not None and self._flags(step).get("segue"):
+                nxt = int(self._flags(step)["segue"])
+                if nxt in seen:
+                    raise ValueError(f"{leader['name']} already follows {pin['name']} (no circles).")
+                seen.add(nxt)
+                step = con.execute("SELECT * FROM battle_pins WHERE id=?", (nxt,)).fetchone()
+                step = dict(step) if step else None
+            self._set_flag(con, pin, "segue", int(leader["id"]))
+            self._touch(con, session["id"], [] if pin["hidden"] else [f"{pin['name']} starts following {leader['name']}"])
+            return int(leader["id"])
+
+    def carry(self, pin_id, target_id, mode, actor_id):
+        """``pin_id`` picks ``target_id`` up (an adjacent ally, or anyone who
+        is down): COSTAS (piggyback) or COLO (princess)."""
+        mode = str(mode or "").upper()
+        if mode not in CARRY_MODES:
+            raise ValueError("Carry how? COSTAS (piggyback) or COLO (princess).")
+        with self.db.connect() as con:
+            viewer = self._viewer(con, actor_id)
+            pin = self._locked_pin(con, pin_id)
+            session = self._session(con, pin["session_id"])
+            admin = self._may_steer(con, session, pin, viewer, "carry someone")
+            target = self._locked_pin(con, target_id)
+            if target["session_id"] != pin["session_id"] or int(target["id"]) == int(pin["id"]):
+                raise ValueError("Carry someone else on this map.")
+            if self._distance(pin, target) > 1:
+                raise ValueError(f"{target['name']} is too far: stand next to them first.")
+            flags, other = self._flags(pin), self._flags(target)
+            if flags.get("carrega"):
+                raise ValueError(f"{pin['name']} is already carrying someone: DROP them first.")
+            if flags.get("carregado_por"):
+                raise ValueError(f"{pin['name']} is being carried.")
+            if other.get("carregado_por") or other.get("carrega"):
+                raise ValueError(f"{target['name']} is carrying or being carried already.")
+            hp, max_hp, _data = self._live_hp(con, target)
+            if not admin and rx.side(target["kind"]) != rx.side(pin["kind"]) and pin_state(hp, max_hp) != "DEFEATED":
+                raise ValueError(f"{target['name']} won't let you: only allies, or someone who is down "
+                                 "(the GM decides the rest).")
+            mine, _m, data = self._live_hp(con, pin)
+            if pin_state(mine, _m) == "DEFEATED":
+                raise ValueError(f"{pin['name']} is down and can't carry anyone.")
+            self._set_flag(con, pin, "carrega", {"pin": int(target["id"]), "modo": mode})
+            self._set_flag(con, target, "carregado_por", int(pin["id"]))
+            if self._flags(self._pin(con, target["id"])).get("segue"):
+                self._set_flag(con, target, "segue", None)
+            con.execute("UPDATE battle_pins SET grid_x=?, grid_y=?, updated_at=? WHERE id=?",
+                        (int(pin["grid_x"]), int(pin["grid_y"]), _now(), int(target["id"])))
+            vigor = int(((data or {}).get("atributos") or {}).get("vigor") or 0)
+            loss = carry_penalty(mode, vigor)
+            line = (f"{pin['name']} carries {target['name']} ({CARRY_MODES[mode]})"
+                    + (f": −{loss} block(s) per turn" if loss else ": strong enough, no slower"))
+            self._touch(con, session["id"], [] if pin["hidden"] and target["hidden"] else [line])
+            return {"mode": mode, "penalty": loss}
+
+    def drop(self, pin_id, actor_id):
+        """Put down who ``pin_id`` carries (or, the carried one, get down)."""
+        with self.db.connect() as con:
+            viewer = self._viewer(con, actor_id)
+            pin = self._locked_pin(con, pin_id)
+            session = self._session(con, pin["session_id"])
+            if not is_admin_role(viewer["role"]) and not self._owns(con, pin, viewer):
+                raise PermissionError("You can only do that with your own pin.")
+            flags = self._flags(pin)
+            if flags.get("carregado_por"):
+                carrier = self._pin(con, flags["carregado_por"])
+            elif flags.get("carrega"):
+                carrier = pin
+            else:
+                raise ValueError(f"{pin['name']} isn't carrying anyone.")
+            events = []
+            self._drop(con, session, carrier, events)
+            self._touch(con, session["id"], events)
+
+    def _drop(self, con, session, carrier, events):
+        carry = self._flags(carrier).get("carrega")
+        if not carry:
+            return None
+        load = con.execute("SELECT * FROM battle_pins WHERE id=?", (int(carry["pin"]),)).fetchone()
+        self._set_flag(con, carrier, "carrega", None)
+        if load is None:
+            return None
+        load = dict(load)
+        self._set_flag(con, load, "carregado_por", None)
+        cx, cy = int(carrier["grid_x"]), int(carrier["grid_y"])
+        tiles = tiles_of(session["tiles_json"])
+        barriers = self._barrier_cells(con, session["id"])
+        taken = {(int(row["grid_x"]), int(row["grid_y"])) for row in self._pins(con, session["id"])
+                 if int(row["id"]) != int(load["id"])}
+        spots = sorted(((cx + dx, cy + dy) for dx, dy in DIRECTIONS),
+                       key=lambda cell: (abs(cell[0] - cx) + abs(cell[1] - cy), cell[1], cell[0]))
+        spot = next((cell for cell in spots if 0 <= cell[0] < int(session["grid_cols"])
+                     and 0 <= cell[1] < int(session["grid_rows"]) and cell not in taken and cell not in barriers
+                     and tiles.get(f"{cell[0]},{cell[1]}") not in BLOCKING_TILES), None)
+        if spot is None:
+            spot = self._free_cell(con, session) or (cx, cy)
+        con.execute("UPDATE battle_pins SET grid_x=?, grid_y=?, updated_at=? WHERE id=?",
+                    (int(spot[0]), int(spot[1]), _now(), int(load["id"])))
+        if not (carrier["hidden"] and load["hidden"]):
+            events.append(f"{carrier['name']} puts {load['name']} down")
+        return spot
 
     # ------------------------------------------------ out-of-turn requests
     @staticmethod
@@ -1406,12 +1682,9 @@ class BattleService:
                 raise ValueError("Pick someone else as the target.")
             if target["hidden"] or hidden_by_fog(fog_of(session), target):
                 raise ValueError("You can't see that target.")
+            self._check_reach(data["dados"]["custom"].get(key), pin, target, False)
             targets = [target]
-        spec = data["dados"]["custom"].get(key)
-        cost_text = clean_fv_cost(spec.get("custo_fv")) if isinstance(spec, dict) else ""
-        if cost_text and int(data["forca_vontade_atual"]) < fv_cost_range(cost_text, data["atributos"])[0]:
-            raise ValueError(f"Not enough FV for {key}: it costs {cost_text} and {pin['name']} has "
-                             f"{int(data['forca_vontade_atual'])}.")
+        self._check_costs(data, key, pin["name"], pin)
         payload["targets"] = [int(target["id"]) for target in targets]
         names = [target["name"] for target in targets]
         acerto = self._attack_roll(con, pin, data, key, expr) if targets else None   # attack first
@@ -1461,8 +1734,12 @@ class BattleService:
             raise ValueError("A barrier is in that cell now: deny the move.")
         if self._pin_on(con, session["id"], x, y, pin["id"]):
             raise ValueError("Someone is on that cell now: deny the move.")
+        if self._flags(self._pin(con, pin["id"])).get("carregado_por"):
+            raise ValueError(f"{pin['name']} is being carried now: deny the move.")
         con.execute("UPDATE battle_pins SET grid_x=?, grid_y=?, updated_at=? WHERE id=?",
                     (x, y, _now(), int(pin["id"])))
+        if (x, y) != (int(pin["grid_x"]), int(pin["grid_y"])):
+            self._bring_along(con, session, self._pin(con, pin["id"]), events)
         if pin["kind"] == "PLAYER":
             self._reveal_around_players(con, session["id"])
         events.append(f"GM let {pin['name']} move out of turn")
@@ -1481,9 +1758,9 @@ class BattleService:
         spec = data["dados"]["custom"][key]
         attack = self._boosted_attack(data, key, clean_attack(spec.get("ataque") if isinstance(spec, dict) else None))
         category = self._category(data, key)
-        fv_cost, _details = self._pay_fv(con, pin, sheet, data, key)
+        paid = self._pay_costs(con, pin, sheet, data, key)
         label = request["label"]
-        events.append(f"GM allowed {pin['name']}'s {label} out of turn" + (f" // -{fv_cost} FV" if fv_cost else ""))
+        events.append(f"GM allowed {pin['name']}'s {label} out of turn" + (f" // {paid['note']}" if paid["note"] else ""))
         cols, rows = int(session["grid_cols"]), int(session["grid_rows"])
         cells = {(cell[0], cell[1]) for cell in cells_of(json.dumps(request["payload"].get("cells") or []))
                  if 0 <= cell[0] < cols and 0 <= cell[1] < rows}   # (the map may have shrunk)
@@ -1531,7 +1808,7 @@ class BattleService:
         data["vida_atual"] = max(0, int(vida_atual))  # may go over VIDA (sobrevida)
         con.execute(
             "UPDATE character_sheets SET data_json=?, version=version+1, updated_at=?, updated_by=? WHERE id=?",
-            (json.dumps(data, ensure_ascii=False), _now(), "APP:BATTLE", int(sheet_id)),
+            (_saved(data), _now(), "APP:BATTLE", int(sheet_id)),
         )
 
     def update_pin(self, pin_id, actor_id, hp_delta=None, **changes):
@@ -1599,10 +1876,6 @@ class BattleService:
         # The +/- is applied to the HP read under the lock, in the same
         # transaction (it used to read it in one and write it in another).
         self.update_pin(pin_id, actor_id, hp_delta=int(delta))
-
-    def set_conditions(self, pin_id, conditions, actor_id):
-        conditions = clean_conditions(conditions)
-        self._change_conditions(pin_id, actor_id, lambda _con, _current: conditions)
 
     def _change_conditions(self, pin_id, actor_id, change):
         """Read the pin's conditions, apply ``change(con, current)`` and write
@@ -1696,13 +1969,17 @@ class BattleService:
             pin = self._locked_pin(con, pin_id)
             session = self._session(con, pin["session_id"])
             before = self._pins(con, pin["session_id"])
+            drop_events = []
+            if self._flags(pin).get("carrega"):
+                self._drop(con, session, pin, drop_events)
             con.execute("DELETE FROM battle_pins WHERE id=?", (int(pin_id),))
+            self._forget_pin(con, pin["session_id"], pin_id)
             con.execute("DELETE FROM battle_effects WHERE owner_pin_id=?", (int(pin_id),))
             con.execute(
                 "UPDATE battle_damage_requests SET status='EXPIRED', resolved_at=? "
                 "WHERE status='PENDING' AND (pin_id=? OR target_pin_id=?)", (_now(), int(pin_id), int(pin_id)),
             )
-            events = [] if pin["hidden"] else [f"{pin['name']} removed"]
+            events = drop_events + ([] if pin["hidden"] else [f"{pin['name']} removed"])
             if session.get("turn_pin_id") == pin["id"]:
                 following = None
                 if session["status"] == "BATTLE" and int(session["battle_round"] or 0) > 0:
@@ -1737,9 +2014,15 @@ class BattleService:
             sheet = self._sheet(con, pin["sheet_id"])
             data = ficha_data(sheet["data_json"]) if sheet else None
         if data is not None:
-            return movement_of(data)
-        value = pin.get("move_speed")
-        return max(0, min(MAX_MOVEMENT, int(DEFAULT_SPEED if value is None else value)))
+            speed = movement_of(data)
+        else:
+            value = pin.get("move_speed")
+            speed = max(0, min(MAX_MOVEMENT, int(DEFAULT_SPEED if value is None else value)))
+        carry = self._flags(pin).get("carrega")
+        if carry and speed > 0:
+            vigor = int(((data or {}).get("atributos") or {}).get("vigor") or 0)
+            speed = max(1, speed - carry_penalty(carry.get("modo"), vigor))
+        return speed
 
     def _mark_turn_origin(self, con, pin_id):
         """A pin's turn starts: remember where (dashed square on the map) and
@@ -1766,10 +2049,13 @@ class BattleService:
 
     def _reach(self, con, session, pin):
         """{cell: (cost, diagonal parity after)} the pin can walk to now."""
+        if self._flags(self._pin(con, pin["id"])).get("carregado_por"):
+            return {}                      # 10.23: carried: it can't walk (it used to light up its range)
         pins = []
         for other in self._pins(con, session["id"]):
             hp, max_hp, _data = self._live_hp(con, other)
-            pins.append({**other, "state": pin_state(hp, max_hp)})
+            pins.append({**other, "state": pin_state(hp, max_hp),
+                         "carried_by": self._flags(other).get("carregado_por")})
         blockers, occupied = movement_blockers(pins, pin)
         on_turn = session.get("turn_pin_id") == pin["id"]
         return reachable_cells(
@@ -1799,7 +2085,7 @@ class BattleService:
                     con.execute(
                         "UPDATE character_sheets SET data_json=?, version=version+1, updated_at=?, updated_by=? "
                         "WHERE id=?",
-                        (json.dumps(data, ensure_ascii=False), _now(), "APP:BATTLE", int(sheet["id"])),
+                        (_saved(data), _now(), "APP:BATTLE", int(sheet["id"])),
                     )
             con.execute("UPDATE battle_pins SET move_speed=? WHERE id=?", (speed, int(pin_id)))
             if pin.get("move_left") is not None:
@@ -1835,6 +2121,8 @@ class BattleService:
         return saved
 
     def _state_events(self, con, pin, before, after, events):
+        if after == "DEFEATED" and before != after and self._flags(self._pin(con, pin["id"])).get("carrega"):
+            self._drop(con, self._session(con, pin["session_id"]), self._pin(con, pin["id"]), events)
         if pin.get("_saved_note") and not pin.get("hidden"):
             events.append(pin.pop("_saved_note"))
         if before != after and not pin["hidden"]:
@@ -1871,7 +2159,7 @@ class BattleService:
                     con.execute(
                         "UPDATE character_sheets SET data_json=?, version=version+1, updated_at=?, updated_by=? "
                         "WHERE id=?",
-                        (json.dumps(data, ensure_ascii=False), _now(), "APP:BATTLE", int(pin["sheet_id"])),
+                        (_saved(data), _now(), "APP:BATTLE", int(pin["sheet_id"])),
                     )
                 fv_now, max_fv = data["forca_vontade_atual"], data["forca_vontade"]
             if not pin["hidden"] and pin["kind"] != "ENEMY":
@@ -1915,11 +2203,28 @@ class BattleService:
                 if picked["session_id"] != pin["session_id"]:
                     raise ValueError("That target is not on this map.")
                 aim = (int(picked["grid_x"]), int(picked["grid_y"]))
+            if not admin:
+                self._hands_busy(con, pin, data, key)
             if not admin and self._out_of_turn(session, pin):
                 # Not your turn: you can try it, the GM decides.
                 return self._request_action(con, session, pin, viewer, data, str(key), attack, aim, target_pin_id)
             if attack:
                 return self._ability_damage(con, session, pin, viewer, admin, data, str(key), attack, aim, sheet)
+            guessed = False
+            if target_pin_id is None and aim is not None:
+                # 10.22: a tile instead of someone (a guess): whoever stands there is the target.
+                x, y = int(aim[0]), int(aim[1])
+                if not (0 <= x < int(session["grid_cols"]) and 0 <= y < int(session["grid_rows"])):
+                    raise ValueError("That tile is outside the map.")
+                there = con.execute(
+                    "SELECT id FROM battle_pins WHERE session_id=? AND grid_x=? AND grid_y=? AND id<>? "
+                    "ORDER BY hidden, id LIMIT 1", (int(session["id"]), x, y, int(pin["id"]))).fetchone()
+                if there is None:
+                    reach = spec.get("alcance_max") if isinstance(spec, dict) else None
+                    if reach and not admin and max(abs(x - int(pin["grid_x"])), abs(y - int(pin["grid_y"]))) > int(reach):
+                        raise ValueError(f"Too far: it only reaches {int(reach)} block (an adjacent target).")
+                    return self._miss(con, session, pin, admin, data, str(key), sheet, (x, y))
+                target_pin_id, guessed = int(there["id"]), True
             if target_pin_id is None:
                 raise ValueError("Pick a target.")
             target = self._pin(con, target_pin_id)
@@ -1927,19 +2232,27 @@ class BattleService:
                 raise ValueError("That target is not on this map.")
             if target["id"] == pin["id"]:
                 raise ValueError("Pick someone else as the target.")
-            if not admin and (target["hidden"] or hidden_by_fog(fog_of(session), target)):
+            if not admin and not guessed and (target["hidden"] or hidden_by_fog(fog_of(session), target)):
                 raise ValueError("You can't see that target.")
+            if not admin and guessed:
+                target = {**target, "_shown": self._seen_name(session, target)}
+            self._check_reach(spec, pin, target, admin)
             spent = self._spend_action(con, session, pin, admin, self._action_kind(data, key))
             strike_id = f"{pin['id']}:{random.random():.12f}"            # (all the requests of this attack)
-            fv_cost, _fv_details = self._pay_fv(con, pin, sheet, data, key)
+            paid = self._pay_costs(con, pin, sheet, data, key)
+            fv_cost, cost_text = paid["FV"], paid["note"]
+            self._use_charge(con, session, pin, data, key)                # 10.23: an item's uses
+            backfire = self._self_hit(con, session, pin, data, key)       # 10.23: SEMPRE hits its user too
             label, expr, modo = dice_for(data, key)
             acerto = self._attack_roll(con, pin, data, key, expr)          # attack first...
             category = self._category(data, key)
             on_hit = self._die_condition(data, key)
             spec = self._damage_spec(key, expr, modo, single=True)
             roll_now = self._shared_roll(lambda: self._roll_damage(data, key, expr, modo, single=True))
-            result = {"label": label, "expr": expr, "modo": modo, "target": target["name"], "fv_cost": fv_cost,
-                      "acerto": acerto["total"] if acerto else None, "acerto_roll": acerto}
+            shown = target.get("_shown") or target["name"]
+            result = {"label": label, "expr": expr, "modo": modo, "target": shown, "fv_cost": fv_cost,
+                      "cost_text": cost_text, "vida_cost": paid["VIDA"],
+                      "acerto": acerto["total"] if acerto else None, "acerto_roll": acerto, "self_hit": backfire}
 
             def finish(**extra):
                 rolled = roll_now.rolled()
@@ -1947,9 +2260,9 @@ class BattleService:
                     text = self._acerto_text(acerto) + roll_text(pin["name"], label, expr, modo, *rolled)
                 else:
                     text = (self._acerto_text(acerto) + f"{pin['name']}: {label} ({expr}) — the damage is rolled "
-                            f"after {target['name']} reacts")
-                if fv_cost:
-                    text += f" (−{fv_cost} FV)"
+                            f"after {shown} reacts")
+                if cost_text:
+                    text += f" ({cost_text})"
                 return {**result, "details": list(rolled[0]) if rolled else [], "total": rolled[1] if rolled else None,
                         "damage_after_reaction": rolled is None, "text": text, **extra}
 
@@ -1972,10 +2285,10 @@ class BattleService:
                 rolled = roll_now.rolled()
                 secret = bool(acerto) and self._hides_hit(con, [target])
                 events = [] if pin["hidden"] else [
-                    f"{pin['name']} attacks {target['name']} with {label}"
+                    f"{pin['name']} attacks {shown} with {label}"
                     + (f": {rolled[1]}" if rolled else (f" (ACERTO {acerto['total']})" if acerto and not secret
                                                         else ""))
-                    + " (waiting for the GM)" + (f" // -{fv_cost} FV" if fv_cost else "")
+                    + " (waiting for the GM)" + (f" // {cost_text}" if cost_text else "")
                 ]
                 if secret and not pin["hidden"] and not (reaction and reaction.get("quem") == "JOGADOR"
                                                          and reaction.get("estado") == "AGUARDANDO"):
@@ -1986,7 +2299,7 @@ class BattleService:
             if acerto and self._player_reacts(con, session, pin, target):
                 # The GM's attack on a player: they react, then the DANO.
                 events = [] if pin["hidden"] else [
-                    f"{pin['name']} attacks {target['name']} with {label}" + (f" // -{fv_cost} FV" if fv_cost else "")]
+                    f"{pin['name']} attacks {target['name']} with {label}" + (f" // {cost_text}" if cost_text else "")]
                 self._strike(con, session, pin, target, label, expr, modo, spec, roll_now,
                              acerto, viewer["id"], events, category, condition=on_hit)
                 self._touch(con, session["id"], events)
@@ -2000,7 +2313,7 @@ class BattleService:
             events = ([] if pin["hidden"] else [
                 f"{pin['name']} hit {target['name']} with {label}"
                 + (f" (ACERTO {acerto['total']})" if acerto else "") + f": {_amount_text(landed)}"
-                + (f" // -{fv_cost} FV" if fv_cost else "")
+                + (f" // {cost_text}" if cost_text else "")
             ]) + events
             self._state_events(con, target, before, after, events)
             self._after_hit(con, pin, target, landed, on_hit, events)
@@ -2039,13 +2352,15 @@ class BattleService:
             tiles[f"{x},{y}"] = "WALL"
         return tiles
 
-    def _board(self, con, session, admin):
+    def _board(self, con, session, admin, everyone=False):
         """targeting.Board: walls + barriers and the pins that can be hit
-        (never hidden ones; players can't hit what the fog hides)."""
+        (never hidden ones; players can't hit what the fog hides). 10.22:
+        ``everyone`` (a shot actually fired) has them all: a guess at a tile
+        hits whoever really stands there."""
         fog = fog_of(session)
         pins = []
         for other in self._pins(con, session["id"]):
-            if other["hidden"] or (not admin and hidden_by_fog(fog, other)):
+            if not everyone and (other["hidden"] or (not admin and hidden_by_fog(fog, other))):
                 continue
             hp, max_hp, _data = self._live_hp(con, other)
             pins.append({**other, "state": pin_state(hp, max_hp)})
@@ -2053,29 +2368,36 @@ class BattleService:
                      tiles_of(session["tiles_json"]), pins, self._barrier_cells(con, session["id"]))
 
     def _ability_damage(self, con, session, pin, viewer, admin, data, key, attack, aim, sheet):
-        board = self._board(con, session, admin)
+        board = self._board(con, session, admin, everyone=not admin)   # (the GM's own shots: as before)
         shot = resolve((int(pin["grid_x"]), int(pin["grid_y"])), attack, aim, board,
-                       caster=pin, ignore_range=admin)
+                       caster=pin, ignore_range=admin, empty_ok=True)
         if not shot["ok"]:
             raise ValueError(shot["error"])
         targets = shot["hits"] if deals_damage_now(attack) else []
         lasting = effect_cells(shot, board)
+        here = (int(pin["grid_x"]), int(pin["grid_y"]))
+        inside = here in {tuple(cell) for cell in shot.get("area") or ()}
         if not targets and not lasting:
-            raise ValueError("Nobody is hit there.")
+            # 10.22: aimed at an empty tile (a guess): the action and the cost go, nothing is hit.
+            return self._miss(con, session, pin, admin, data, key, sheet, shot.get("impact") or aim, inside)
         spent = self._spend_action(con, session, pin, admin, self._action_kind(data, key))
         strike_id = f"{pin['id']}:{random.random():.12f}"
-        fv_cost, _fv_details = self._pay_fv(con, pin, sheet, data, key)
+        paid = self._pay_costs(con, pin, sheet, data, key)
+        fv_cost, cost_text = paid["FV"], paid["note"]
+        self._use_charge(con, session, pin, data, key)                     # 10.23: an item's uses
+        backfire = self._self_hit(con, session, pin, data, key, inside)    # 10.23: it can hit its user
         label, expr, modo = dice_for(data, key)
         events = []
         effect = None
         if lasting:
             effect = self._place_effect(con, session, pin, viewer, admin, label, expr, modo, attack, lasting, events)
-        base = {"label": label, "expr": expr, "modo": modo, "fv_cost": fv_cost, "area": True,
+        base = {"label": label, "expr": expr, "modo": modo, "fv_cost": fv_cost, "cost_text": cost_text,
+                "vida_cost": paid["VIDA"], "area": True, "self_hit": backfire,
                 "kind": attack["tipo"], "effect": effect,
                 "path": [list(cell) for cell in shot["path"]],
                 "cells": sorted(list(cell) for cell in shot["area"])}
         if not targets:
-            text = f"{pin['name']} places {label}" + (f" (−{fv_cost} FV)" if fv_cost else "")
+            text = f"{pin['name']} places {label}" + (f" ({cost_text})" if cost_text else "")
             self._touch(con, session["id"], events)
             return {**base, "details": [], "total": 0, "target": "", "targets": [], "text": text,
                     "pending": False, "placed": True, "state": None, "states": {}}
@@ -2090,9 +2412,11 @@ class BattleService:
         roll_now = self._shared_roll(lambda: self._roll_damage(data, key, expr, modo, single=single, area=area))
         category = self._category(data, key)
         names = [target["name"] for target in targets]
+        if not admin:
+            names = [self._seen_name(session, target) for target in targets]
         how = {"PROJETIL": "projectile", "LINHA": "beam", "CONE": "cone", "AREA": "area",
                "CORRENTE": "chain", "COLOCACAO": "placement"}[attack["tipo"]]
-        cost = f" // -{fv_cost} FV" if fv_cost else ""
+        cost = f" // {cost_text}" if cost_text else ""
 
         def finish(**extra):
             rolled = roll_now.rolled()
@@ -2101,8 +2425,8 @@ class BattleService:
             else:
                 text = (self._acerto_text(first_roll) + f"{pin['name']}: {label} ({expr}) — the damage is rolled "
                         "after the reaction")
-            if fv_cost:
-                text += f" (−{fv_cost} FV)"
+            if cost_text:
+                text += f" ({cost_text})"
             return {**base, "details": list(rolled[0]) if rolled else [], "total": rolled[1] if rolled else None,
                     "damage_after_reaction": rolled is None, "target": ", ".join(names), "targets": names,
                     "text": text, "acerto": first_roll["total"] if first_roll else None, "acerto_roll": first_roll,
@@ -2506,6 +2830,10 @@ class BattleService:
             if not target.get("hidden"):
                 events.append(f"{target['name']} is immune: no {name} (Imunidade Compartilhada)")
             return
+        if not healing and name in (self._gear(con, target).get("imune") or []):
+            if not target.get("hidden"):
+                events.append(f"{target['name']}'s gear keeps {name} out")     # 10.23.1: the gas mask
+            return
         attacker_perks = self._perks(con, dict(attacker))
         if name == POISON and rounds and attacker_perks.get("veneno_rodada"):
             rounds = int(rounds) + int(attacker_perks["veneno_rodada"])          # Contágio
@@ -2562,10 +2890,64 @@ class BattleService:
         screen: the ACERTO with this ficha's attributes and research, the DANO."""
         _label, dano, _modo = dice_for(data, key)
         info = attack_info(data, key)
-        bonus = rx.acerto_bonus(research_bonus(data), info["category"], info["ranged"])
+        bonus = rx.acerto_bonus(research_bonus(data), info["category"], info["ranged"]) + BattleService._gear_acerto(data)
         healing = str(dano).replace(" ", "").startswith("-")
-        return {"acerto": "" if healing else tidy_expr(info["expr"] + (f"+{bonus}" if bonus else "")), "dano": dano,
-                "categoria": info["category"], "cura": healing}
+        spec = ((data or {}).get("dados") or {}).get("custom", {}).get(str(key))
+        shown = info["expr"] + (f"+{bonus}" if bonus > 0 else str(bonus) if bonus < 0 else "")
+        info_out = {"acerto": "" if healing else tidy_expr(shown), "dano": dano,
+                    "categoria": info["category"], "cura": healing, "padrao": is_builtin(spec)}
+        if isinstance(spec, dict) and spec.get("si_mesmo"):
+            info_out["si_mesmo"] = spec["si_mesmo"]        # 10.23: it hits its user too
+        return info_out
+
+    def _use_charge(self, con, session, pin, data, key):
+        """10.23: the attack of an item with USES spends one (the last one
+        spends the item: it leaves the INVENTÁRIO and the ficha's dice)."""
+        spec = data["dados"]["custom"].get(str(key))
+        row_id = spec.get("item") if isinstance(spec, dict) else None
+        if not row_id:
+            return ""
+        try:
+            from .inventory import spend_item_use
+        except ImportError:
+            from inventory import spend_item_use
+        note = spend_item_use(con, row_id)
+        if note and not pin["hidden"]:
+            self._touch(con, session["id"], [f"{pin['name']}: {note}"])
+        return note
+
+    # --------------------------------------- 10.23: attacks that hit their user
+    def _self_hit(self, con, session, pin, data, key, inside=False):
+        """A die with ``si_mesmo`` (order.txt: unstable powers): SEMPRE hits
+        its user every time it is used; AREA when the user stands in its
+        area. Its DANO is rolled again for the user (a negative one heals),
+        with the usual reductions; the ON HIT condition too."""
+        spec = data["dados"]["custom"].get(str(key))
+        mode = spec.get("si_mesmo") if isinstance(spec, dict) else ""
+        if mode not in ("SEMPRE", "AREA") or (mode == "AREA" and not inside):
+            return None
+        me = self._pin(con, pin["id"])
+        label, expr, modo = dice_for(data, key)
+        hp, max_hp, _data = self._live_hp(con, me)
+        if pin_state(hp, max_hp) == "DEFEATED" and not self._healing(expr):
+            return None
+        details, total = self._roll_damage(data, key, expr, modo, single=True)
+        events = []
+        landed = self._adjust_hit(con, me, me, total, self._category(data, key), events)
+        hp, _max_hp, _target_data = self._live_hp(con, me)
+        before, after, _hp, _max = self._set_hp(con, me, hp - int(landed))
+        if int(landed) >= 0:
+            line = f"⚠ {me['name']} is caught by their own {label}: {_amount_text(landed)}"
+        else:
+            line = f"✚ {me['name']}'s {label} heals them too: {_amount_text(landed)}"
+        events = ([] if me["hidden"] else [line]) + events
+        self._state_events(con, me, before, after, events)
+        self._after_hit(con, me, me, landed, self._die_condition(data, key), events)
+        if not me["hidden"]:
+            self._event(con, session["id"], "DAMAGE", name=me["name"], target=me["name"], label=label, expr=expr,
+                        modo=modo, details=[str(d) for d in details], total=landed, state=after, acerto=None)
+        self._touch(con, session["id"], events)
+        return {"total": int(landed), "state": after, "text": line}
 
     # ------------------------------------------- the damage, after the reaction
     # The user's order: the attack rolls its ACERTO, the one attacked picks a
@@ -2641,8 +3023,8 @@ class BattleService:
         if data is None:
             return None
         info = attack_info(data, key)
-        bonus = rx.acerto_bonus(research_bonus(data), info["category"], info["ranged"])
-        expr = tidy_expr(info["expr"] + (f"+{bonus}" if bonus else ""))
+        bonus = rx.acerto_bonus(research_bonus(data), info["category"], info["ranged"]) + self._gear_acerto(data)
+        expr = tidy_expr(info["expr"] + (f"+{bonus}" if bonus > 0 else str(bonus) if bonus < 0 else ""))
         details, total = rolar_expr(expr, "quantitativo", self.rng)
         return {"expr": expr, "formula": info["acerto"], "details": [str(d) for d in details], "total": int(total),
                 "category": info["category"], "bonus": bonus}
@@ -2717,7 +3099,10 @@ class BattleService:
             return None
         if self._pin_on(con, session["id"], x, y, pin["id"]):
             return None
+        if self._flags(self._pin(con, pin["id"])).get("carregado_por"):
+            return None                                   # (10.22: it rides on its carrier)
         con.execute("UPDATE battle_pins SET grid_x=?, grid_y=?, updated_at=? WHERE id=?", (x, y, _now(), int(pin["id"])))
+        self._bring_along(con, session, self._pin(con, pin["id"]), [])
         if pin["kind"] == "PLAYER":
             self._reveal_around_players(con, session["id"])
         return x, y
@@ -2895,6 +3280,11 @@ class BattleService:
             if data is not None and data["dados"]["custom"]:
                 if counter_key is None or str(counter_key) not in data["dados"]["custom"]:
                     raise ValueError("Pick the attack you strike back with (one of your custom dice).")
+                if attacker is not None:
+                    reach = (data["dados"]["custom"][str(counter_key)] or {}).get("alcance_max")
+                    if reach and self._distance(target, dict(attacker)) > int(reach):
+                        raise ValueError(f"{counter_key} only reaches an adjacent attacker: strike back with "
+                                         "another attack.")
             elif data is None and counter_amount is None:
                 raise ValueError("Type the damage of the strike back.")
             elif data is not None:
@@ -2939,6 +3329,12 @@ class BattleService:
         won, final = rx.outcome(used, value["value"], acerto, total, attributes, perks)
         if steel:
             won, final = True, (max(1, total // 2) if total > 0 else total)
+        patient = used == rx.CONTRA and bool(perks.get("contra_paciente"))
+        if patient:
+            # The patient CONTRA (10.23: in Resposta Instantânea): it waits for the miss. A miss: no
+            # damage and the strike back always lands; a hit: the full blow, and
+            # the reaction isn't spent.
+            final = 0 if won else total
         if used == rx.CONTRA and won:
             if data is not None:
                 label, expr, modo = dice_for(data, counter_key)
@@ -2948,7 +3344,7 @@ class BattleService:
             else:
                 counter = {"label": "CONTRA-ATAQUE", "expr": "", "modo": "quantitativo", "details": [],
                            "total": max(0, int(counter_amount or 0))}
-        if choice != rx.NENHUMA:
+        if choice != rx.NENHUMA and not (patient and not won):
             con.execute("UPDATE battle_pins SET reactions_used=reactions_used+1 WHERE id=?", (int(target["id"]),))
         for key in boosts:
             self._record_perk_use(con, session, target, key, available[key]["name"], f"in a {rx.LABELS[choice]}")
@@ -2974,6 +3370,9 @@ class BattleService:
             text = f"{target['name']}: 🛡 Pele de Aço — no roll, the damage is halved"
         elif instinct:
             text = f"{target['name']}: {name} works without rolling (Reação Instintiva)"
+        elif patient:
+            text = (f"{target['name']}: patient {name} {value['value']} vs ACERTO {acerto} — "
+                    + ("the attack misses, no damage" if won else "the attack hits; the reaction isn't spent"))
         else:
             verdict = "works" if won else "fails"
             text = f"{target['name']}: {name} {value['value']} vs ACERTO {acerto} — {verdict}"
@@ -3031,7 +3430,12 @@ class BattleService:
         except (ValueError, TypeError, AttributeError):
             on_hit = None
         self._after_hit(con, dict(pin) if pin else None, target, amount, on_hit, events)
-        if not (pin and pin["hidden"]):
+        unseen = bool(target.get("hidden")) or hidden_by_fog(fog_of(session), target)
+        if unseen:
+            # 10.22: a player's guess at a tile hit someone hidden: the GM's lines, and one for everyone.
+            events = [line if line.startswith(GM_ONLY) else GM_ONLY + line for line in events]
+            events.append(f"{name}'s {request['label']} hits something unseen")
+        if not (pin and pin["hidden"]) and not unseen:
             self._event(con, session["id"], "DAMAGE", name=name, target=target["name"],
                         label=request["label"], expr=request["expr"], modo=request["modo"],
                         details=request["details"], total=amount, state=after,
@@ -4418,7 +4822,7 @@ class BattleService:
         data["forca_vontade_atual"] = max(0, int(value))  # may go over the max
         con.execute(
             "UPDATE character_sheets SET data_json=?, version=version+1, updated_at=?, updated_by=? WHERE id=?",
-            (json.dumps(data, ensure_ascii=False), _now(), "APP:BATTLE", int(sheet_id)),
+            (_saved(data), _now(), "APP:BATTLE", int(sheet_id)),
         )
         return data["forca_vontade_atual"]
 
@@ -4440,32 +4844,138 @@ class BattleService:
         if not pin["hidden"] and after != before:
             events.append(f"{pin['name']}: FV +{after - before} ({after}/{data['forca_vontade']})")
 
-    def _pay_fv(self, con, pin, sheet, data, key):
-        """A custom die with ``custo_fv``: roll / take the cost off the ficha's
-        FV before the damage roll. Returns (cost, details) or (0, [])."""
+    @staticmethod
+    def _gear_acerto(data):
+        """10.22: +ACERTO of the equipped items (a scope...), on every attack."""
+        try:
+            return int(equipped_bonus(data).get("acerto") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    @staticmethod
+    def _seen_name(session, target):
+        """A target's name as the players may read it: '?' for one they
+        can't see (a guess at a tile hit someone hidden)."""
+        return "?" if target["hidden"] or hidden_by_fog(fog_of(session), target) else target["name"]
+
+    def _miss(self, con, session, pin, admin, data, key, sheet, cell, inside=False):
+        """10.22: an attack at an empty tile: the action and the cost are
+        spent (it was fired), nothing is hit (but its user, 10.23)."""
+        self._spend_action(con, session, pin, admin, self._action_kind(data, key))
+        paid = self._pay_costs(con, pin, sheet, data, key)
+        self._use_charge(con, session, pin, data, key)
+        backfire = self._self_hit(con, session, pin, data, key, inside)
+        label, expr, modo = dice_for(data, key)
+        where = f"{int(cell[0])},{int(cell[1])}" if cell else "?"
+        text = f"{pin['name']} attacks the tile {where} with {label}: nothing there" + (
+            f" ({paid['note']})" if paid["note"] else "")
+        self._touch(con, session["id"], [] if pin["hidden"] else [text])
+        return {"label": label, "expr": expr, "modo": modo, "details": [], "total": 0, "target": f"tile {where}",
+                "targets": [], "text": text, "fv_cost": paid["FV"], "cost_text": paid["note"],
+                "vida_cost": paid["VIDA"], "missed": True, "pending": False, "state": None, "states": {},
+                "area": False, "placed": False, "effect": None, "self_hit": backfire}
+
+    def _hands_busy(self, con, pin, data, key):
+        """10.22: carrying someone in the arms (COLO): no weapon, no punch."""
+        carry = self._flags(self._pin(con, pin["id"])).get("carrega")
+        if not carry or carry.get("modo") != "COLO":
+            return
+        spec = data["dados"]["custom"].get(str(key))
+        if self._category(data, key) == "arma" or is_builtin(spec) or self._category(data, key) == "fisico" \
+                and not (isinstance(spec, dict) and spec.get("ataque")):
+            raise ValueError(f"{pin['name']}'s arms are full (carrying someone in front): use a power, or DROP "
+                             "them first.")
+
+    def _check_reach(self, spec, pin, target, admin):
+        """10.22: a die with a reach of its own (the standard punch: an
+        adjacent target) refuses a target farther away (the GM may)."""
+        reach = spec.get("alcance_max") if isinstance(spec, dict) else None
+        if reach and not admin and self._distance(pin, target) > int(reach):
+            raise ValueError(f"Too far: it only reaches {int(reach)} block (an adjacent target). Move closer.")
+
+    @staticmethod
+    def _first_use_cost(pin, spec):
+        """The item's first-use cost when it isn't paid in this battle yet ('')."""
+        if not isinstance(spec, dict) or not spec.get("custo_item"):
+            return ""
+        if str(spec.get("pago_em")) == str(pin.get("session_id")):
+            return ""
+        try:
+            return clean_fv_cost(spec["custo_item"])
+        except ValueError:
+            return ""
+
+    def _check_costs(self, data, key, who, pin=None):
+        """Refuse before anything is rolled when the ficha can't pay the
+        lowest the cost of ``key`` can come out as (10.22: VIDA too)."""
         spec = data["dados"]["custom"].get(str(key))
         cost_text = clean_fv_cost(spec.get("custo_fv")) if isinstance(spec, dict) else ""
+        first = self._first_use_cost(pin, spec) if pin else ""
+        cost_text = ", ".join(part for part in (cost_text, first) if part)
         if not cost_text:
-            return 0, []
-        if self._category(data, key) == "poder" and self._flags(self._pin(con, pin["id"])).get("poder_gratis"):
-            self._set_flag(con, pin, "poder_gratis", False)       # Eficiência de Poder: this one is free
-            return 0, ["Eficiência de Poder: free"]
-        have = int(data["forca_vontade_atual"])
-        lowest, _highest = fv_cost_range(cost_text, data["atributos"])
-        cheaper = int(research_bonus(data).get("custo_poder") or 0) if self._category(data, key) == "poder" else 0
-        if cheaper and lowest > 0:
-            lowest = max(1, lowest - cheaper)       # Redução de Desperdício / de Custo
-        if have < lowest:
+            return
+        lowest = cost_range(cost_text, data["atributos"])
+        if int(data["forca_vontade_atual"]) < lowest["FV"][0]:
+            raise ValueError(f"Not enough FV for {key}: it costs {cost_text} and {who} has "
+                             f"{int(data['forca_vontade_atual'])}.")
+        if lowest["VIDA"][0] and int(data["vida_atual"]) <= lowest["VIDA"][0]:
+            raise ValueError(f"Not enough VIDA for {key}: it costs {cost_text} and {who} has "
+                             f"{int(data['vida_atual'])} (paying it would knock them out).")
+
+    def _pay_costs(self, con, pin, sheet, data, key):
+        """A custom die with a cost (``custo_fv``): roll it and take it off the
+        ficha before the damage roll. 10.22: a cost may take VIDA too ('2d3
+        VIDA, 1d3 FV'). Returns {'FV', 'VIDA', 'details', 'note'} ('note':
+        '−2 VIDA, −3 FV', '' when free)."""
+        paid = {"FV": 0, "VIDA": 0, "details": [], "note": ""}
+        spec = data["dados"]["custom"].get(str(key))
+        cost_text = clean_fv_cost(spec.get("custo_fv")) if isinstance(spec, dict) else ""
+        first = self._first_use_cost(pin, spec)
+        if first:
+            # 10.22: an item's price for its first use in each battle (the Blood
+            # Revolver spikes its owner's hand), added to the die's own cost.
+            cost_text = ", ".join(part for part in (cost_text, first) if part)
+        if not cost_text:
+            return paid
+        power = self._category(data, key) == "poder"
+        free = power and self._flags(self._pin(con, pin["id"])).get("poder_gratis")
+        cheaper = int(research_bonus(data).get("custo_poder") or 0) if power else 0
+        lowest = cost_range(cost_text, data["atributos"])
+        fv_low = lowest["FV"][0]
+        if cheaper and fv_low > 0:
+            fv_low = max(1, fv_low - cheaper)       # Redução de Desperdício / de Custo
+        have, life = int(data["forca_vontade_atual"]), int(data["vida_atual"])
+        if not free and have < fv_low:
             raise ValueError(f"Not enough FV for {key}: it costs {cost_text} and {pin['name']} has {have}.")
-        details, cost = rolar_expr(cost_text, "quantitativo", self.rng, attributes=data["atributos"])
-        cost = max(0, int(cost))
-        if cheaper and cost > 0:
-            cost = max(1, cost - cheaper)
-        if cost > have:
-            raise ValueError(f"Not enough FV for {key}: the cost came out {cost} and {pin['name']} has {have}. "
+        if lowest["VIDA"][0] and life <= lowest["VIDA"][0]:
+            raise ValueError(f"Not enough VIDA for {key}: it costs {cost_text} and {pin['name']} has {life} "
+                             "(paying it would knock them out).")
+        rolled = roll_cost(cost_text, self.rng, data["atributos"])
+        fv = int(rolled["FV"])
+        if cheaper and fv > 0:
+            fv = max(1, fv - cheaper)
+        if free and fv:
+            self._set_flag(con, pin, "poder_gratis", False)       # Eficiência de Poder: no FV this time
+            paid["details"].append("Eficiência de Poder: no FV")
+            fv = 0
+        vida = int(rolled["VIDA"])
+        if fv > have:
+            raise ValueError(f"Not enough FV for {key}: the cost came out {fv} and {pin['name']} has {have}. "
                              "Nothing was spent.")
-        self._write_sheet_fv(con, sheet["id"], data, have - cost)
-        return cost, [str(d) for d in details]
+        if vida and vida >= life:
+            raise ValueError(f"Not enough VIDA for {key}: the cost came out {vida} and {pin['name']} has {life} "
+                             "(it would knock them out). Nothing was spent.")
+        if vida:
+            data["vida_atual"] = life - vida
+            con.execute("UPDATE battle_pins SET hp=?, updated_at=? WHERE id=?",
+                        (data["vida_atual"], _now(), int(pin["id"])))
+        if first:
+            spec["pago_em"] = int(pin["session_id"])            # (paid for this battle)
+        self._write_sheet_fv(con, sheet["id"], data, have - fv)
+        paid.update(FV=fv, VIDA=vida, note=cost_note({"FV": fv, "VIDA": vida},
+                                                     "1st use this battle" if first else ""))
+        paid["details"] += rolled["details"]
+        return paid
 
     def _end_turn(self, con, session, pin_id, events):
         """Turn ends: automatic saves roll, timed custom conditions lose a turn."""
@@ -4575,6 +5085,7 @@ class BattleService:
                                     (int(pin["sheet_id"]),)).fetchone()
                 if sheet:
                     radius += int(research_bonus(ficha_data(sheet["data_json"])).get("visao_nevoa") or 0)
+                    radius += max(0, int(equipped_bonus(ficha_data(sheet["data_json"])).get("visao") or 0))
             fog["revealed"] |= {f"{x},{y}" for x, y in vision_cells((int(pin["grid_x"]), int(pin["grid_y"])),
                                                                      cols, rows, tiles, radius)}
             through = 0
@@ -4749,8 +5260,7 @@ class BattleService:
                 "UPDATE battle_sessions SET status='BATTLE', battle_round=0, turn_pin_id=NULL, operation_id=? WHERE id=?",
                 (operation_id, int(session["id"])),
             )
-            con.execute("UPDATE battle_pins SET reactions_used=0, flags_json='{}' WHERE session_id=?",
-                        (int(session["id"]),))
+            self._clear_battle_flags(con, session["id"])
             self._event(
                 con, session_id, "START", title=session["title"],
                 waiting=[{"name": pin["name"], "mention": self._mention(con, pin)} for pin in waiting],
@@ -4871,6 +5381,7 @@ class BattleService:
             raise ValueError(f"{pin['name']} already rolled ({pin['initiative']}).")
         roll = self.rng.randint(1, 20)
         bonus = int(self._perks(con, pin).get("iniciativa") or 0)      # Reflexos Aprimorados
+        bonus += int(self._gear(con, pin).get("iniciativa") or 0)        # 10.23.1: an item (the radio)
         con.execute("UPDATE battle_pins SET roll=?, initiative=? WHERE id=?", (roll, roll + bonus, int(pin["id"])))
         events = [f"{pin['name']} rolled initiative: {roll}" + (f" +{bonus} = {roll + bonus}" if bonus else "")]
         self._event(con, session["id"], "INITIATIVE", name=pin["name"], roll=roll)
@@ -5036,9 +5547,10 @@ class BattleService:
             )
             con.execute(
                 "UPDATE battle_pins SET initiative=NULL, roll=NULL, turn_origin=NULL, move_left=NULL, move_diag=0, "
-                "reactions_used=0, flags_json='{}' WHERE session_id=?",
+                "reactions_used=0 WHERE session_id=?",
                 (int(session_id),),
             )
+            self._clear_battle_flags(con, session_id)      # 10.23: carrying / following stay
             BattleService._expire_requests(con, session_id)
             con.execute("DELETE FROM battle_effects WHERE session_id=?", (int(session_id),))
             for pin in self._pins(con, session_id):          # the perks' MARCADO / SUPRESSÃO end with it
@@ -5139,6 +5651,7 @@ class BattleService:
                 "UPDATE battle_sessions SET status='SETUP', turn_pin_id=NULL, battle_round=0, "
                 "version=version+1 WHERE id=?", (row["id"],),
             )
+            BattleService(None)._put_everyone_down(con, int(row["id"]))      # (a static method: no self here)
             con.execute("UPDATE battle_pins SET initiative=NULL, roll=NULL, turn_origin=NULL, move_left=NULL, "
                         "move_diag=0, reactions_used=0, flags_json='{}' WHERE session_id=?", (row["id"],))
             BattleService._expire_requests(con, row["id"])
@@ -5296,10 +5809,5 @@ class BattleService:
                     event["payload"] = _stored(event.pop("payload_json"), dict, {})
                     claimed.append(event)
             return claimed
-
-    def has_unposted_events(self):
-        with self.db.connect() as con:
-            return bool(con.execute("SELECT 1 FROM battle_events WHERE posted_at IS NULL LIMIT 1").fetchone())
-
 
 ATTRIBUTE_BUTTONS = tuple(ATTRIBUTE_LABELS.items())

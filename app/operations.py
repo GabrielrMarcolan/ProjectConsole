@@ -11,12 +11,10 @@ from datetime import datetime, timezone, timedelta
 if __package__:
     from .database import is_admin_role
     from .battle import BattleService
-    from .migrations import suggested_arsenal_price
     from .research import advance_research
 else:
     from database import is_admin_role
     from battle import BattleService
-    from migrations import suggested_arsenal_price
     from research import advance_research
 
 MAP_WIDTH = 1374
@@ -326,18 +324,23 @@ class OperationService:
 
     def arsenal_items(self, include_inactive=False):
         with self.db.connect() as con:
-            where = "" if include_inactive else "WHERE active=1"
+            where = "" if include_inactive else "WHERE a.active=1"
+            # 10.24: with its catalog item (what it does: attack, bonuses, slot).
             return con.execute(
-                f"""SELECT * FROM arsenal_items {where}
-                    ORDER BY CASE category WHEN 'UTILIDADES' THEN 1 WHEN 'COMBATE' THEN 2
-                             WHEN 'CONTROLE' THEN 3 ELSE 4 END, tier, name"""
+                f"""SELECT a.*, t.kind AS item_kind, t.slot AS item_slot, t.spec_json AS item_spec
+                    FROM arsenal_items a LEFT JOIN item_types t ON t.id=a.item_type_id {where}
+                    ORDER BY CASE a.category WHEN 'UTILIDADES' THEN 1 WHEN 'COMBATE' THEN 2
+                             WHEN 'CONTROLE' THEN 3 ELSE 4 END, a.tier, a.name"""
             ).fetchall()
 
     def save_arsenal_item(self, name, description, tier, required_grade, active,
                           resource_cost, data_cost, max_per_user, actor_id, item_id=None,
-                          category=None, icon=None, durability_ops=None):
+                          category=None, icon=None, durability_ops=None, uses=None, item_type_id=False):
         """``durability_ops``: operations the item lasts once acquired
-        (0 = forever; None keeps the item's current value)."""
+        (0 = forever; None keeps the item's current value). 10.23: ``uses``
+        (uses of each copy in the INVENTÁRIO; 0 = no limit) and
+        ``item_type_id`` (the catalog item it is in the INVENTÁRIO: its attack
+        and bonuses; None = made for it; False = keep) — None keeps both."""
         name, description = str(name).strip(), str(description).strip()
         icon = str(icon or "").strip().lower()[:20]
         category = str(category or "UTILIDADES").strip().upper()
@@ -356,8 +359,39 @@ class OperationService:
             durability_ops = int(durability_ops)
             if not 0 <= durability_ops <= 99:
                 raise ValueError("Durability must be 0 (forever) to 99 operations.")
+        if uses is not None:
+            uses = int(uses)
+            if not 0 <= uses <= 99:
+                raise ValueError("Uses must be 0 (no limit) to 99.")
         with self.db.connect() as con:
             self._admin(con, actor_id)
+            if item_type_id not in (False, None) and not con.execute(
+                    "SELECT 1 FROM item_types WHERE id=?", (int(item_type_id),)).fetchone():
+                raise ValueError("That catalog item is gone: pick another (or none).")
+            before = con.execute("SELECT item_type_id FROM arsenal_items WHERE id=?",
+                                 (int(item_id),)).fetchone() if item_id else None
+            old_type = before["item_type_id"] if before else None
+            new_id = self._save_arsenal_row(con, item_id, name, description, tier, required_grade, active,
+                                            resource_cost, data_cost, max_per_user, actor_id, category, icon,
+                                            durability_ops)
+            if uses is not None:
+                con.execute("UPDATE arsenal_items SET uses=? WHERE id=?", (uses, new_id))
+            if item_type_id is not False:
+                con.execute("UPDATE arsenal_items SET item_type_id=? WHERE id=?",
+                            (int(item_type_id) if item_type_id is not None else None, new_id))
+            # 10.23.1: every ARSENAL item is a catalog item too (made / kept in line).
+            row = con.execute("SELECT * FROM arsenal_items WHERE id=?", (int(new_id),)).fetchone()
+            linked = _sync_catalog(con, dict(row), strict=True)
+            if old_type and int(old_type) != int(linked["id"]):
+                _resync(con, old_type)                    # (the one it shared that catalog item with)
+            return new_id
+
+    def _save_arsenal_row(self, con, item_id, name, description, tier, required_grade, active, resource_cost,
+                          data_cost, max_per_user, actor_id, category, icon, durability_ops):
+        if True:
+            if item_id and not con.execute("SELECT 1 FROM arsenal_items WHERE id=?", (int(item_id),)).fetchone():
+                # (deleted meanwhile, e.g. from another GM window: it used to crash on the save)
+                raise ValueError("That arsenal item was deleted meanwhile: REFRESH and make it again.")
             if item_id:
                 duplicate = con.execute(
                     "SELECT 1 FROM arsenal_items WHERE LOWER(name)=LOWER(?) AND id<>?",
@@ -371,15 +405,10 @@ class OperationService:
                 )
                 if durability_ops is not None:
                     con.execute("UPDATE arsenal_items SET durability_ops=? WHERE id=?", (durability_ops, int(item_id)))
-                    # Forever now = held copies stop wearing out; a new limit
-                    # starts counting for copies that had none.
-                    if durability_ops == 0:
-                        con.execute("UPDATE user_loadout SET ops_left=NULL WHERE item_id=?", (int(item_id),))
-                    else:
-                        con.execute(
-                            "UPDATE user_loadout SET ops_left=? WHERE item_id=? AND (ops_left IS NULL OR ops_left>?)",
-                            (durability_ops, int(item_id), durability_ops),
-                        )
+                    # Forever now = bought copies stop wearing out; a new limit
+                    # starts counting for copies that had none (10.24: in the
+                    # fichas and the STORAGES).
+                    _inv("_follow_duration")(con, int(item_id), durability_ops)
                 return int(item_id)
             if con.execute(
                 "SELECT 1 FROM arsenal_items WHERE LOWER(name)=LOWER(?)", (name,)
@@ -413,30 +442,30 @@ class OperationService:
             ).fetchone()
             if not item:
                 raise ValueError("Arsenal item not found.")
-            loadout_count = con.execute(
-                "SELECT COUNT(*) FROM user_loadout WHERE item_id=?", (item_id,)
-            ).fetchone()[0]
             preset_count = con.execute(
                 "SELECT COUNT(*) FROM user_loadout_presets WHERE item_id=?",
                 (item_id,),
             ).fetchone()[0]
-            if loadout_count or preset_count:
+            if preset_count:
                 raise ValueError(
-                    "This item is present in operator loadouts or saved presets. "
+                    "This item is in saved standard loadouts. "
                     "Deactivate it instead to preserve those records."
                 )
+            # 10.24: carts drop it; bought copies stay (as ordinary items of the catalog).
+            con.execute("DELETE FROM user_loadout WHERE item_id=?", (item_id,))
+            for table in ("sheet_items", "storage_items"):
+                con.execute(f"UPDATE {table} SET arsenal_item_id=NULL WHERE arsenal_item_id=?", (item_id,))
+            linked = con.execute("SELECT item_type_id FROM arsenal_items WHERE id=?", (item_id,)).fetchone()
             con.execute("DELETE FROM arsenal_items WHERE id=?", (item_id,))
-
-    def set_arsenal_tier_limit(self, tier, max_items, actor_id):
-        tier, max_items = int(tier), int(max_items)
-        if tier not in range(1, 6) or max_items < 0 or max_items > 50:
-            raise ValueError("Tier must be I–V and its loadout limit must be 0–50.")
-        with self.db.connect() as con:
-            self._admin(con, actor_id)
-            con.execute(
-                "INSERT INTO arsenal_tier_limits(tier,max_items,updated_by,updated_at) VALUES(?,?,?,?) ON CONFLICT(tier) DO UPDATE SET max_items=excluded.max_items,updated_by=excluded.updated_by,updated_at=excluded.updated_at",
-                (tier, max_items, int(actor_id), now_iso()),
-            )
+            # 10.23.1: its catalog item goes too, unless a ficha has it or another arsenal item uses it.
+            type_id = linked["item_type_id"] if linked else None
+            still_used = type_id and any(
+                con.execute(f"SELECT 1 FROM {table} WHERE item_type_id=? LIMIT 1", (int(type_id),)).fetchone()
+                for table in ("sheet_items", "storage_items", "arsenal_items"))
+            if type_id and not still_used:
+                con.execute("DELETE FROM item_types WHERE id=?", (int(type_id),))
+            elif type_id:
+                _resync(con, type_id)
 
     def arsenal_tier_limits(self):
         with self.db.connect() as con:
@@ -500,12 +529,6 @@ class OperationService:
                 (credit_grade, tier, max_items, int(actor_id), now_iso()),
             )
 
-    def grade_limits(self, grade):
-        """{tier: max items held at once} for a credit grade; a tier that is
-        not listed has no limit."""
-        with self.db.connect() as con:
-            return self._grade_caps(con, grade)
-
     @staticmethod
     def _grade_caps(con, grade):
         return {
@@ -517,7 +540,9 @@ class OperationService:
 
     @staticmethod
     def _tier_usage(con, user_id):
-        usage = {}
+        """{tier: items}: what the operator carries (ARSENAL items in their
+        fichas, 10.24) plus what is in the cart. The STORAGE doesn't count."""
+        usage = dict(_inv("owned_arsenal_tiers")(con, user_id))
         for row in con.execute(
             "SELECT i.tier,l.quantity FROM user_loadout l JOIN arsenal_items i ON i.id=l.item_id WHERE l.user_id=?",
             (int(user_id),),
@@ -547,15 +572,116 @@ class OperationService:
         return f"RAMIFICAÇÃO {_ROMAN.get(tier, tier)} FULL ({held}/{cap} FOR {grade})"
 
     def user_loadout(self, user_id):
+        """10.24: the CART (the loadout being put together: free until BUY)."""
         with self.db.connect() as con:
             return con.execute(
                 """SELECT i.id,i.name,i.description,i.tier,i.required_grade,i.resource_cost,i.data_cost,
-                          i.category,i.icon,i.durability_ops,l.quantity,l.ops_left
+                          i.category,i.icon,i.durability_ops,i.uses,i.item_type_id,i.active,l.quantity
                    FROM user_loadout l JOIN arsenal_items i ON i.id=l.item_id
                    WHERE l.user_id=? ORDER BY i.category,i.tier,i.name""", (int(user_id),)
             ).fetchall()
 
+    cart = user_loadout
+
+    @staticmethod
+    def cart_total(rows):
+        """(RESOURCES, DATA) for cart / standard loadout rows (price × quantity)."""
+        rows = [dict(row) for row in rows]
+        resources = sum(int(row.get("resource_cost") or 0) * int(row.get("quantity") or 0) for row in rows)
+        data = sum(int(row.get("data_cost") or 0) * int(row.get("quantity") or 0) for row in rows)
+        return resources, data
+
+    def clear_cart(self, user_id):
+        with self.db.connect() as con:
+            con.execute("DELETE FROM user_loadout WHERE user_id=?", (int(user_id),))
+
+    def buy_cart(self, user_id, sheet_id=None):
+        """💳 BUY: pays the cart's TOTAL, puts every item in a ficha's
+        INVENTÁRIO (``sheet_id``; None = the main ficha ★; 0 = the STORAGE)
+        and empties the cart. Returns {items, resources, data, where}."""
+        try:
+            from .inventory import _account_fichas, _life, main_ficha, put_in_storage, put_units, sync_arsenal_item
+        except ImportError:
+            from inventory import _account_fichas, _life, main_ficha, put_in_storage, put_units, sync_arsenal_item
+        with self.db.connect() as con:
+            self.db.lock_user_economy(con, user_id)
+            user = con.execute("SELECT credit_grade,active,display_name FROM users WHERE id=?",
+                               (int(user_id),)).fetchone()
+            if not user or not user["active"]:
+                raise ValueError("The operator is unavailable.")
+            cart = [dict(row) for row in con.execute(
+                "SELECT i.*, l.quantity AS wanted FROM user_loadout l JOIN arsenal_items i ON i.id=l.item_id "
+                "WHERE l.user_id=? ORDER BY i.category, i.tier, i.name", (int(user_id),)).fetchall()]
+            if not cart:
+                raise ValueError("The cart is empty: ADD items from the arsenal first.")
+            grade = str(user["credit_grade"]).upper()
+            requirements = self.arsenal_tier_grade_requirements()
+            for item in cart:
+                if not item["active"]:
+                    raise ValueError(f"{item['name']} is no longer sold: REMOVE it from the cart.")
+                required = self.required_grade_for(item, requirements)
+                if self._grade_index(grade) < self._grade_index(required):
+                    raise PermissionError(f"{item['name']} requires credit grade {required}: REMOVE it.")
+            caps, used = self._grade_caps(con, grade), self._tier_usage(con, user_id)
+            for tier, cap in caps.items():
+                if used.get(tier, 0) > cap:
+                    raise PermissionError(f"{_branch_name(tier)}: {grade} carries at most {cap} "
+                                          f"({used.get(tier, 0)} with the cart). REMOVE some first.")
+            if sheet_id is None:
+                target = main_ficha(con, user_id)
+            elif int(sheet_id) == 0:
+                target = None
+            else:
+                if int(sheet_id) not in _account_fichas(con, user_id):
+                    raise PermissionError("Buy for one of your own fichas.")
+                row = con.execute("SELECT id, name FROM character_sheets WHERE id=?", (int(sheet_id),)).fetchone()
+                target = {"id": int(row["id"]), "name": row["name"]}
+            resources = sum(int(item["resource_cost"] or 0) * int(item["wanted"]) for item in cart)
+            data = sum(int(item["data_cost"] or 0) * int(item["wanted"]) for item in cart)
+            con.execute("INSERT INTO user_economy(user_id,updated_at) VALUES(?,?) ON CONFLICT(user_id) DO NOTHING",
+                        (int(user_id), now_iso()))
+            balances = con.execute("SELECT resources_balance,data_balance FROM user_economy WHERE user_id=?",
+                                   (int(user_id),)).fetchone()
+            if int(balances["resources_balance"]) < resources or int(balances["data_balance"]) < data:
+                raise ValueError(f"The cart costs RESOURCES {resources} · DATA {data}; you have RESOURCES "
+                                 f"{balances['resources_balance']} · DATA {balances['data_balance']}. "
+                                 "REMOVE something.")
+            con.execute("UPDATE user_economy SET resources_balance=resources_balance-?,data_balance=data_balance-?,"
+                        "updated_at=? WHERE user_id=?", (resources, data, now_iso(), int(user_id)))
+            names = []
+            for item in cart:
+                kind = sync_arsenal_item(con, item)
+                uses, duration = _life(kind["spec_json"])
+                uses = int(item.get("uses") or 0) or uses
+                ops = int(item.get("durability_ops") or 0) or duration
+                if target is None:
+                    put_in_storage(con, int(user_id), kind["id"], int(item["wanted"]), uses, ops, item["id"], "{}",
+                                   int(user_id))
+                else:
+                    put_units(con, target["id"], kind, int(item["wanted"]), uses, ops, item["id"], "ARSENAL")
+                names.append(item["name"] + (f" ×{item['wanted']}" if int(item["wanted"]) > 1 else ""))
+            reason = ("Arsenal: " + ", ".join(names))[:300]
+            for currency, amount in (("RESOURCES", -resources), ("DATA", -data)):
+                if amount:
+                    con.execute("INSERT INTO economy_ledger(user_id,currency,amount,reason,created_at) "
+                                "VALUES(?,?,?,?,?)", (int(user_id), currency, amount, reason, now_iso()))
+            con.execute("DELETE FROM user_loadout WHERE user_id=?", (int(user_id),))
+            if target is not None:
+                try:
+                    from .inventory import sync_sheet_items
+                except ImportError:
+                    from inventory import sync_sheet_items
+                sync_sheet_items(con, target["id"], "APP:ITEMS")
+            where = f"{target['name']}'s INVENTÁRIO" if target else "your STORAGE"
+            con.execute("INSERT INTO user_notifications(user_id,title,body,category,created_at) VALUES(?,?,?,?,?)",
+                        (int(user_id), "Arsenal purchase", (f"Into {where}: " + ", ".join(names))[:1000],
+                         "ARSENAL", now_iso()))
+            return {"items": names, "resources": resources, "data": data, "where": where,
+                    "sheet": target["name"] if target else None}
+
     def acquire_arsenal_item(self, user_id, item_id):
+        """🛒 ADD one to the cart (10.24: free; BUY pays). The grade and its
+        tier limits are checked now so the cart never holds what can't be bought."""
         with self.db.connect() as con:
             self.db.lock_user_economy(con, user_id)
             user = con.execute("SELECT credit_grade,active FROM users WHERE id=?", (int(user_id),)).fetchone()
@@ -570,27 +696,24 @@ class OperationService:
                 item["tier"], grade, self._grade_caps(con, grade), self._tier_usage(con, user_id)
             )
             if reason:
-                raise PermissionError(f"{item['name']}: {reason}. Remove an item of that tier first.")
-            con.execute("INSERT INTO user_economy(user_id,updated_at) VALUES(?,?) ON CONFLICT(user_id) DO NOTHING", (int(user_id), now_iso()))
-            balances = con.execute("SELECT resources_balance,data_balance FROM user_economy WHERE user_id=?", (int(user_id),)).fetchone()
-            rc, dc = int(item["resource_cost"]), int(item["data_cost"])
-            if int(balances["resources_balance"]) < rc or int(balances["data_balance"]) < dc:
-                raise ValueError("Insufficient Resources or Data for this item.")
-            con.execute("UPDATE user_economy SET resources_balance=resources_balance-?,data_balance=data_balance-?,updated_at=? WHERE user_id=?", (rc, dc, now_iso(), int(user_id)))
-            ops = int(item["durability_ops"] or 0) or None
+                raise PermissionError(f"{item['name']}: {reason}. Remove an item of that tier first "
+                                      "(from the cart, or put one you carry in the STORAGE).")
+            held = con.execute("SELECT quantity FROM user_loadout WHERE user_id=? AND item_id=?",
+                               (int(user_id), int(item_id))).fetchone()
+            if held and int(held["quantity"]) >= 99:
+                raise ValueError("99 of one item in the cart is the most.")
             con.execute(
-                "INSERT INTO user_loadout(user_id,item_id,quantity,updated_at,ops_left) VALUES(?,?,1,?,?) "
+                "INSERT INTO user_loadout(user_id,item_id,quantity,updated_at) VALUES(?,?,1,?) "
                 "ON CONFLICT(user_id,item_id) DO UPDATE SET quantity=user_loadout.quantity+1,"
-                "updated_at=excluded.updated_at,ops_left=COALESCE(user_loadout.ops_left,excluded.ops_left)",
-                (int(user_id), int(item_id), now_iso(), ops),
+                "updated_at=excluded.updated_at",
+                (int(user_id), int(item_id), now_iso()),
             )
-            for currency, amount in (("RESOURCES", -rc), ("DATA", -dc)):
-                if amount:
-                    con.execute("INSERT INTO economy_ledger(user_id,currency,amount,reason,created_at) VALUES(?,?,?,?,?)", (int(user_id), currency, amount, f"Arsenal acquisition: {item['name']}", now_iso()))
-            con.execute("INSERT INTO user_notifications(user_id,title,body,category,created_at) VALUES(?,?,?,?,?)", (int(user_id), "Arsenal acquisition complete", f"Added {item['name']} to your loadout.", "ARSENAL", now_iso()))
             return True
 
+    add_to_cart = acquire_arsenal_item
+
     def release_arsenal_item(self, user_id, item_id):
+        """REMOVE one from the cart (free: nothing was paid)."""
         with self.db.connect() as con:
             row = con.execute("SELECT quantity FROM user_loadout WHERE user_id=? AND item_id=?", (int(user_id), int(item_id))).fetchone()
             if not row:
@@ -600,7 +723,8 @@ class OperationService:
             else:
                 con.execute("UPDATE user_loadout SET quantity=quantity-1,updated_at=? WHERE user_id=? AND item_id=?", (now_iso(), int(user_id), int(item_id)))
             return True
-            return True
+
+    remove_from_cart = release_arsenal_item
 
     def create_notification(self, user_id, title, body="", category="GENERAL"):
         with self.db.connect() as con:
@@ -1150,10 +1274,11 @@ class OperationService:
             ).fetchall()
 
     def save_standard_loadout(self, user_id):
+        """The cart becomes the standard loadout (10.24: nothing is bought)."""
         with self.db.connect() as con:
             rows = con.execute("SELECT item_id,quantity FROM user_loadout WHERE user_id=?", (int(user_id),)).fetchall()
             if not rows:
-                raise ValueError("Acquire at least one Arsenal item before saving a standard loadout.")
+                raise ValueError("Put the items in the cart first: SAVE keeps the cart as your standard loadout.")
             con.execute("DELETE FROM user_loadout_presets WHERE user_id=?", (int(user_id),))
             for row in rows:
                 con.execute(
@@ -1165,55 +1290,42 @@ class OperationService:
     def standard_loadout(self, user_id):
         with self.db.connect() as con:
             return con.execute(
-                """SELECT i.id,i.name,i.tier,p.quantity FROM user_loadout_presets p
+                """SELECT i.id,i.name,i.tier,i.resource_cost,i.data_cost,i.active,p.quantity
+                   FROM user_loadout_presets p
                    JOIN arsenal_items i ON i.id=p.item_id WHERE p.user_id=? ORDER BY i.tier,i.name""",
                 (int(user_id),),
             ).fetchall()
 
     def apply_standard_loadout(self, user_id):
+        """The standard loadout into the cart (free): what you're missing of
+        it (what your fichas already carry and what is in the cart already
+        count; the cart keeps what it had). Returns {added, owned, skipped}:
+        BUY pays for it."""
         with self.db.connect() as con:
             preset = con.execute(
                 "SELECT item_id,quantity FROM user_loadout_presets WHERE user_id=?", (int(user_id),)
             ).fetchall()
             if not preset:
                 raise ValueError("No standard loadout has been saved yet.")
-            # Re-equipping must not bring back items the GM has since
-            # deactivated or that the operator's grade no longer allows.
-            user = con.execute("SELECT credit_grade FROM users WHERE id=?", (int(user_id),)).fetchone()
-            grade = str(user["credit_grade"] if user else "RECRUTA").upper()
-            requirements = self.arsenal_tier_grade_requirements()
-            allowed = []
-            for row in preset:
-                item = con.execute(
-                    "SELECT tier,active FROM arsenal_items WHERE id=?", (int(row["item_id"]),)
-                ).fetchone()
-                if not item or not item["active"]:
-                    continue
-                required = requirements.get(int(item["tier"]), "RECRUTA")
-                if grade in self.CREDIT_GRADES and required in self.CREDIT_GRADES and (
-                    self.CREDIT_GRADES.index(grade) < self.CREDIT_GRADES.index(required)
-                ):
-                    continue
-                allowed.append(row)
-            if not allowed:
-                raise ValueError("None of the standard loadout items are available anymore.")
-        # Items wear out now (durability), so re-equipping can't hand them
-        # out for free: what you still hold stays, what's missing is bought
-        # like ACQUIRE (cost, grade, tier limits).
-        held = {int(row["id"]): int(row["quantity"]) for row in self.user_loadout(user_id)}
-        bought, skipped = 0, []
-        for row in allowed:
-            missing = int(row["quantity"]) - held.get(int(row["item_id"]), 0)
+            owned = _inv("owned_arsenal_counts")(con, user_id)
+            in_cart = {int(r["item_id"]): int(r["quantity"]) for r in con.execute(
+                "SELECT item_id, quantity FROM user_loadout WHERE user_id=?", (int(user_id),)).fetchall()}
+        added, already, skipped = 0, 0, []
+        for row in preset:
+            have = owned.get(int(row["item_id"]), 0) + in_cart.get(int(row["item_id"]), 0)
+            missing = int(row["quantity"]) - have
+            already += min(int(row["quantity"]), have)
             for _copy in range(max(0, missing)):
                 try:
+                    # Same checks as ADD: deactivated items, the grade, its tier limits.
                     self.acquire_arsenal_item(user_id, int(row["item_id"]))
-                    bought += 1
+                    added += 1
                 except (ValueError, PermissionError) as exc:
                     skipped.append(str(exc))
                     break
-        if not bought and skipped:
+        if not added and skipped:
             raise ValueError(skipped[0])
-        return bought
+        return {"added": added, "owned": already, "skipped": skipped}
 
     def create_plot(self, name, points, actor_id):
         name = str(name).strip()
@@ -1364,6 +1476,25 @@ class OperationService:
                         (int(user_id), float(time.time())))
             return True
 
+    def heartbeat(self, user_id, stale_after=15):
+        """10.24.1: the window's 5 s heartbeat in ONE transaction (it was three: mark online, read the
+        account, list who's online — each a commit / round trip to the server).
+        Returns (online user ids, the account as get_user gives it, or {} when it's gone)."""
+        cutoff = float(time.time()) - max(15, int(stale_after))
+        with self.db.connect() as con:
+            account = con.execute(
+                """SELECT id,username,display_name,rank,credit_grade,division,
+                          clearance,role,active,discord_id
+                   FROM users WHERE id=?""", (int(user_id),)).fetchone()
+            account = dict(account) if account else {}
+            if account.get("active"):
+                con.execute("INSERT INTO user_presence(user_id,last_seen) VALUES(?,?) ON CONFLICT(user_id) "
+                            "DO UPDATE SET last_seen=excluded.last_seen", (int(user_id), float(time.time())))
+            online = {int(row["user_id"]) for row in con.execute(
+                "SELECT p.user_id FROM user_presence p JOIN users u ON u.id=p.user_id WHERE u.active=1 AND p.last_seen>=?",
+                (cutoff,)).fetchall()}
+            return online, account
+
     def online_user_ids(self, stale_after=120):
         cutoff = float(time.time()) - max(15, int(stale_after))
         with self.db.connect() as con:
@@ -1389,12 +1520,6 @@ class OperationService:
                    GROUP BY s.id ORDER BY s.name""",
                 (int(user_id) if user_id is not None else -1,),
             ).fetchall()
-
-    def squad_members(self, squad_id):
-        with self.db.connect() as con:
-            return con.execute("""SELECT u.id,u.display_name,u.username,u.active
-                FROM operation_squad_members m JOIN users u ON u.id=m.user_id
-                WHERE m.squad_id=? AND u.active=1 ORDER BY u.display_name""", (int(squad_id),)).fetchall()
 
     def create_squad(self, name, creator_id, member_ids, leader_id):
         name, creator_id, leader_id = str(name).strip(), int(creator_id), int(leader_id)
@@ -1977,9 +2102,6 @@ class OperationService:
                 (int(conversation_id), int(user_id), int(last_message), now_iso()),
             )
             return int(last_message)
-
-    def unread_message_summary(self, user_id):
-        return self.conversation_unread_summaries(user_id)
 
     def conversation_members(self, conversation_id, viewer_id):
         """Return roster details only when the requesting user belongs to the channel."""
@@ -2757,36 +2879,12 @@ class OperationService:
     @staticmethod
     def _wear_loadouts(con, operation_id):
         """Everyone who took part in the operation used their kit once: items
-        with a durability lose one operation; at 0 one copy breaks."""
+        with a durability lose one operation; at 0 one copy breaks. 10.24:
+        that is the fichas' INVENTÁRIO (bought ARSENAL items are in it)."""
         attendees = [int(row["user_id"]) for row in con.execute(
             "SELECT user_id FROM operation_attendees WHERE operation_id=?", (int(operation_id),)
         ).fetchall()]
-        for user_id in attendees:
-            broken = []
-            for row in con.execute(
-                """SELECT l.item_id,l.quantity,l.ops_left,i.name,i.durability_ops
-                   FROM user_loadout l JOIN arsenal_items i ON i.id=l.item_id
-                   WHERE l.user_id=? AND l.ops_left IS NOT NULL""", (user_id,),
-            ).fetchall():
-                left = int(row["ops_left"]) - 1
-                if left > 0:
-                    con.execute("UPDATE user_loadout SET ops_left=?,updated_at=? WHERE user_id=? AND item_id=?",
-                                (left, now_iso(), user_id, int(row["item_id"])))
-                    continue
-                broken.append(row["name"])
-                if int(row["quantity"]) > 1:
-                    con.execute(
-                        "UPDATE user_loadout SET quantity=quantity-1,ops_left=?,updated_at=? WHERE user_id=? AND item_id=?",
-                        (int(row["durability_ops"] or 0) or None, now_iso(), user_id, int(row["item_id"])),
-                    )
-                else:
-                    con.execute("DELETE FROM user_loadout WHERE user_id=? AND item_id=?", (user_id, int(row["item_id"])))
-            if broken:
-                con.execute(
-                    "INSERT INTO user_notifications(user_id,title,body,category,created_at) VALUES(?,?,?,?,?)",
-                    (user_id, "Arsenal items worn out",
-                     ("Used up in the last operation: " + ", ".join(broken))[:1000], "ARSENAL", now_iso()),
-                )
+        _inv("wear_items")(con, attendees)
 
     def point_balances(self, viewer_id=None):
         """List player BP while keeping MOON hidden except to the MOON operator."""
@@ -3023,7 +3121,6 @@ class OperationService:
 
     def recon(self, plot_id, user_id, manual=False, npc_id=None):
         action = "MANUAL_RECON" if manual else "AUTO_RECON"
-        cost_key = "manual_recon_cost" if manual else "auto_recon_cost"
         with self.db.connect() as con:
             npc = None
             if npc_id is None:
@@ -3104,7 +3201,6 @@ class OperationService:
                 if manual:
                     raise ValueError("There is no separate manual mission assigned for this operation. Ask the administrator to select one or make another mission available in the Mission Bank.")
                 raise ValueError("No active mission is registered on this plot. Use RECON // GOVERNMENT or RECON // ENEMY ORG for faction-wide reconnaissance.")
-            settings = self._settings(con)
             if mission:
                 update = con.execute(
                     """UPDATE map_missions SET recon_count=recon_count+1
@@ -3175,7 +3271,6 @@ class OperationService:
             if set(plot_ids) <= known:
                 # It used to charge 1 BP again for revealing nothing new.
                 raise ValueError(f"Every {faction.lower()} plot is already revealed this operation.")
-            settings = self._settings(con)
             cost = 1  # Faction-wide recon is one action and costs one BP.
             details = f"faction={faction}; plots_revealed={len(plot_ids)}"
             # The action ledger requires a plot reference, so anchor the single cost to
@@ -3487,3 +3582,33 @@ class OperationService:
                    ORDER BY a.id DESC LIMIT ?""",
                 (int(limit),),
             ).fetchall()
+
+
+def _inv(name):
+    """A function of inventory.py (imported late: it imports this module's neighbours)."""
+    try:
+        from . import inventory
+    except ImportError:
+        import inventory
+    return getattr(inventory, name)
+
+
+def _branch_name(tier):
+    return f"RAMIFICAÇÃO {_ROMAN.get(int(tier), tier)}"
+
+
+def _sync_catalog(con, arsenal, strict=False):
+    """10.23.1: the ARSENAL item -> its catalog item (inventory.sync_arsenal_item)."""
+    try:
+        from .inventory import sync_arsenal_item
+    except ImportError:
+        from inventory import sync_arsenal_item
+    return sync_arsenal_item(con, arsenal, strict=strict)
+
+
+def _resync(con, type_id):
+    try:
+        from .inventory import resync_links
+    except ImportError:
+        from inventory import resync_links
+    resync_links(con, type_id)

@@ -118,7 +118,7 @@ class ReactionBattleTests(unittest.TestCase):
         self.live(17, 4)                                    # ACERTO 17 is rolled BEFORE the DANO 4
         pin = next(p for p in self.battle.session_state(self.session, self.kai)["pins"] if p["id"] == self.kai_pin)
         self.assertEqual(pin["dice_info"]["soco"], {"acerto": "1d20+2", "dano": "1d6", "categoria": "fisico",
-                                                    "cura": False})
+                                                    "cura": False, "padrao": False})
         self.assertEqual(pin["attribute_dice"]["vigor"], "3d20")
         roll = self.battle.damage_roll(self.kai_pin, "soco", self.thug, self.gm)
         self.assertEqual((roll["acerto"], roll["total"]), (19, 4))

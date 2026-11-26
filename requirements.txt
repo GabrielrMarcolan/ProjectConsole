@@ -1,5 +1,3 @@
 psycopg[binary,pool]>=3.2,<4
 keyring>=25,<27
-Pillow>=10,<13
-# Qt Quick migration preview (stable Tkinter build remains unchanged)
 PySide6>=6.7,<7

@@ -20,7 +20,7 @@ except ImportError:
     from qt_auth import AuthController
     from postgres_connection import load_app_preferences
 
-BUILD = "10.21.0"
+BUILD = "10.24.1"
 QT_BUILD = BUILD
 APP_NAME = "LSH DATA BANK"
 
@@ -43,14 +43,17 @@ def main() -> int:
     if icon.is_file():
         app.setWindowIcon(QIcon(str(icon)))
 
-    auth = AuthController()
+    # 10.22.1: an extra window opened from 🧪 TEST TOOLS signs in with its
+    # one-time ticket (kept out of the environment of anything it starts).
+    ticket = os.environ.pop("LSH_TEST_TICKET", "").strip()
+    auth = AuthController(test_ticket=ticket or None)
     login = LoginWindow(auth)
     main_window = None
     theme = themes.get(preferences.get("crt_palette", "Classic Green"), THEMES["Classic Green"])
     # With a remembered login the form is never needed: show a small boot
     # card until the terminal is ready (the form appears only if that fails).
     boot = None
-    if preferences.get("remember_login") and preferences.get("saved_username"):
+    if ticket or (preferences.get("remember_login") and preferences.get("saved_username")):
         boot = BootScreen(auth, theme["accent"], theme["bg"])
 
     def close_boot():

@@ -9,6 +9,7 @@ ones are greyed out. When the turn passes, the new card flashes.
 """
 from __future__ import annotations
 
+import functools
 import math
 
 from PySide6.QtCore import QRectF, QSize, Qt, QVariantAnimation, QEasingCurve
@@ -20,6 +21,7 @@ STATE_COLORS = {"INTACT": "#54f5a1", "HURT": "#ff9d45", "DEFEATED": "#8a948e"}
 STATE_LABELS = {"INTACT": "OK", "HURT": "HURT", "DEFEATED": "DOWN"}
 
 
+@functools.lru_cache(maxsize=None)     # 10.24.1: built once (every card made them on every paint)
 def _font(size, bold=False):
     font = QFont("Segoe UI")
     font.setPixelSize(int(size))
@@ -205,7 +207,8 @@ class TurnPulse:
         for card in list(self.cards):
             try:
                 card.glow = glow
-                card.update()
+                if card.isVisible():      # 10.24.1: another page / minimized: no repaint 60 times a second
+                    card.update()
             except RuntimeError:          # (a card the list already deleted)
                 self.cards.remove(card)
 

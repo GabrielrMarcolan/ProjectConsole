@@ -1,5 +1,5 @@
 """Reactions (10.13, step 8): ESQUIVA / BLOQUEIO / CONTRA-ATAQUE against an
-attack's ACERTO (REWORK-10.13.md section 3, the user's design).
+attack's ACERTO (history/REWORK-10.13.md section 3, the user's design).
 
 Every attack rolls two formulas the player / GM wrote on the custom die:
 ACERTO (to hit, default 1d20) and DANO (its usual roll). The attacked one

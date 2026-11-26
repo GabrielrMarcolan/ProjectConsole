@@ -128,7 +128,7 @@ class QtUpgradeTests(unittest.TestCase):
             ))
             row = window.arsenal_list.itemWidget(window.arsenal_list.item(0))
             texts = [b.text() for b in row.findChildren(QPushButton)]
-            self.assertEqual(texts, ["ACQUIRE", "EDIT"])
+            self.assertEqual(texts, ["ADD", "EDIT"])
             inactive = window.arsenal_list.itemWidget(window.arsenal_list.item(1))
             self.assertFalse(inactive.findChildren(QPushButton)[0].isEnabled())
             window._set_arsenal_filter("COMBATE")

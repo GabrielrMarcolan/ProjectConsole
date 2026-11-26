@@ -220,8 +220,9 @@ class EngineBattleTests(unittest.TestCase):
         roll = self.battle.damage_roll(pin, "flecha", None, self.gm, aim=(7, 0))
         self.assertEqual(roll["targets"], ["Thug"])
         self.assertEqual((self.hp(thug), self.hp(brute)), (6, 10))
-        with self.assertRaisesRegex(ValueError, "Nobody"):
-            self.battle.damage_roll(pin, "flecha", None, self.gm, aim=(0, 5))
+        missed = self.battle.damage_roll(pin, "flecha", None, self.gm, aim=(0, 5))   # 10.22: a miss, not an error
+        self.assertTrue(missed["missed"])
+        self.assertEqual(missed["targets"], [])
         # Picking a target from the list aims at its tile.
         roll = self.battle.damage_roll(pin, "flecha", brute, self.raiva)
         self.assertEqual(roll["targets"], ["Thug"])           # Thug is in the way

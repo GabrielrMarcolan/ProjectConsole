@@ -10,6 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 from postgres_connection import (
+    DEFAULT_CONNECTION_SETTINGS,
     PostgreSQLConnectionError,
     _connection_error_detail,
     check_postgresql_connection,
@@ -21,7 +22,6 @@ from postgres_connection import (
     save_app_preferences,
     postgresql_tcp_diagnostic,
 )
-from setup_wizard import DEFAULT_CONNECTION_SETTINGS
 
 
 class PostgreSQLConnectionTests(unittest.TestCase):

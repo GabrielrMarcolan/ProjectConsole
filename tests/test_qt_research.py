@@ -225,7 +225,7 @@ class ResearchTabsAndHudTests(unittest.TestCase):
             text = hud.text()
             self.assertIn("DATA: 4", text)
             self.assertIn("Aprimoramento Estrutural // 1 OPERATION(S) LEFT", text)
-            self.assertIn("LAB ASSISTANT // 2/75 RESEARCHED", text)
+            self.assertIn("LAB ASSISTANT // 2/75 RESEARCHED", text)     # 10.23: 5 x 15 again
             hud.grab()
             hud.close()
         finally:
