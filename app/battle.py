@@ -584,6 +584,7 @@ def players_view(state):
         pin.pop("preset_initiative", None)
         pin.pop("fv", None)
         pin.pop("max_fv", None)
+        pin.pop("dnd", None)              # 11.1: what the D&D panel shows the GM
         pin["own"] = False
         if pin.get("kind") == "ENEMY":
             pin.pop("hp", None)
@@ -1310,7 +1311,7 @@ class BattleService:
 
     def _roll_pin(self, con, pin_id, kind, preset):
         uses_preset = kind == "ENEMY" and preset not in (None, "")
-        roll = None if uses_preset else self.rng.randint(1, 20)
+        roll = None if uses_preset else self._initiative_d20(con, pin_id)
         bonus = 0 if uses_preset else int(self._perks(con, self._pin(con, pin_id)).get("iniciativa") or 0) \
             + int(self._gear(con, self._pin(con, pin_id)).get("iniciativa") or 0)    # 10.23.1: the radio
         initiative = int(preset) if uses_preset else roll + bonus
@@ -5331,20 +5332,26 @@ class BattleService:
                 self._require_view(con, session, viewer)
             return self._apply_initiative_roll(con, session, pin)
 
+    def _live_rows(self, con):
+        """The live battles, newest first; None when there can't be any (no
+        open operation)."""
+        operation_id = self._active_operation_id(con)
+        if not operation_id:
+            return None
+        return [dict(row) for row in con.execute(
+            "SELECT * FROM battle_sessions WHERE status='BATTLE' AND operation_id=? ORDER BY id DESC",
+            (operation_id,)).fetchall()]
+
     def roll_initiative_for_discord(self, discord_id):
         """``!iniciativa`` on Discord: roll for this Discord user's waiting pin."""
         discord_id = str(discord_id or "").strip()
         if not discord_id:
             raise ValueError("Unknown Discord user.")
         with self.db.connect() as con:
-            operation_id = self._active_operation_id(con)
-            if not operation_id:
+            rows = self._live_rows(con)
+            if rows is None:
                 raise ValueError("Nenhuma operação aberta.")
-            for row in con.execute(
-                "SELECT * FROM battle_sessions WHERE status='BATTLE' AND operation_id=? ORDER BY id DESC",
-                (operation_id,),
-            ).fetchall():
-                session = dict(row)
+            for session in rows:
                 for pin in self._pins(con, session["id"]):
                     if pin["initiative"] is not None or pin["hidden"]:
                         continue
@@ -5368,6 +5375,10 @@ class BattleService:
             pin = self._pin(con, pin_id)
         return pin
 
+    def _initiative_d20(self, con, pin_id):
+        """The initiative's d20 (D&D rolls it with disadvantage sometimes)."""
+        return self.rng.randint(1, 20)
+
     def _apply_initiative_roll(self, con, session, pin):
         # The last two players rolling at the same moment each saw the other
         # still waiting, so nobody started round 1 and the battle sat there.
@@ -5379,11 +5390,11 @@ class BattleService:
             raise ValueError("The battle has not started.")
         if pin["initiative"] is not None:
             raise ValueError(f"{pin['name']} already rolled ({pin['initiative']}).")
-        roll = self.rng.randint(1, 20)
+        roll = self._initiative_d20(con, pin["id"])
         bonus = int(self._perks(con, pin).get("iniciativa") or 0)      # Reflexos Aprimorados
         bonus += int(self._gear(con, pin).get("iniciativa") or 0)        # 10.23.1: an item (the radio)
         con.execute("UPDATE battle_pins SET roll=?, initiative=? WHERE id=?", (roll, roll + bonus, int(pin["id"])))
-        events = [f"{pin['name']} rolled initiative: {roll}" + (f" +{bonus} = {roll + bonus}" if bonus else "")]
+        events = [f"{pin['name']} rolled initiative: {roll}" + (f" {bonus:+d} = {roll + bonus}" if bonus else "")]
         self._event(con, session["id"], "INITIATIVE", name=pin["name"], roll=roll)
         self._maybe_begin(con, session["id"], events)
         self._touch(con, session["id"], events)
@@ -5711,16 +5722,10 @@ class BattleService:
         """``!batalha`` on Discord: the live battle as anyone at the table may
         see it (names, order, states, conditions; never HP numbers)."""
         with self.db.connect() as con:
-            operation_id = self._active_operation_id(con)
-            if not operation_id:
+            rows = self._live_rows(con)
+            if not rows:
                 return None
-            row = con.execute(
-                "SELECT * FROM battle_sessions WHERE status='BATTLE' AND operation_id=? ORDER BY id DESC LIMIT 1",
-                (operation_id,),
-            ).fetchone()
-            if not row:
-                return None
-            session = dict(row)
+            session = rows[0]
             pins = []
             fog = fog_of(session)
             for pin in self._pins(con, session["id"]):
@@ -5745,16 +5750,10 @@ class BattleService:
         """For the Discord bot (battle music): the live battle and the Discord
         ids of the people in it (pin owners + GMs), or None."""
         with self.db.connect() as con:
-            operation_id = self._active_operation_id(con)
-            if not operation_id:
+            rows = self._live_rows(con)
+            if not rows:
                 return None
-            row = con.execute(
-                "SELECT * FROM battle_sessions WHERE status='BATTLE' AND operation_id=? ORDER BY id DESC LIMIT 1",
-                (operation_id,),
-            ).fetchone()
-            if not row:
-                return None
-            session = dict(row)
+            session = rows[0]
             ids = {self._mention(con, pin) for pin in self._pins(con, session["id"]) if not pin["hidden"]}
             for user in con.execute("SELECT role, discord_id FROM users WHERE discord_id IS NOT NULL").fetchall():
                 if is_admin_role(user["role"]) and str(user["discord_id"]).isdigit():

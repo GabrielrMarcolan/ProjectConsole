@@ -453,7 +453,7 @@ class BattleBoard(QGraphicsView):
         """10.22: {sheet_id: QImage}; redraws the pins that show one."""
         self.token_images = dict(images or {})
         for token in self.tokens.values():
-            sheet = token.pin.get("sheet_id")
+            sheet = token.pin.get("token_sheet") or token.pin.get("sheet_id")
             token.picture = self.token_images.get(sheet) if sheet else None
             token.update()
 
@@ -602,7 +602,8 @@ class BattleBoard(QGraphicsView):
                 carried[int(carry["pin"])] = carry.get("mode")
         for pin in pins:
             token = TokenItem(pin, self.accent)
-            token.picture = self.token_images.get(pin.get("sheet_id")) if pin.get("sheet_id") else None
+            key = pin.get("token_sheet") or pin.get("sheet_id")      # (11.1: a D&D sheet's picture)
+            token.picture = self.token_images.get(key) if key else None
             spot = self.cell_center(int(pin["grid_x"]), int(pin["grid_y"]))
             mode = carried.get(int(pin["id"]))
             if mode:

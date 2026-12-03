@@ -177,7 +177,7 @@ class BotOfflineFichasTests(unittest.TestCase):
         # (the bot keeps its voice_debug.log open)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
             folder = Path(folder)
-            for name in ("main.py", "lsh_bridge.py"):
+            for name in ("main.py", "lsh_bridge.py", "dnd5e.py"):
                 text = (bot_dir / name).read_text(encoding="utf-8")
                 (folder / name).write_text(text.replace("\nbot.run(TOKEN)", "\n# bot.run(TOKEN)"), encoding="utf-8")
             (folder / "fichas.json").write_text(json.dumps({
@@ -196,6 +196,7 @@ class BotOfflineFichasTests(unittest.TestCase):
             finally:
                 sys.path.remove(str(folder))
                 sys.modules.pop("lsh_bridge", None)
+                sys.modules.pop("dnd5e", None)
                 for key, value in old_env.items():
                     if value is None:
                         os.environ.pop(key, None)

@@ -7,11 +7,14 @@ silent no-op on other systems or if audio fails.
 from __future__ import annotations
 
 import math
-import os
 import random
 import struct
 import wave
-from pathlib import Path
+
+try:
+    from . import channel
+except ImportError:
+    import channel
 
 try:
     import winsound
@@ -22,8 +25,7 @@ RATE = 22050
 
 
 def _sound_dir():
-    base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-    return base / "LSHDataBank" / "sounds"
+    return channel.app_data_folder() / "sounds"
 
 
 def _write(path, samples):

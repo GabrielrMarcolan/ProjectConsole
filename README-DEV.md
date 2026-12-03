@@ -96,9 +96,75 @@ build.bat
 
 Expected fresh outputs are `dist-dev\LSH.exe` and `dist-dev\LSH-Setup.exe`. Do not distribute an old Setup if the build fails. Increment `BUILD` in `app/qt_main.py` and `AppVersion` in `LSH-Installer.iss` together for a release; `check_version.py` enforces the match.
 
+## Build channels (11.0.0)
+
+`CHANNEL` in `app/channel.py` is `dev` (test builds) or `stable` (the players' build). It must match `AppChannel` in `LSH-Installer.iss` and `BUILD_CHANNEL` in `build.bat`; `check_version.py` enforces this.
+
+A dev build:
+
+- keeps its settings in `%LOCALAPPDATA%\LSHDataBank-dev` and its passwords in Credential Manager under names ending in `(dev)`, so it never sees the players' connection or remembered login;
+- has no default database host;
+- installs as `LSH DATA BANK (DEV)` (its own AppId and folder), beside the players' version;
+- never offers, installs or publishes updates;
+- only signs in to a database it created (the `lsh_instance` row, migration 45, records the creating channel; every older database counts as `stable`). On any other database it shows "THIS DATABASE BELONGS TO THE PUBLISHED LSH" and allows only copying it (CHOOSE DATABASE > MAKE A COPY FOR TESTING), which reads one snapshot and writes nothing there.
+
+`publish-dist.bat` refuses to copy a dev build to `dist-published`.
+
+## Hosting and the database picker (11.0.0)
+
+- `app/hosting.py`: one LSH PostgreSQL server per PC and channel, under `<settings>\host\pgdata` (default port 5440, superuser `lsh_host`, password in Credential Manager). Self-signed CA certificate; players connect with `sslmode=verify-ca`. Reach modes: `local` / `lan` / `vpn` decide `listen_addresses`, `pg_hba.conf` (only `hostssl` + scram per game role and network; 127.0.0.1 always) and the firewall rules (`netsh`, one UAC prompt; the refusal shows the commands to paste). Binaries: `{app}\pgsql` from the installer, `LSH_PGBIN`, or an installed PostgreSQL.
+- `LSH.exe --host` keeps the server up and answers LAN discovery (`app/discovery.py`, UDP 47321; answers carry no login or password). It starts with Windows (HKCU Run) if the GM chose so, and whenever LSH opens on the host PC. `--host-stop` (run by the uninstaller) stops it.
+- `app/invites.py`: invite codes (`LSH1-...`, zlib + base32) carry the addresses, port, game login and password and the certificate fingerprint; joining fetches the host's certificate and refuses a mismatch.
+- `app/db_registry.py`: the picker's saved list (`databases.json`, passwords in Credential Manager). Choosing one writes it into the single current connection, so the rest of the app connects as before. `prepare_startup()` (before the first connection) goes back to the standard database (11.0.1).
+- `app/copy_dev.py` (dev only): the hosted choice of MAKE A COPY FOR TESTING (11.0.4; the private choice is the TEST COPY; since 11.0.5 the sources include the published LSH's saved databases on this PC, `db_registry.published_entries`) reads one snapshot of any database (or the TEST COPY) with its GM login and makes a hosted dev database from it.
+- `build.bat` stages PostgreSQL from `LSH_PGSRC` (default `C:\Program Files\PostgreSQL\18`) into `LSH_PGSTAGE` (default `%TEMP%\lsh-pgsql-stage\pgsql`) and passes it to Inno Setup.
+
+### 11.0.8: saved games and remembered logins
+
+- A joined game keeps every address of its invite (`hosts`); `db_registry.follow_host` (run before each connection, in `AuthController._open_database`) moves it to another one that answers when the saved one doesn't (home Wi-Fi / VPN). The pinned certificate still guards it.
+- The remembered login is tied to the database it was saved on (`saved_login_for` = `login@database` in `preferences.json`; one from before 11.0.8 belongs to the players' database). LSH used to sign in with it to any game chosen.
+- ADVANCED on a game already listed changes that entry and uses its certificate (`db_registry.matching_entry`); it used to fail the certificate check and make a second, "manual" entry.
+- `databases.json` lines that aren't entries are skipped; discovery answers with a bad port or name and invite codes with bad addresses are refused.
+
+### 11.0.11: what another game may reach on a player's PC
+
+- Updates (`qt_app.updates_enabled(test_mode, database)`): offered, installed and published only on the players' database (host `LIVE_HOST`). Since 11.0.0 anyone can host a game, and its GM could PUBLISH AN UPDATE: any program, called "LSH 12.0", that every player of that game was offered to install (the SHA-256 is the same GM's). The UPDATES dialog says where updates come from.
+- Discord webhooks (`discord_webhooks._settings`): kept per database (`databases[login@database]` in discord_webhook.json). They were the PC's: a GM who opened another game posted its missions and battles in the campaign's Discord channels (and setting another game's webhooks replaced the campaign's). Settings saved before 11.0.11 are the players' database's.
+- `invites.decode_invite` reads a code pasted from a chat: text before it, `code`, ```code```, quotes and trailing punctuation (it said "damaged").
+
+### 11.0.10: a host restart, the VPN off, the dev host beside the published one
+
+- A pooled connection the server closed (the GM's host STOP / START, WHO CAN CONNECT between THIS PC ONLY and the network, which restarts it, a PC that slept) failed the next requests, one per pooled connection ("server closed the connection unexpectedly"). `_PostgreSQLConnection` gets `replace(dead)`: when the FIRST statement of a `connect()` block finds its connection dead, it runs on a fresh one (nothing ran, nothing was committed), up to 7 times. No extra round trip when nothing is wrong (a `check=` ping on every `getconn` would cost one per request for far players).
+- `HostServer.drop_database` with a VPN host and the VPN off: the game was dropped, then rewriting `pg_hba.conf` (it needs the VPN adapter's address) raised: DELETE GAME said it failed and the picker kept the game. The rewrite is skipped then (the old line names a database and login that no longer exist; the next change rewrites it).
+- The dev build's host has its own default port (5450), discovery port (47322) and firewall rule names (" (dev)"): on the GM's PC its firewall commands deleted / rewrote the published host's "LSH discovery 47321" rule, and its discovery responder couldn't bind 47321 (the published host has it).
+- ADVANCED's error advice is for what was typed (`exc.lsh_kind`), not the open game's: a typo in the players' database said "ask the GM for a new invite code" while a joined game was open.
+- HOST ON THIS PC > APPLY is `run_reach` (no Qt): when the players' addresses change it tells the GM that players need a new invite code. CREATE DATABASE on a host with no address points at HOST ON THIS PC (its "pick THIS PC ONLY" choice is locked in the wizard).
+
+### 11.0.9: joining, invite codes and connection errors
+
+- `run_join` with a game FOUND on the network connects where it answered (`entry_from_invite(invite, address, port)`): the code's addresses may be old (the router gave the GM's PC another one). Joining a game this PC hosts returns its "hosted" entry unchanged (it became a "joined" copy). An invite whose addresses are all this PC's (THIS PC ONLY) says so when it can't be reached.
+- `HostServer.invite` refuses to make a code with no address (VPN / Wi-Fi off): players were told the code was damaged.
+- `matching_entry` also takes the open game at another address (same database and login): ADVANCED with the GM's new address keeps the game's certificate and entry.
+- `discovery.answer` drops games that don't fit in one answer (it used to cut the JSON: nobody found anything) and cuts names to 120; CREATE DATABASE names are at most 60.
+- A failed connection says why: the pool's `PoolTimeout` ("couldn't get a connection after 10 sec") hid every reason; `LSHDatabase._why_no_connection` tries once directly and raises libpq's error. Joined / hosted games get their own advice (`_own_game_detail`: new invite code, GM's PC off, HOST > START) instead of root.crt / Tailscale / port 5432. "connection timeout expired" is no longer read as an expired certificate.
+
+### Android (future): what the joining side needs
+
+A phone would be a player joining a game (invite code, saved games, connecting), never a host. What that path uses today: `invites.py` (pure Python), `db_registry.py` and `discovery.py` (sockets, JSON), psycopg (libpq) with `sslmode=verify-ca` and the pinned certificate file, `channel.app_data_folder()` (needs the app's own folder on Android). Windows-only pieces it must not reach: the `keyring` calls (Windows Credential Manager: Android needs its own secret store; today they are in `db_registry`, `postgres_connection` and `hosting`), `postgres_connection.libpq_file_path` (already a no-op off Windows), the Tailscale CLI wake-up (skipped when the CLI isn't there), `host_repair` (it only acts on the PC that hosts the database), and everything in `hosting.py` (the server, firewall, startup entry, `msvcrt` lock). The UI is PySide6 widgets sized for a desktop.
+
+## Game systems (11.0.0 Phase 2)
+
+- `app/systems/`: every database runs one game system, named in its `lsh_instance` row (fixed at creation). `systems.system_of(db)` reads it (Motus Ultimatum for any database from before 11.0.0). A `GameSystem` says which main-window pages and console commands exist and how a new game starts (`new_campaign`). `motus.py` is today's LSH, unchanged; `dnd5e/` (dev builds only: `available`, and migration 47 in `DEV_MIGRATIONS`) has the rules (`rules.py`, pure), the sheets (`sheets.py`, table `system_sheets`) and the FICHAS page (`qt_dnd_sheets.py`; `qt_dnd_lists.py` is its MAGIAS, INVENTÁRIO and RECURSOS, which act at once through `SheetService.act` and aren't part of SALVAR; `equipment.py` is the weapon and armour catalogue). The lists live in the sheet's `data_json`: no migration. Battles (`battle.py`, 11.1): `DndBattleService` subclasses `BattleService` and is chosen by `systems.battle_service(db)`; `system_pins` says what a pin is (D&D sheet / stat block), `system_content` is the bestiary, `system_battles` who sees it (migration 48, dev). The battle page is the shared one: `qt_dnd_battle.DndBattlePanel` replaces its Motus boxes and `qt_dnd_bestiary.py` is the GM's bestiary. `combat.py` (pure) has conditions, cover, ranges and typed damage. Content (3d): `data/*.json` is the SRD 5.1 (from 5e-bits/5e-database, MIT; names, fields and spell summaries in Portuguese, the original text below), `content.py` merges it with the GM's entries (`system_content`; same name = the GM's replaces it), `features.py` has what classes gain by level, `qt_dnd_content.py` the picker and the GM's CONTEÚDO editor. A race / class the GM made travels in the sheet (`proprias`). A stable build refuses a D&D database with a plain message. The Discord bot follows the database's system (`lsh_bridge.system_key`, `discord-bot/dnd5e.py`); the soundboard is the same in all of them. A new system is a module there plus one line in `_SYSTEMS`. 11.0.8: D&D is parked as a work in progress (`GameSystem.note`, shown in CREATE DATABASE).
+- A new Motus game (CREATE DATABASE) starts with rules only: the seeded Arsenal and catalog items are removed; perks, the research tree, conditions and settings stay.
+- The operations map image lives in the database (`campaign_assets`, migration 46). Databases already in use got the old `img/example_map.png`; a new one shows a placeholder until the GM uses ADMIN MAP -> MAP IMAGE... (PNG/JPEG, up to 8 MB, fitted to 1374x831 without stretching).
+
+## Host repair (11.0.2, 11.0.3)
+
+`app/host_repair.py`: on the PC that hosts the database, opening LSH checks (before connecting) whether PostgreSQL answers on localhost but not on this PC's own address that the saved host name points to (it started before the VPN). If so it restarts the PostgreSQL service behind that port; Windows asks for administrator permission. 11.0.3: it also starts the service when it isn't running (found by its port in the registry). Stable builds only; other PCs stop at the first check.
+
 ## PostgreSQL connection
 
-On first launch, choose **DATABASE CONNECTION SETTINGS** on the Qt login screen. Enter the PostgreSQL host, port, database, username, and password. The supplied `root.crt` is bundled with the app; the password is saved in Windows Credential Manager and connection details are stored in per-user app data. Remembered operator credentials are also stored in Windows Credential Manager. The Console tab includes seven palettes and the persistent CRT display toggle.
+On first launch, choose **CHOOSE DATABASE** (11.0.0) or **ADVANCED CONNECTION...** on the Qt login screen. Enter the PostgreSQL host, port, database, username, and password. The supplied `root.crt` is bundled with the app; the password is saved in Windows Credential Manager and connection details are stored in per-user app data. Remembered operator credentials are also stored in Windows Credential Manager. The Console tab includes seven palettes and the persistent CRT display toggle.
 
 On PowerShell, set the variables for the current process before starting the app:
 

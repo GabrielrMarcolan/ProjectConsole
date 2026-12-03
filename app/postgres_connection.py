@@ -11,26 +11,36 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
+try:
+    from . import channel
+except ImportError:
+    import channel
+
 
 KEYRING_SERVICE = "LSH DATA BANK PostgreSQL"
 LOGIN_KEYRING_SERVICE = "LSH DATA BANK remembered operator"
-# What the PostgreSQL connection dialog starts with (no secrets: the
-# password only ever goes to Windows Credential Manager).
-DEFAULT_CONNECTION_SETTINGS = {
-    "host": "cloudhost.tail138cf8.ts.net",
-    "port": "5432",
-    "database": "lsh_data_bank",
-    "username": "lsh_app",
-    "sslmode": "verify-full",
-}
+# The players' database host (its TLS certificate is issued for this name).
+LIVE_HOST = "cloudhost.tail138cf8.ts.net"
+
+
+def default_connection_settings():
+    """What the PostgreSQL connection dialog starts with (no secrets: the
+    password only ever goes to Windows Credential Manager). 11.0.0: the dev
+    build starts with no host, so it never points at the players' database."""
+    return {
+        "host": "" if channel.is_dev() else LIVE_HOST,
+        "port": "5432",
+        "database": "lsh_data_bank",
+        "username": "lsh_app",
+        "sslmode": "verify-full",
+    }
+
+
+DEFAULT_CONNECTION_SETTINGS = default_connection_settings()
 
 
 def _settings_path():
-    if os.name == "nt":
-        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-    else:
-        base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
-    return base / "LSHDataBank" / "postgresql.json"
+    return channel.app_data_folder() / "postgresql.json"
 
 def _preferences_path():
     # 10.22.1: an extra 🧪 test window (LSH_PROFILE=test-<user>) keeps its own
@@ -45,7 +55,7 @@ def load_app_preferences():
     path = _preferences_path()
     if not path.is_file():
         return {
-            "auto_connect": False, "remember_login": False, "saved_username": "",
+            "auto_connect": False, "remember_login": False, "saved_username": "", "saved_login_for": None,
             "crt_filter": False, "crt_animations": True,
             "crt_intensity": 100, "crt_grain": 40,
             "crt_vignette": 50, "crt_chroma": 25, "crt_scanlines": 45,
@@ -123,6 +133,8 @@ def load_app_preferences():
         "auto_connect": flag("auto_connect", False),
         "remember_login": flag("remember_login", False),
         "saved_username": saved_username if isinstance(saved_username, str) else "",
+        # (None: remembered before 11.0.8, when there was one database)
+        "saved_login_for": values["saved_login_for"] if isinstance(values.get("saved_login_for"), str) else None,
         "crt_filter": flag("crt_filter", False),
         "crt_animations": flag("crt_animations", True),
         "crt_intensity": max(30, min(160, crt_intensity)),
@@ -174,16 +186,40 @@ def save_app_preferences(**updates):
     os.replace(temporary, path)
 
 
+def database_key():
+    """Which database LSH connects to now ("login@database", "" for none;
+    not the address: the same game is reached at another one over a VPN)."""
+    try:
+        settings = json.loads(_settings_path().read_text(encoding="utf-8"))
+        return f"{str(settings['username']).strip()}@{str(settings['database']).strip()}"
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ""
+
+
+def _remembered_here(preferences):
+    """11.0.8: a remembered login belongs to the database it was saved on
+    (LSH used to sign in with it to any game chosen). One saved before 11.0.8
+    is the players' database's (the only one there was)."""
+    wanted = preferences["saved_login_for"]
+    if wanted is not None:
+        return wanted == database_key()
+    try:
+        host = json.loads(_settings_path().read_text(encoding="utf-8")).get("host")
+    except (OSError, ValueError, AttributeError):
+        return False
+    return str(host or "").strip().lower() == LIVE_HOST.lower()
+
+
 def remembered_login():
     preferences = load_app_preferences()
-    if not preferences["remember_login"] or not preferences["saved_username"]:
+    if not preferences["remember_login"] or not preferences["saved_username"] or not _remembered_here(preferences):
         return None
     try:
         import keyring
     except ImportError as exc:
         raise ValueError("Credential Manager support is missing; reinstall the LSH application.") from exc
     try:
-        password = keyring.get_password(LOGIN_KEYRING_SERVICE, preferences["saved_username"])
+        password = keyring.get_password(channel.keyring_service(LOGIN_KEYRING_SERVICE), preferences["saved_username"])
     except keyring.errors.KeyringError as exc:
         raise ValueError("Windows Credential Manager could not read the remembered login.") from exc
     if password is None:
@@ -203,7 +239,7 @@ def save_remembered_login(username, password, remember):
         if not name:
             return
         try:
-            keyring.delete_password(LOGIN_KEYRING_SERVICE, name)
+            keyring.delete_password(channel.keyring_service(LOGIN_KEYRING_SERVICE), name)
         except keyring.errors.PasswordDeleteError:
             pass   # nothing was stored for it
 
@@ -212,7 +248,7 @@ def save_remembered_login(username, password, remember):
     other_previous = bool(previous_username) and previous_username != username
     try:
         if remember:
-            keyring.set_password(LOGIN_KEYRING_SERVICE, username, password)
+            keyring.set_password(channel.keyring_service(LOGIN_KEYRING_SERVICE), username, password)
             if other_previous:
                 forget(previous_username)
         else:
@@ -227,6 +263,7 @@ def save_remembered_login(username, password, remember):
     save_app_preferences(
         remember_login=bool(remember),
         saved_username=username if remember else "",
+        saved_login_for=database_key() if remember else "",
     )
 
 
@@ -313,7 +350,7 @@ def saved_password(username):
     except ImportError as exc:
         raise ValueError("Credential Manager support is missing; reinstall the LSH application.") from exc
     try:
-        return keyring.get_password(KEYRING_SERVICE, str(username))
+        return keyring.get_password(channel.keyring_service(KEYRING_SERVICE), str(username))
     except keyring.errors.KeyringError as exc:
         raise ValueError("Windows Credential Manager could not read the saved database password.") from exc
 
@@ -449,7 +486,7 @@ def save_connection_settings(host, port, database, username, password, sslmode, 
     import keyring
 
     try:
-        keyring.set_password(KEYRING_SERVICE, username, password)
+        keyring.set_password(channel.keyring_service(KEYRING_SERVICE), username, password)
     except keyring.errors.KeyringError as exc:
         raise RuntimeError("Windows Credential Manager could not save the database password.") from exc
     temporary = path.with_suffix(".tmp")
@@ -457,13 +494,56 @@ def save_connection_settings(host, port, database, username, password, sslmode, 
     os.replace(temporary, path)
 
 
+def forget_connection_settings():
+    """11.0.0: no current database any more (its saved password too)."""
+    path = _settings_path()
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        settings = {}
+    username = str(settings.get("username") or "")
+    if username:
+        try:
+            import keyring
+            keyring.delete_password(channel.keyring_service(KEYRING_SERVICE), username)
+        except Exception:        # (nothing stored)
+            pass
+    path.unlink(missing_ok=True)
+
+
 class PostgreSQLConnectionError(RuntimeError):
     """Raised when the configured PostgreSQL connection cannot be checked."""
 
 
-def _connection_error_detail(exc, sslrootcert=""):
+def _own_game_detail(message, sqlstate, kind):
+    """11.0.9: a game LSH hosts (on the GM's PC: "joined", or this one:
+    "hosted"). The players' database's advice (root.crt, Tailscale, port
+    5432, reinstall) is wrong there. "" for the generic advice."""
+    joined = kind == "joined"
+    if joined and (sqlstate == "28P01" or "password authentication failed" in message):
+        return ("The game's password changed (the GM put the game back in the list or made it again): ask the GM "
+                "for a new invite code and use JOIN WITH INVITE CODE.")
+    if "certificate" in message:
+        return ("The game's host answered with another certificate than the one saved when you joined (the GM set "
+                "up hosting again, or that address is another PC now). Ask the GM for a new invite code and use "
+                "JOIN WITH INVITE CODE." if joined else
+                "This PC's host has another certificate than the one saved for the game: FORGET it in CHOOSE "
+                "DATABASE, then OPEN it from \"hosted here\".")
+    if any(word in message for word in ("refused", "timeout", "timed out", "could not translate", "no route",
+                                        "unreachable", "could not connect")):
+        return ("The GM's PC didn't answer: is it on, with LSH's host running, and are you on the same Wi-Fi / "
+                "VPN? (CHOOSE DATABASE finds a GM's PC that got a new address on the same network.)" if joined else
+                "This PC's LSH host isn't answering: CHOOSE DATABASE > HOST ON THIS PC > START.")
+    return ""
+
+
+def _connection_error_detail(exc, sslrootcert="", kind=""):
     message = str(exc).lower()
     sqlstate = getattr(exc, "sqlstate", "") or ""
+    if kind in ("joined", "hosted"):
+        own = _own_game_detail(message, sqlstate, kind)
+        if own:
+            return own
     if sqlstate == "28P01":
         return "PostgreSQL rejected the database password for the configured username. Update the saved connection password."
     if sqlstate == "3D000":
@@ -480,7 +560,7 @@ def _connection_error_detail(exc, sslrootcert=""):
     if "does not match" in message or "hostname" in message or "host name" in message:
         return (
             "The server certificate name does not match the configured host. Use "
-            f"{DEFAULT_CONNECTION_SETTINGS['host']!r} as the host, not its Tailscale IP."
+            f"{LIVE_HOST!r} as the host, not its Tailscale IP."
         )
     if "root certificate file" in message or "root.crt" in message or "no such file" in message:
         path_detail = f" PostgreSQL was given this path: {sslrootcert}." if sslrootcert else ""
@@ -493,7 +573,8 @@ def _connection_error_detail(exc, sslrootcert=""):
             "The server certificate chain is not trusted by the bundled root.crt. "
             "Install the current LSH-Setup.exe containing the matching root certificate."
         )
-    if "expired" in message or "not yet valid" in message:
+    # (11.0.9: "connection timeout expired" is no certificate's)
+    if ("expired" in message or "not yet valid" in message) and "timeout" not in message:
         return "The server certificate is expired or not yet valid. Renew/fix the certificate on the PostgreSQL host."
     if "certificate" in message or "ssl" in message or "tls" in message:
         return (

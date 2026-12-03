@@ -11,9 +11,11 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 if __package__:
-    from .migrations import apply_migrations
+    from . import channel
+    from .migrations import apply_migrations, current_version
 else:
-    from migrations import apply_migrations
+    import channel
+    from migrations import apply_migrations, current_version
 
 DIVISIONS = ("CONQUISTA", "PESQUISA", "RECONHECIMENTO")
 RANKS = (
@@ -188,17 +190,37 @@ class _PostgreSQLCursor:
             yield row
 
 
+def _dead(connection):
+    return bool(getattr(connection, "closed", False) or getattr(connection, "broken", False))
+
+
 class _PostgreSQLConnection:
-    def __init__(self, connection):
+    def __init__(self, connection, replace=None):
         self._connection = connection
+        # 11.0.10: a pooled connection the server closed meanwhile (the GM's host restarted, the PC
+        # slept) failed the next request; ``replace(dead)`` gives a fresh one for the FIRST statement
+        # (nothing ran on the dead one, nothing was committed: safe to run it again)
+        self._replace = replace
+        self._started = False
+
+    def _run(self, translated, parameters):
+        if parameters:
+            return self._connection.execute(translated, parameters)
+        return self._connection.execute(translated)
 
     def execute(self, sql, parameters=()):
         translated = _postgres_sql(sql)
-        if parameters:
-            cursor = self._connection.execute(translated, parameters)
-        else:
-            cursor = self._connection.execute(translated)
-        return _PostgreSQLCursor(cursor)
+        first, self._started = not self._started, True
+        tries = 0
+        while True:
+            try:
+                return _PostgreSQLCursor(self._run(translated, parameters))
+            except Exception:
+                tries += 1               # (every pooled connection may be dead: one more each time, up to 7)
+                if not first or self._replace is None or tries > 7 or not _dead(self._connection):
+                    raise
+                dead, self._connection = self._connection, None
+                self._connection = self._replace(dead)
 
     def executescript(self, script):
         for statement in script.split(";"):
@@ -280,6 +302,28 @@ class LSHDatabase:
             atexit.register(lambda: owner() is not None and owner().close())
         return self._pg_pool
 
+    def _why_no_connection(self, timeout_error):
+        """11.0.9: the pool only says it waited ("couldn't get a connection
+        after 10 sec") for every failure: a wrong password, a changed
+        certificate, a PC that is off. One direct try raises the reason
+        (else the pool was only busy: its own error stands)."""
+        import psycopg
+        options = {"connect_timeout": 5, "sslmode": self.sslmode, "application_name": "LSH Data Bank"}
+        if self.sslrootcert:
+            options["sslrootcert"] = self.sslrootcert
+        try:
+            psycopg.connect(self.dsn, **options).close()
+        except psycopg.Error as reason:
+            raise reason from timeout_error
+
+    def _pooled(self, pool):
+        try:
+            return pool.getconn()
+        except Exception as exc:
+            if type(exc).__name__ == "PoolTimeout":
+                self._why_no_connection(exc)
+            raise
+
     @contextmanager
     def connect(self):
         """Yield a transaction-scoped connection, reusing PostgreSQL TLS sessions."""
@@ -299,12 +343,16 @@ class LSHDatabase:
                         options["sslrootcert"] = self.sslrootcert
                     raw_connection = psycopg.connect(self.dsn, **options)
                 else:
-                    raw_connection = pool.getconn()
+                    raw_connection = self._pooled(pool)
             except Exception:
                 if self.connection_state_callback:
                     self.connection_state_callback(False)
                 raise
-            con = _PostgreSQLConnection(raw_connection)
+
+            def replace(dead):
+                pool.putconn(dead)                       # (the pool throws a broken one away)
+                return self._pooled(pool)
+            con = _PostgreSQLConnection(raw_connection, None if direct_connection else replace)
             try:
                 if self.connection_state_callback:
                     self.connection_state_callback(True)
@@ -331,10 +379,10 @@ class LSHDatabase:
                         raw_connection.close()
                     except Exception:
                         pass
-                else:
+                elif con._connection is not None:       # (None: its replacement couldn't be made)
                     # Returning a connection to the pool keeps the socket/TLS session
                     # alive; closing it here would reintroduce a round trip per query.
-                    pool.putconn(raw_connection)
+                    pool.putconn(con._connection)
         else:
             con = sqlite3.connect(self.db_path, timeout=15)
             try:
@@ -359,8 +407,38 @@ class LSHDatabase:
                 pass
 
     def _initialize(self):
+        # 11.0.0: a database the dev build creates is stamped "dev" (the
+        # default stamp is "stable", so the published build reads nothing).
+        created_here = False
+        if channel.is_dev():
+            with self.connect() as con:
+                created_here = current_version(con) == 0
         with self.connect() as con:
             apply_migrations(con, self.is_postgres)
+            if created_here:             # this build made the database: it is this channel's
+                con.execute("UPDATE lsh_instance SET created_by_channel=?", (channel.CHANNEL,))
+
+    def set_instance_name(self, name, system=None):
+        """11.0.0: the display name (and system) in ``lsh_instance``."""
+        with self.connect() as con:
+            con.execute("UPDATE lsh_instance SET name=?", (str(name or "").strip(),))
+            if system:
+                con.execute("UPDATE lsh_instance SET system=?", (str(system),))
+
+    def instance_info(self):
+        """11.0.0: the database's ``lsh_instance`` row as a dict, or None
+        before migration 45. Read-only."""
+        with self.connect() as con:
+            if self.is_postgres:
+                exists = con.execute("SELECT to_regclass('lsh_instance') IS NOT NULL AS ok").fetchone()["ok"]
+            else:
+                exists = con.execute("SELECT COUNT(*) AS ok FROM sqlite_master WHERE type='table' "
+                                     "AND name='lsh_instance'").fetchone()["ok"]
+            if not exists:
+                return None
+            row = con.execute("SELECT id, name, system, created_by_channel, created_at "
+                              "FROM lsh_instance ORDER BY created_at LIMIT 1").fetchone()
+            return dict(row) if row else None
 
     def user_count(self):
         with self.connect() as con:

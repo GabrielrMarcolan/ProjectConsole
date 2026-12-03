@@ -2,9 +2,15 @@
 from __future__ import annotations
 
 import json
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable
+
+try:
+    from . import channel
+except ImportError:
+    import channel
 
 
 class MigrationError(RuntimeError):
@@ -1865,6 +1871,127 @@ def _add_sheets_battle_links_and_messenger_extras(connection, is_postgres):
     )
 
 
+def _instance_identity(connection, is_postgres):
+    """11.0.0: one row naming this database: its id, display name, game
+    system, and which build channel created it. Every database that existed
+    before is a Motus Ultimatum database made by the published ("stable")
+    build; a database the dev build creates is re-stamped "dev" by
+    ``LSHDatabase._initialize``, and only those may the dev build sign in to."""
+    connection.execute("""CREATE TABLE IF NOT EXISTS lsh_instance (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL DEFAULT '',
+        system TEXT NOT NULL DEFAULT 'motus',
+        created_by_channel TEXT NOT NULL DEFAULT 'stable',
+        created_at TEXT NOT NULL
+    )""")
+    if connection.execute("SELECT COUNT(*) AS n FROM lsh_instance").fetchone()[0] == 0:
+        connection.execute(
+            "INSERT INTO lsh_instance(id, created_at) VALUES(?, ?)",
+            (uuid.uuid4().hex, datetime.now(timezone.utc).isoformat(timespec="seconds")))
+
+
+def bundled_map_path():
+    """The operations map image LSH shipped with before 11.0.0."""
+    import sys
+    from pathlib import Path
+    if getattr(sys, "frozen", False):
+        return Path(sys._MEIPASS) / "app" / "img" / "example_map.png"
+    return Path(__file__).resolve().parents[1] / "img" / "example_map.png"
+
+
+def _campaign_map_image(connection, is_postgres):
+    """11.0.0 Phase 2: the operations map image lives in the database (the
+    GM uploads it). A database already in use keeps the image every LSH
+    showed so far; a brand-new one (no accounts yet) starts without one."""
+    connection.execute("""CREATE TABLE IF NOT EXISTS campaign_assets (
+        key TEXT PRIMARY KEY,
+        data_b64 TEXT NOT NULL,
+        token TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""")
+    if not connection.execute("SELECT COUNT(*) AS n FROM users").fetchone()[0]:
+        return
+    try:
+        data = bundled_map_path().read_bytes()
+    except OSError:
+        return
+    import base64
+    connection.execute(
+        "INSERT INTO campaign_assets(key, data_b64, token, updated_at) VALUES('map_image', ?, ?, ?) "
+        "ON CONFLICT(key) DO NOTHING",
+        (base64.b64encode(data).decode("ascii"), uuid.uuid4().hex,
+         datetime.now(timezone.utc).isoformat(timespec="seconds")))
+
+
+def _system_sheets(connection, is_postgres):
+    """11.1 Phase 3a: the sheets of every system but Motus Ultimatum (its own
+    stay in character_sheets). A sheet belongs to an LSH account."""
+    connection.execute("""CREATE TABLE IF NOT EXISTS system_sheets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        system TEXT NOT NULL,
+        name TEXT NOT NULL,
+        owner_user_id INTEGER,
+        principal INTEGER NOT NULL DEFAULT 0,
+        locked INTEGER NOT NULL DEFAULT 0,
+        data_json TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL,
+        updated_by TEXT NOT NULL DEFAULT '',
+        FOREIGN KEY(owner_user_id) REFERENCES users(id)
+    )""")
+    connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_system_sheets_name ON system_sheets(system, LOWER(name))")
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_system_sheets_owner ON system_sheets(owner_user_id)")
+
+
+def _system_battles(connection, is_postgres):
+    """11.1 Phase 3c: the other systems' content (bestiary...), what each pin
+    of a battle map is in that system, and who sees the battle."""
+    connection.execute("""CREATE TABLE IF NOT EXISTS system_content (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        system TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        data_json TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'custom',
+        version INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL,
+        updated_by TEXT NOT NULL DEFAULT ''
+    )""")
+    connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_system_content_name "
+                       "ON system_content(system, kind, LOWER(name))")
+    connection.execute("""CREATE TABLE IF NOT EXISTS system_pins (
+        pin_id INTEGER PRIMARY KEY,
+        session_id INTEGER NOT NULL,
+        sheet_id INTEGER,
+        data_json TEXT NOT NULL DEFAULT '{}'
+    )""")
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_system_pins_session ON system_pins(session_id)")
+    connection.execute("""CREATE TABLE IF NOT EXISTS system_battles (
+        session_id INTEGER PRIMARY KEY,
+        shared INTEGER NOT NULL DEFAULT 0
+    )""")
+
+
+def _value(row, key):
+    return row[key] if hasattr(row, "keys") or isinstance(row, dict) else row[0]
+
+
+def current_version(connection):
+    """The highest migration recorded in a database (0 for an empty one).
+    11.0.0: "empty" means the table does not exist; any other error (a lock,
+    a timeout, no permission) propagates. It used to read as 0, an empty
+    database, which let the dev build initialize the players' one."""
+    if type(connection).__module__ == "sqlite3":
+        exists = connection.execute("SELECT COUNT(*) AS ok FROM sqlite_master WHERE type='table' "
+                                    "AND name='schema_migrations'").fetchone()
+    else:
+        exists = connection.execute("SELECT to_regclass('schema_migrations') IS NOT NULL AS ok").fetchone()
+    if not _value(exists, "ok"):
+        return 0
+    row = connection.execute("SELECT MAX(version) AS version FROM schema_migrations").fetchone()
+    return int(_value(row, "version") or 0)
+
+
 MIGRATIONS = (
     Migration(1, "create_initial_schema", _create_initial_schema),
     Migration(
@@ -1916,7 +2043,17 @@ MIGRATIONS = (
     Migration(42, "sheet_requests_item_uses_and_loadout", _requests_loadout_and_counter),
     Migration(43, "arsenal_items_in_the_catalog", _arsenal_in_the_catalog),
     Migration(44, "arsenal_cart_and_storage", _cart_and_storage),
+    Migration(45, "instance_identity", _instance_identity),
+    Migration(46, "campaign_map_image", _campaign_map_image),
 )
+# Not released yet: only dev builds have them, so a stable fix release never
+# asks the players' database for an upgrade. At the release, move them up.
+DEV_MIGRATIONS = (
+    Migration(47, "system_sheets", _system_sheets),
+    Migration(48, "system_battles", _system_battles),
+)
+if channel.is_dev():
+    MIGRATIONS += DEV_MIGRATIONS
 
 
 def apply_migrations(connection, is_postgres, up_to=None):

@@ -45,6 +45,13 @@ class DiscordBridgeTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_an_empty_database_never_empties_the_backup(self):
+        import json
+        backup = json.dumps({"Kai": {"dono": 1}})
+        self.bridge.FICHAS_FILE.write_text(backup, encoding="utf-8")
+        self.assertEqual(self.bridge.load_fichas(), {})
+        self.assertEqual(self.bridge.FICHAS_FILE.read_text(encoding="utf-8"), backup)
+
     def test_fichas_json_mirrors_the_database_and_offline_edits_are_pushed(self):
         import json
         ficha = {"dono": 42, "atributos": {"vigor": 1, "tecnica": 0, "mente": 0, "nucleo": 1},
@@ -204,6 +211,64 @@ class DiscordBridgeTests(unittest.TestCase):
         self.assertEqual((live["id"], live["discord_ids"]), (session, ["42", "900"]))
         self.battle.end_battle(session, self.gm)
         self.assertIsNone(self.bridge.live_battle())
+
+
+class BotUsesThePlayersConnectionTests(unittest.TestCase):
+    def test_a_dev_source_tree_still_gives_the_bot_the_players_connection(self):
+        """11.0.0: the bot imports the app from the source tree, usually on
+        the dev channel: it must still read the players' saved connection
+        (else it falls back to fichas.json, which later overwrites the database)."""
+        import sys as _sys
+        from unittest import mock
+        bot = Path(__file__).resolve().parents[2] / "discord-bot"
+        if not (bot / "lsh_bridge.py").is_file():
+            self.skipTest("the bot isn't next to the app")
+        for folder in (str(Path(__file__).resolve().parents[1] / "app"), str(bot)):
+            if folder not in _sys.path:
+                _sys.path.insert(0, folder)
+        import channel
+        import lsh_bridge
+        seen = []
+
+        def settings():
+            seen.append(channel.CHANNEL)
+            return "", "verify-full", ""
+        fresh = dict(lsh_bridge._state, tried=False, db=None, retry_at=0.0)
+        with mock.patch.object(channel, "CHANNEL", "dev"), mock.patch.dict(lsh_bridge._state, fresh), \
+                mock.patch.dict("os.environ", {"LSH_BRIDGE": ""}), \
+                mock.patch("postgres_connection.connection_settings", settings), \
+                mock.patch("db_registry.default_id", return_value=None):
+            self.assertFalse(lsh_bridge._connect())
+        self.assertEqual(seen, ["stable"])
+
+    def test_the_bot_stays_on_the_standard_database(self):
+        """Opening another game in the app (a test one) used to move the bot there."""
+        import sys as _sys
+        from unittest import mock
+        bot = Path(__file__).resolve().parents[2] / "discord-bot"
+        if not (bot / "lsh_bridge.py").is_file():
+            self.skipTest("the bot isn't next to the app")
+        for folder in (str(Path(__file__).resolve().parents[1] / "app"), str(bot)):
+            if folder not in _sys.path:
+                _sys.path.insert(0, folder)
+        import channel
+        import lsh_bridge
+        opened = []
+
+        class Stop(Exception):
+            pass
+
+        def database(entry_id):
+            opened.append(entry_id)
+            raise Stop
+        fresh = dict(lsh_bridge._state, tried=False, db=None, retry_at=0.0)
+        with mock.patch.object(channel, "CHANNEL", "dev"), mock.patch.dict(lsh_bridge._state, fresh), \
+                mock.patch.dict("os.environ", {"LSH_BRIDGE": "", "LSH_DATABASE_URL": ""}), \
+                mock.patch("postgres_connection.connection_settings", side_effect=AssertionError("the open game")), \
+                mock.patch("db_registry.default_id", return_value="players"), \
+                mock.patch("db_registry.entry_database", database):
+            self.assertFalse(lsh_bridge._connect())
+        self.assertEqual(opened, ["players"])
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ from PySide6.QtGui import (
     QPixmap, QPolygonF,
 )
 from PySide6.QtWidgets import (
-    QApplication, QGraphicsEllipseItem, QGraphicsItem, QGraphicsPixmapItem,
+    QApplication, QGraphicsEllipseItem, QGraphicsItem, QGraphicsPixmapItem, QGraphicsSimpleTextItem,
     QGraphicsPolygonItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView,
     QLabel, QToolTip, QWidget,
 )
@@ -59,9 +59,14 @@ LIGHT_TEXT = QColor("#eef4ef")
 
 
 def map_image_path():
+    """The image LSH shipped before 11.0.0 (migration 46 stores it in the
+    databases already in use; the map itself now shows the database's)."""
     if getattr(sys, "frozen", False):
         return Path(sys._MEIPASS) / "app" / "img" / "example_map.png"
     return Path(__file__).resolve().parents[1] / "img" / "example_map.png"
+
+
+NO_MAP_TEXT = "NO MAP IMAGE YET\n\nthe GM sets one: ADMIN MAP → MAP IMAGE..."
 
 
 def _mix(color, other, amount):
@@ -576,13 +581,24 @@ class TerritoryMapCanvas(QGraphicsView):
         self._plots_signature = None
         self._plot_graphics = {}
         self._pings = []
-        self._image = QPixmap(str(map_image_path()))
-        if self._image.isNull():
-            raise RuntimeError(f"Could not load map image: {map_image_path()}")
         self._scene = QGraphicsScene(self)
         self._scene.setSceneRect(0, 0, MAP_WIDTH, MAP_HEIGHT)
         self.setScene(self._scene)
-        self._scene.addItem(QGraphicsPixmapItem(self._image))
+        # 11.0.0 Phase 2: the image comes from the database (set_map_image);
+        # until there is one, a plain board with a hint.
+        self.has_map_image = False
+        self._image_item = QGraphicsPixmapItem()
+        self._scene.addItem(self._image_item)
+        self._no_map = QGraphicsSimpleTextItem(NO_MAP_TEXT)
+        self._no_map.setBrush(QColor("#6f8a7c"))
+        no_map_font = QFont()
+        no_map_font.setPointSize(22)
+        no_map_font.setBold(True)
+        self._no_map.setFont(no_map_font)
+        box = self._no_map.boundingRect()
+        self._no_map.setPos((MAP_WIDTH - box.width()) / 2, (MAP_HEIGHT - box.height()) / 2)
+        self._no_map.setZValue(0.1)
+        self._scene.addItem(self._no_map)
         # Dim the bright base art so territory fills, names and pings read.
         self._dimmer = QGraphicsRectItem(0, 0, MAP_WIDTH, MAP_HEIGHT)
         self._dimmer.setPen(Qt.PenStyle.NoPen)
@@ -617,6 +633,27 @@ class TerritoryMapCanvas(QGraphicsView):
         self._pulse.timeout.connect(self._advance_pulse)
 
     # ----------------------------------------------------------- appearance
+    def set_map_image(self, data):
+        """Show ``data`` (PNG/JPEG bytes) as the map, fitted into the map
+        area without stretching; None or unreadable bytes: the placeholder."""
+        pixmap = QPixmap()
+        if data:
+            pixmap.loadFromData(bytes(data))
+        if pixmap.isNull():
+            self._image_item.setPixmap(QPixmap())
+            self.has_map_image = False
+        else:
+            if (pixmap.width(), pixmap.height()) != (MAP_WIDTH, MAP_HEIGHT):
+                pixmap = pixmap.scaled(MAP_WIDTH, MAP_HEIGHT, Qt.AspectRatioMode.KeepAspectRatio,
+                                       Qt.TransformationMode.SmoothTransformation)
+            self._image_item.setPixmap(pixmap)
+            self._image_item.setPos((MAP_WIDTH - pixmap.width()) / 2, (MAP_HEIGHT - pixmap.height()) / 2)
+            self.has_map_image = True
+        self._no_map.setVisible(not self.has_map_image)
+
+    def map_image_pixmap(self):
+        return self._image_item.pixmap()
+
     def set_map_dim(self, percent):
         self.map_dim = max(0, min(80, int(percent)))
         self._dimmer.setBrush(QColor(4, 8, 6, round(255 * self.map_dim / 100)))

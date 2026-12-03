@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 from postgres_connection import (
     DEFAULT_CONNECTION_SETTINGS,
+    default_connection_settings,
     PostgreSQLConnectionError,
     _connection_error_detail,
     check_postgresql_connection,
@@ -26,7 +27,10 @@ from postgres_connection import (
 
 class PostgreSQLConnectionTests(unittest.TestCase):
     def test_setup_defaults_include_only_non_secret_connection_fields(self):
-        self.assertEqual(DEFAULT_CONNECTION_SETTINGS, {
+        import channel
+        with patch.object(channel, "CHANNEL", "stable"):
+            stable_defaults = default_connection_settings()
+        self.assertEqual(stable_defaults, {
             "host": "cloudhost.tail138cf8.ts.net",
             "port": "5432",
             "database": "lsh_data_bank",

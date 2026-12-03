@@ -1,0 +1,1 @@
+✅ cleanup the readme, remove clutter and the emojis, make it concise  (11.0.0: README.md 734 -> 251 lines, no emojis)

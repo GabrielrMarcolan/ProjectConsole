@@ -267,33 +267,83 @@ class LoginWindowTests(unittest.TestCase):
         discord_webhooks.suspend("")
         test_copy.release_window_lock()
 
-    def test_the_two_sides_say_what_they_are(self):
-        self.assertTrue(self.login.main_mode.isChecked())
-        self.assertIn("players' database", self.login.mode_help.text())
-        self.login.test_mode.click()
-        self.assertTrue(self.login.test_mode.isChecked())
-        self.assertIn("MAKE THE COPY + SIGN IN", self.login.submit.text())
-        self.assertIn("TEST TOOLS", self.login.mode_help.text())
-        self.assertTrue(self.login.remember_login.isHidden())
-        self.login.main_mode.click()
+    def test_the_login_has_no_test_copy_switch(self):
+        self.assertFalse(hasattr(self.login, "test_mode"))
+        self.assertTrue(self.login.mode_help.isHidden())
         self.assertEqual(self.login.submit.text(), "AUTHENTICATE")
 
-    def test_one_click_makes_the_copy_and_never_touches_the_remembered_login(self):
-        self.login.test_mode.click()
+    def test_signing_in_on_the_copy_never_touches_the_remembered_login(self):
+        test_copy.make_test_copy(self.main, name="Mesa")
+        self.auth.openTestCopy(False)                                          # (CHOOSE DATABASE > the copy)
+        _wait(self.auth)
+        self.assertIn("SIGN IN TO THE TEST COPY", self.login.submit.text())
+        self.assertIn("Copy of Mesa", self.login.mode_help.text())
+        self.assertFalse(self.login.mode_help.isHidden())
+        self.assertIn("TEST COPY", self.login.database_line.text())
+        self.assertTrue(self.login.remember_login.isHidden())
         self.login.username.setText("gm")
         self.login.password.setText(GM_PASSWORD)
         with patch("qt_app.save_remembered_login", side_effect=AssertionError("remembered")):
             self.login._submit()
             _wait(self.auth)
-        self.assertTrue(self.auth.testMode)
         self.assertEqual(self.auth.user["username"], "gm")
-        self.auth._user = None                                                 # (signed out on the copy)
-        self.login._refresh()
-        self.assertIn("SIGN IN TO THE TEST COPY", self.login.submit.text())
-        self.assertFalse(self.login.fresh_copy.isHidden())
-        self.assertIn("Copy made", self.login.mode_help.text())
-        self.login.fresh_copy.setChecked(True)
-        self.assertIn("FRESH COPY + SIGN IN", self.login.submit.text())
+
+    def test_a_copy_of_a_chosen_database(self):
+        with patch("db_registry.entry_database", return_value=self.main) as source, \
+                patch("db_registry.get_entry", return_value={"name": "Mesa", "system": "motus"}):
+            self.auth.openTestCopy(True, "gm", GM_PASSWORD, "entry-1")
+            _wait(self.auth)
+        source.assert_called_once_with("entry-1")
+        self.assertTrue(self.auth.testMode, self.auth.status)
+        self.assertEqual(test_copy.copy_info()["source"], "Mesa")
+
+    def test_a_copy_of_a_published_database(self):
+        with patch("db_registry.published_database", return_value=self.main) as source, \
+                patch("db_registry.published_entry", return_value={"name": "LSH (Tailscale)"}):
+            self.auth.openTestCopy(True, "gm", GM_PASSWORD, "published:abc")
+            _wait(self.auth)
+        source.assert_called_once_with("abc")
+        self.assertTrue(self.auth.testMode, self.auth.status)
+        self.assertEqual(test_copy.copy_info()["source"], "LSH (Tailscale)")
+
+    def test_the_picker_offers_copies_in_dev_only(self):
+        import channel
+        import qt_databases
+        test_copy.make_test_copy(self.main, name="Mesa")
+        for build, shown in (("dev", True), ("stable", False)):
+            with patch.object(channel, "CHANNEL", build), patch("test_copy.copy_folder", return_value=test_copy.copy_folder()):
+                picker = qt_databases.DatabasePicker(self.auth)
+                texts = [picker.saved_list.item(i).text() for i in range(picker.saved_list.count())]
+                self.assertEqual(any("TEST COPY" in text for text in texts), shown, build)
+                self.assertEqual(hasattr(picker, "copy_button"), shown, build)
+                if shown:
+                    picker.saved_list.setCurrentRow(next(i for i, text in enumerate(texts) if "TEST COPY" in text))
+                    self.assertTrue(picker.delete_button.isEnabled())
+                    with patch.object(self.auth, "openTestCopy") as opened:
+                        picker._open()
+                    opened.assert_called_once_with(False)
+                picker.close()
+
+    def test_a_database_that_cannot_be_reached_leaves_the_copy(self):
+        test_copy.make_test_copy(self.main, name="Mesa")
+        self.auth.openTestCopy(False)
+        _wait(self.auth)
+        self.assertTrue(self.auth.testMode)
+        with patch("db_registry.select_entry", side_effect=ValueError("gone")):
+            self.auth.selectDatabase("entry-1")
+            _wait(self.auth)
+        self.assertFalse(self.auth.testMode)                                   # (not "TEST COPY" with nothing open)
+        self.assertIsNone(self.auth._db)
+        self.assertFalse(discord_webhooks.suspended())
+
+    def test_deleting_the_copy(self):
+        test_copy.make_test_copy(self.main)
+        test_copy.hold_window_lock()
+        with self.assertRaises(ValueError):
+            test_copy.delete_test_copy()                                       # (this window is on it)
+        test_copy.release_window_lock()
+        test_copy.delete_test_copy()
+        self.assertIsNone(test_copy.copy_info())
 
 
 class TestToolsTests(unittest.TestCase):

@@ -18,6 +18,288 @@ HOW TO READ THIS
   Each item: what it is -> what I did -> what you need to say or do.
 
 ====================================================================
+11.0.11  (you: "continue finding bugs")
+          Database: no change for the players (46). In dist-dev, not published.
+====================================================================
+[x] 1. SECURITY: the GM of ANY game (since 11.0.0 anyone can host one) could publish
+    an "update" (any program, called "LSH 12.0") and every player of that game was
+    offered to install it. Updates now come only from the players' database
+    (LSH (Tailscale)): only you publish them.
+[x] 2. The Discord webhooks were the PC's, not the game's: opening another game (a
+    test game, a D&D one, someone else's) would post its missions and battles in
+    the campaign's Discord channels. Each database has its own webhooks now; the
+    ones set before stay with the players' database. (None are set on this PC.)
+[x] 3. An invite code pasted from Discord / WhatsApp with something around it
+    (`code`, ```code```, "here is the code: ...") was "damaged". It's read now.
+[ ] 4. YOU: install dist-dev, try CHOOSE DATABASE / JOIN / ADVANCED / HOST ON THIS PC;
+    tell me what's wrong.
+
+====================================================================
+11.0.10  (you: "continue finding bugs")
+          Database: no change for the players (46). In dist-dev, not published.
+====================================================================
+[x] 1. The GM's host restarted (STOP / START, WHO CAN CONNECT, the PC woke up): a
+    player's open LSH failed its next clicks ("server closed the connection
+    unexpectedly"), up to 6 in a row. It reconnects by itself now.
+[x] 2. DELETE GAME on a VPN host with the VPN off: the game was deleted, but LSH said
+    it failed and the list kept it. It's deleted and gone from the list.
+[x] 3. The dev build's host on your PC (beside the published one) used the same LAN
+    discovery port and firewall rule names: CREATE DATABASE in dev would rewrite or
+    delete the published host's firewall rule, and dev's games weren't found on the
+    network while the published host ran. Dev has its own port and rules now
+    (nothing published changed).
+[x] 4. ADVANCED with a typo while a joined game was open said "ask the GM for a new
+    invite code". The advice is now for what you typed.
+[x] 5. HOST ON THIS PC > WHO CAN CONNECT (e.g. LAN -> VPN) now tells you players need
+    a new invite code. CREATE DATABASE with the VPN off pointed at a choice the
+    wizard doesn't let you change: it points at HOST ON THIS PC.
+[x] 6. (Replaced by 11.0.11's test, below.)
+
+====================================================================
+11.0.9  (you: "fix all bugs relating to the new database and connection settings")
+          Database: no change for the players (46). In dist-dev, not published.
+====================================================================
+[x] 1. JOIN a game found on the network with an older invite code (the GM's PC got
+    another address from the router since): it failed. It joins where it answered.
+[x] 2. The GM joining their own game on the hosting PC turned it into a "joined"
+    copy (DELETE / FORGET then misbehaved). It stays the hosted game.
+[x] 3. An invite code made while the game is THIS PC ONLY now says so on another
+    PC (it said "is the GM's PC on?").
+[x] 4. INVITE CODE with the VPN / Wi-Fi off made a code players were told was
+    damaged. It now says to connect the VPN / Wi-Fi first.
+[x] 5. ADVANCED with the GM's new address for a saved game failed the certificate
+    check and added a copy: it now moves that game to the new address.
+[x] 6. A host with many games (or a very long name) broke the LAN scan: nobody found
+    any game. Game names are at most 60 characters.
+[x] 7. Every failed connection said "check that PostgreSQL is running" after 10 s.
+    It now says why: wrong password, other certificate, the PC is off. Joined
+    games get advice about the GM / invite code (not root.crt / Tailscale), and a
+    timeout is no longer called "certificate expired".
+[x] 8. (Replaced by 11.0.10's test, below.)
+
+====================================================================
+11.0.8  (you: "for now lets put dnd system as a work in progress, fix all bugs relating to the new
+          database and connection settings, as to prepare for a future android apk adaptation")
+          Database: no change for the players (46). In dist-dev, not published.
+====================================================================
+[x] 1. D&D: shown as "D&D 5e (work in progress)" in CREATE DATABASE (dev). Parked.
+[x] 2. REMEMBER LOGIN belongs to the game it was saved on: opening another game no
+    longer signs in there with your name and password (it failed, or worse). The
+    one you had already saved stays with the players' database.
+[x] 3. A JOINED GAME keeps every address of its invite: when the GM's Wi-Fi address
+    doesn't answer, LSH tries the VPN one (and the other way around) by itself.
+[x] 4. ADVANCED on a game already in the list (joined / hosted) failed the
+    certificate check and made a second copy of it in the list: it now changes
+    that game. A typed port that isn't a number says so.
+[x] 5. A damaged databases.json no longer crashes CHOOSE DATABASE; a bogus answer
+    on the network (a wrong port) no longer breaks the LAN scan; an invite code
+    with wrong addresses is refused as damaged.
+[x] 6. ANDROID (future): README-DEV says what the joining side uses and what is
+    Windows-only (the saved passwords in Credential Manager need a replacement).
+[x] 7. (Replaced by 11.0.9's test, below.)
+
+====================================================================
+11.0.7  (you: "ok i can see the dnd working and i tested the database, lets do some find bugs")
+          Database: no change for the players (46). D&D is dev only. In dist-dev, not published.
+====================================================================
+[x] 1. BATTLE CRASHES / LEAKS: a spell of rays with nobody to hit crashed (division
+    by zero); a player's area spell told them the names of hidden enemies it hit.
+[x] 2. PAGE: a monster's text action (Multiataque, Rugido) can be used; a thrown
+    weapon (adaga, azagaia, lança) can be thrown (it only reached 1 square).
+[x] 3. SHEET PAGE: taking damage while editing let SALVAR undo the GM's changes;
+    a long rest while editing lost its exhaustion change; the speed takes halves
+    (10,5 m), also in !ficha editar.
+[x] 4. RULES: one advantage cancels any number of disadvantages (it gave
+    disadvantage); exhaustion 3+ gives disadvantage on concentration and death
+    saves; exhaustion / poison give disadvantage on initiative; a player's save in
+    the battle feels PARALISADO / IMPEDIDO / Esquivar (only monsters' did); a 20
+    against death gives the turn back (action and movement); an opportunity attack
+    is melee; the second hand keeps a negative modifier; a touch spell on someone
+    paralysed or unconscious right there is a critical; an enemy that can't act
+    doesn't disturb an archer; a typed HP is exactly that HP (temporary PV aside).
+[x] 5. DATA: "Balança de mercador" / "Flecha Assassina" aren't spent as ammunition;
+    editing one of your spells again keeps its class of yours; a deleted sheet
+    takes its pin picture; odd typed values no longer crash a form.
+[ ] 6. YOU: keep testing; tell me what is wrong.
+
+====================================================================
+11.0.6  (you: "tried creating a database with dnd on another computer ... certificate verify failed")
+          Database: no change for the players (46). In dist-dev (DEV build), not published.
+====================================================================
+[x] 1. CREATE DATABASE failed on a PC that has a root.crt of another PostgreSQL
+    connection (or PGSSLROOTCERT): the host's server was checked against that one.
+    The host now always uses its own certificate (create, delete, backup, new invite).
+[ ] 2. YOU: install the 11.0.6 on that computer and CREATE DATABASE again (nothing to
+    clean up first).
+
+====================================================================
+11.0.5  (you: "I tried to host the test via the runqtpreview but it did not work i guess,
+          just fix the bugs and add it to the dev dist")
+          Database: no change for the players (46). dist-dev is now the DEV build
+          (D&D and copies on): it installs as LSH DATA BANK (DEV), apart from yours.
+====================================================================
+[x] 1. HOST ON THIS PC with nothing hosted: START waited and failed with no reason,
+    APPLY showed a raw Python error. Now only CREATE DATABASE is offered there.
+[x] 2. MAKE A COPY FOR TESTING: the dev build's list starts empty, so there was nothing
+    to copy. It now also lists the published LSH's databases on this PC
+    ("[published LSH]"); it only reads them, and asks for the GM's login.
+[x] 3. A Windows startup entry left by a host that is gone removes itself.
+[ ] 4. YOU: install dist-dev\LSH-Setup.exe (the DEV one), CHOOSE DATABASE > CREATE
+    DATABASE, then MAKE A COPY FOR TESTING. If it fails, send me what it says.
+
+====================================================================
+11.0.4  (you: "i want the creator to be able to delete it ... remove the button ... remake the feature
+          to just let u make a copy on the choose database ... the bugs solved before we publish")
+          Database: no change for the players (46). NOT PUBLISHED: still testing.
+====================================================================
+[x] 1. DELETE in CHOOSE DATABASE (and in HOST ON THIS PC): deletes a game hosted on
+    this PC for good. You type its name; a backup is saved first (host\deleted).
+    Joined games, and the players' database, can't be deleted there.
+[x] 2. NOTHING GETS LOST: a hosted game that was forgotten still shows ("hosted
+    here, not in your list"): OPEN puts it back, DELETE removes it. A game whose
+    making failed leaves nothing behind. Your "test" is one of these.
+[x] 3. You deleted "test": checked, it is gone (list, server, password). No backup
+    file exists: the backup box was unticked.
+[x] 4. MAIN DATABASE / TEST COPY buttons: gone from the login. In dev: CHOOSE
+    DATABASE > MAKE A COPY FOR TESTING (private, with the test windows, or hosted).
+[x] 5. PICKER BUGS: opening a stopped hosted game starts its server; a hosted
+    standard database no longer fails when LSH opens before the host; your own
+    games aren't "found on the network"; a busy LSH says so; a failed connection
+    no longer stays marked as TEST COPY; a new game keeps your autostart choice.
+[x] 6. D&D BUGS (dev): rays and missiles are one cast (targets one by one); ending
+    concentration frees its targets; saves repeat at the end of the turn; a hit
+    during a battle no longer blocks SALVAR; big battles take few queries; battle
+    music, !batalha and !iniciativa work in D&D; pin pictures; the stat block.
+[ ] 7. YOU: keep testing D&D and the picker; say what is wrong. Known limits: zones
+    that stay on the map (Guardiões Espirituais, Raio Lunar) are run by hand, big
+    monsters use one square, legendary actions are the GM acting off its turn.
+
+====================================================================
+11.0.3  (you: "yes" to starting PostgreSQL when it is completely stopped)
+          Database: no change for the players (46).
+====================================================================
+[x] 1. STOPPED POSTGRESQL: opening LSH on this PC also starts PostgreSQL when it
+    isn't running at all (Windows asks for permission). Other PCs: nothing.
+[ ] 2. YOU: the Windows question itself can only be tried for real: it was not
+    tested here (it would stop the server you play on).
+
+====================================================================
+11.0.2  (you: "fix the restart problem automatically by opening the app ... adapt discord bot ... continue")
+          Database: no change for the players (46). Dev builds: migration 47.
+====================================================================
+[x] 1. THE RESTART PROBLEM FIXES ITSELF: opening LSH on this PC finds it and
+    restarts PostgreSQL (Windows asks for permission once). Replaces item 2
+    of 11.0.1. Players' PCs are not affected.
+[ ] 2. YOU: after the next restart of this PC, open LSH before the players: if
+    Windows asks to run PowerShell as administrator, choose Yes.
+--- Phase 3a: D&D 5e (dev only) ---
+[x] 3. D&D FICHAS: 9 races, 12 classes (multiclass), scores (standard / points /
+    dice), skills, saves, attacks, PV and death saves, rests, spell slots,
+    vantagem/desvantagem, criticals. Each player edits theirs; the GM sees all
+    and can lock. Rules from the SRD 5.1 (credit at the end of the sheet).
+[x] 4. DISCORD BOT BY SYSTEM: on a D&D database !ficha !fichas !stats !dados and
+    the new !rolar !descanso !magia use the D&D sheets; Motus commands say so.
+    Motus databases: the same as before. Collections (!sb) are one list for
+    every system. RESTART THE BOT to get it.
+[ ] 5. YOU: try D&D: run_qt_preview.bat, CREATE DATABASE > D&D 5e.
+[x] 6. PHASE 3b, dev only: MAGIAS (slots, upcast, rituals, pact, prepared limit,
+    concentration with its CON save on damage), INVENTÁRIO (37 weapons, 12
+    armours + shield in the catalogue, CA from what is worn, weapon attacks,
+    weight, 3 attunements, coins) and RECURSOS (uses by rest). Bot: !magia
+    <nome>, !equipamentos, !recurso. You type the spells in for now.
+[x] 7. PHASE 3c, dev only: BESTIÁRIO (the GM writes the monsters) and BATTLE on the
+    same map: no operation needed, d20 + DES, action / bonus / reaction, attacks
+    against the CA, cover, ranges, areas, saves, resistances, 14 conditions and
+    exhaustion, concentration, death saves, opportunity attacks, ammunition.
+    A dev D&D game made before asks for its update at login (48).
+[ ] 8. YOU: try a D&D battle: run_qt_preview.bat, a D&D game, BATTLE > NEW SESSION,
+    ADD PIN (characters), BESTIÁRIO (monsters), START BATTLE.
+[x] 9. PHASE 3d, dev only: 319 spells, 334 monsters, 598 items (weapons and armour
+    included), races, classes, background and feat from the SRD 5.1; + DO CATÁLOGO on
+    the sheet; SUBIR DE NÍVEL; CONTEÚDO (GM): your own spells, items, monsters, races,
+    classes, subclasses, backgrounds and feats (editing an SRD one makes yours count).
+    Names, numbers and a summary of each spell are in Portuguese; the long texts
+    (most monster traits, magic items, full spell texts) are still the original
+    English below them: no Portuguese translation with a usable licence was found.
+[ ] 10. YOU: decide: leave the long texts in English, translate them yourself in
+    CONTEÚDO, or have them translated. Legendary actions are text for now.
+[ ] 11. YOU: when D&D is good, say "release D&D": migrations 47 + 48 go to the
+    players' build then (the database asks for the GM's update).
+
+====================================================================
+11.0.1  (you: "cant connect to the database ... add a standard database config so the window doesnt open every time")
+          Database: no change (46).
+====================================================================
+[x] 1. CAN'T CONNECT: the PC restarted on 01/12 and PostgreSQL started before
+    Tailscale had its address, so it listened on localhost only: nobody could
+    reach it. Restarted with your LSH_Postgres_Quick_Fix; the Tailscale name
+    answers again.
+[ ] 2. YOU: it comes back on any restart where PostgreSQL wins that race. The
+    lasting fix is a server setting (listen_addresses = '*'; pg_hba still lets
+    in only this PC and Tailscale): say if you want it. Until then, run the
+    quick fix after a restart.
+[x] 3. STANDARD DATABASE: LSH opens it at every start (CHOOSE DATABASE > SET AS
+    STANDARD; yours starts as LSH (Tailscale)). The window opens by itself only
+    when no database is configured, not when one can't be reached.
+
+====================================================================
+11.0.0 DEV  (you: "an option to change systems ... LAN ... create a database ... only for dev")
+          Phase 0 of docs\superpowers\specs\2026-12-01-multi-system-hosting-design.md
+          Database: migration 45 (lsh_instance). The players stay on 10.21.0: nothing here reaches them.
+====================================================================
+[x] 1. THE DEV BUILD CAN'T TOUCH THE LIVE DATABASE. Settings folder
+    %LOCALAPPDATA%\LSHDataBank-dev, passwords "... (dev)" in Credential
+    Manager, no default host. It signs in only to a database it created
+    itself; on the players' one it says THIS DATABASE BELONGS TO THE
+    PUBLISHED LSH and allows only a TEST COPY (read-only snapshot).
+[x] 2. Installs as "LSH DATA BANK (DEV)" beside the players' version; no
+    updates offered, installed or published; the version shows "-dev".
+[x] 3. publish-dist.bat refuses a dev build; check_version.py checks the channel.
+[ ] 4. YOU: to test, open the dev build and use TEST COPY (it holds a copy of
+    the live data made for you), or point it at a NEW empty database.
+--- Phase 1 (hosting, picker, invites, discovery) ---
+[x] 5. CHOOSE DATABASE on the login screen: SAVED games, games FOUND on this
+    network, CREATE DATABASE, JOIN WITH INVITE CODE, HOST ON THIS PC, ADVANCED.
+[x] 6. CREATE DATABASE hosts the game on this PC (LSH's own PostgreSQL, port
+    5440; this PC / LAN-Wi-Fi / VPN; firewall asked once; starts with Windows).
+[x] 7. Invite codes (LSH1-...) carry the password: send them privately. Joining
+    checks the host's certificate against the code.
+[x] 8. COPY A DATABASE INTO DEV (dev only): from the TEST COPY or a saved
+    database, with its GM login -> a real dev game other PCs can join.
+[ ] 9. YOU: try it with a second PC on the same Wi-Fi: CREATE DATABASE (LAN) on
+    this PC, then JOIN WITH INVITE CODE on the other one.
+--- Phase 2 (game systems, the Motus Ultimatum name) --- Database: migration 46.
+[x] 10. EVERY DATABASE HAS A GAME SYSTEM. All of yours are "Motus Ultimatum":
+    the name shows in the title bar, the side menu, VERSION and the picker.
+    LSH shows only the pages and console commands the game's system has
+    (Motus: all of them, as before). A D&D 5e database is refused for now
+    with "this LSH version doesn't have it yet" (D&D is Phase 3).
+[x] 11. THE MAP IMAGE IS THE DATABASE'S. Your games keep the same map (the
+    update stores it in the database); a new game shows "NO MAP IMAGE YET"
+    until the GM picks one: ADMIN MAP -> MAP IMAGE... (PNG/JPEG, up to 8 MB).
+[x] 12. A NEW MOTUS GAME STARTS WITH RULES ONLY: perks, research tree,
+    conditions and settings; no Arsenal items, catalog, map or documents.
+[x] 13. Phase 1 small fixes: no more freeze reading the network (read once,
+    reused 30 s); a THIS PC ONLY game no longer shows on other PCs' scans; a
+    joined game follows the GM's PC to its new address (only when the old one
+    stopped answering and the new one proves it has the same certificate);
+    CREATE can't be cancelled half-way; the picker also opens by itself when
+    the saved game can't be reached.
+[ ] 14. YOU: on the dev build, open the TEST COPY (your live data) and check
+    the map, sheets, BP and research look the same as on 10.21.0.
+--- LIVE 2026-12-02 --- the players' database is at schema 46; dist-published is 11.0.0.
+[ ] 18. YOU: install dist-published LSH-Setup.exe on this PC, sign in, then send
+    it to every player (10.21.0 can't open the updated database). Backups and
+    the 10.21.0 installer are in Desktop, lsh, backups.
+[x] 15. BUILD BUG: build.bat could say BUILD SUCCESS after failed tests (Python
+    crashed closing Qt and hid the result). tests\run_all.py reports it now.
+[x] 16. The connection a PC used before 11.0.0 shows up in CHOOSE DATABASE as
+    "LSH (Tailscale)", already selected.
+[x] 17. README.md (order.txt): 734 -> 251 lines, no emojis, version history
+    removed. Finer rule details (single perks, item numbers) were cut too: the
+    old text is in git if you want some of it back.
+
+====================================================================
 10.24.1  (you: "continue fixing all bugs you can find, essentially on the session and the lag")
           Database: no change (still 44).
 ====================================================================
@@ -119,6 +401,27 @@ HOW TO READ THIS
     the repository's HISTORY (old commits): rotating it (item K) is what
     makes it useless.
 [x] 15. TESTS: 760 OK (9 new this pass), UI crawls 301 + 268 clicks, 0 errors.
+[x] 16. (fourth pass) TWO NEW FUZZERS drive the real windows: two MESSENGER
+    windows chatting, and a live BATTLE in a GM + a player window, with the
+    requests finishing in random order, checking after each settle that the
+    screen shows what the database says. What they found:
+[x] 17. BUG: OPENING A CHAT DIDN'T CLEAR "MESSENGER (n)". The chat was
+    marked read on the server, but the badge and the chat's count in the
+    list kept the old number until the next new message somewhere. Fixed;
+    and a count read before you opened the chat, arriving last, no longer
+    puts the old number back.
+[x] 18. BUG: A NEW GROUP WITH NO MESSAGE YET never showed in the open
+    messenger. The 10 s check now also sees which chats you are in.
+[x] 19. LAG: OPENING A 100-MESSAGE CHAT TOOK 0.4-0.6 s (every bubble added
+    on screen, every old one removed one by one: ~21,000 Qt events, each
+    through the app's two event filters). Now the chat is built off screen
+    and swapped in at once, and the filters sort events by their class
+    first: ~0.26 s, half the events. Every event of the app is cheaper too.
+[x] 20. The battle in two windows (moves, NEXT TURN, ± HP, pins added and
+    deleted, a 3rd window's changes, the GM's PLAYER SCREEN) showed no
+    wrong board in 1,500+ random steps. Both fuzzers and the battle /
+    messenger tests also pass on a real PostgreSQL.
+[x] 21. TESTS: 765 OK (5 new this pass); UI crawls 299 + 268 clicks, 0 errors.
 
 ====================================================================
 10.24.0  (order.txt: the arsenal tiers at a glance; the loadout as a free shopping cart, BUY;

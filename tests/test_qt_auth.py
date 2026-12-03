@@ -46,7 +46,7 @@ class QtAuthTests(unittest.TestCase):
 
                 class _Rows:
                     def fetchone(self):
-                        return {"version": MIGRATIONS[-1].version}
+                        return {"version": MIGRATIONS[-1].version, "ok": True}
 
                 class _Con:
                     def execute(self, *_args):
@@ -67,6 +67,8 @@ class QtAuthTests(unittest.TestCase):
                 patch("qt_auth.connection_settings", return_value=("dsn", "verify-full", "")),
                 patch("qt_auth.LSHDatabase", SlowDatabase),
                 patch("qt_auth.remembered_login", return_value=None),
+                patch("qt_auth.foreign_database", return_value=False),   # 11.0.0 (a fake database)
+                patch("qt_auth.system_refusal", return_value=None),      # 11.0.0 Phase 2 (same)
             ):
                 controller = AuthController()
                 controller.busyChanged.connect(

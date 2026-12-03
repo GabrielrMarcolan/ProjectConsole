@@ -554,6 +554,65 @@ class MessengerTests(unittest.TestCase):
             window._fill_reaction_bar(mid, summary[mid])
         self.assertEqual(rebuilt, [])
 
+    def test_opening_a_chat_clears_its_unread_count_and_the_badge(self):
+        # It was marked read on the server, but the badge kept "MESSENGER (n)" until the next new
+        # message somewhere (found by a two-window messenger fuzzer).
+        window = self.window
+        other = self.ops.dm_conversation(self.me, self.ops.db.create_user(
+            "rook", "Rook", "secure-password-789", rank="AGENTE"))
+        rook = [m for m in self.ops.conversation_members(other, self.me) if int(m["id"]) != self.me][0]["id"]
+        self.ops.send_message(other, rook, "unread one")
+        self.ops.send_message(other, rook, "unread two")
+        window.refresh_conversations()
+        self.assertEqual(window.nav.item(4).text(), "MESSENGER (2)")
+        row = next(i for i in range(window.conversation_list.count())
+                   if int(window.conversation_list.item(i).data(256)) == other)
+        window.conversation_list.setCurrentRow(row)                   # read it
+        self.assertEqual(window.nav.item(4).text(), "MESSENGER")
+
+    def test_an_older_unread_count_arriving_last_is_not_shown(self):
+        window = self.window
+        old = window._unread_ticket()                                  # a badge check leaves...
+        new = window._unread_ticket()                                  # ...then the chat is read
+        window._apply_unread({self.chat: {"unread_count": 0}}, new)
+        window._apply_unread({self.chat: {"unread_count": 3}}, old)   # the older answer lands last
+        self.assertEqual(window.nav.item(4).text(), "MESSENGER")
+
+    def test_a_new_group_without_messages_shows_up_at_the_activity_check(self):
+        window = self.window
+        window.nav.setCurrentRow(4)
+        window.operations.online_user_ids = lambda **_k: set()
+        window._activity = self.ops.activity_snapshot(self.me)        # the last check
+        before = window.conversation_list.count()
+        self.ops.create_group_chat("Squad talk", self.friend, [self.me])
+        window._activity_changed(self.ops.activity_snapshot(self.me))
+        self.assertEqual(window.conversation_list.count(), before + 1)
+
+
+    def test_reopening_a_chat_swaps_its_whole_container(self):
+        # (each old bubble was removed one by one on screen, then the new ones added on screen: a
+        # 100-message chat took ~0.5 s to open; now it is built off screen and swapped at once)
+        import shiboken6
+        window = self.window
+        old = window.message_contents
+        window.open_conversation(0)
+        self.assertIs(window.message_scroll.widget(), window.message_contents)
+        self.assertIsNot(window.message_contents, old)
+        self.assertEqual(self.bodies(), ["one", "two", "three"])      # (bodies() runs the deletions)
+        self.assertFalse(shiboken6.isValid(old))
+
+class BadgeBeforeMessengerTests(unittest.TestCase):
+    def test_the_badge_check_works_before_the_messenger_was_ever_opened(self):
+        # (the unread counts now also update the contact list: there is none yet on the first pages)
+        from qt_app import MainWindow
+        _app()
+        window = MainWindow(_Auth())
+        try:
+            window._apply_unread({5: {"unread_count": 2}}, window._unread_ticket())
+            self.assertEqual(window.nav.item(4).text(), "MESSENGER (2)")
+        finally:
+            window.close()
+
 class DeletedBattleTests(unittest.TestCase):
     """10.24.1: the GM deleted a live battle: every player got "Battle session not found." each
     2 s (one dialog per poll) until the 10 s activity check noticed it."""

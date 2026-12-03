@@ -6,17 +6,17 @@ import os
 import queue
 import threading
 import time
-from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 
+try:
+    from . import channel
+except ImportError:
+    import channel
+
 
 def _config_path():
-    if os.name == "nt":
-        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-    else:
-        base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
-    return base / "LSHDataBank" / "discord_webhook.json"
+    return channel.app_data_folder() / "discord_webhook.json"
 
 
 def _load_config():
@@ -34,25 +34,69 @@ _CHANNEL_KEYS = {
 }
 
 
+_SETTING_KEYS = ("url", "missions_url", "developer_url", "battle_url", "post_captures")
+
+
+def _database():
+    """(the open database's key "login@database", it is the players' database)."""
+    try:
+        from . import postgres_connection
+    except ImportError:
+        import postgres_connection
+    try:
+        host = json.loads(postgres_connection._settings_path().read_text(encoding="utf-8")).get("host")
+    except (OSError, ValueError, AttributeError):
+        host = ""
+    return postgres_connection.database_key(), str(host or "").strip().lower() == postgres_connection.LIVE_HOST.lower()
+
+
+def _settings(config=None):
+    """11.0.10: the open database's webhooks. They were the PC's: a GM who
+    opened another game (a test game, a D&D one, someone else's) posted its
+    missions and battles in the campaign's Discord channels. Settings saved
+    before 11.0.10 are the players' database's (the only one there was)."""
+    config = _load_config() if config is None else config
+    key, players = _database()
+    games = config.get("databases") if isinstance(config.get("databases"), dict) else {}
+    if key and isinstance(games.get(key), dict):
+        return games[key]
+    if players:
+        return {name: config[name] for name in _SETTING_KEYS if name in config}
+    return {}
+
+
+def _save_settings(**values):
+    config = _load_config()
+    key, _players = _database()
+    if not key:
+        raise ValueError("Choose a database first: its Discord webhooks are saved with it.")
+    section = dict(_settings(config))
+    section.update(values)
+    games = config.get("databases") if isinstance(config.get("databases"), dict) else {}
+    games[key] = section
+    config["databases"] = games
+    path = _config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+    os.replace(temp, path)
+
+
 def get_webhook_url(channel="missions"):
     key, env_key = _CHANNEL_KEYS.get(channel, _CHANNEL_KEYS["missions"])
-    config = _load_config()
-    fallback = config.get("url", "") if channel == "missions" else ""
-    return os.environ.get(env_key, "").strip() or str(config.get(key, fallback)).strip()
+    settings = _settings()
+    fallback = settings.get("url", "") if channel == "missions" else ""
+    return os.environ.get(env_key, "").strip() or str(settings.get(key, fallback) or "").strip()
 
 
 def save_webhook_url(url, channel="missions"):
     url = str(url or "").strip()
     if url and not url.startswith(("https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/")):
         raise ValueError("Enter a Discord webhook URL beginning with https://discord.com/api/webhooks/.")
-    path = _config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data = _load_config()
-    data[_CHANNEL_KEYS.get(channel, _CHANNEL_KEYS["missions"])[0]] = url
-    if channel == "missions": data["url"] = url
-    temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    os.replace(temp, path)
+    values = {_CHANNEL_KEYS.get(channel, _CHANNEL_KEYS["missions"])[0]: url}
+    if channel == "missions":
+        values["url"] = url
+    _save_settings(**values)
 
 
 def _danger_pt(value):
@@ -370,17 +414,11 @@ def _safe_post_batch(url, payloads, on_error=None):
 
 
 def capture_posts_enabled():
-    return bool(_load_config().get("post_captures", True))
+    return bool(_settings().get("post_captures", True))
 
 
 def set_capture_posts(enabled):
-    path = _config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data = _load_config()
-    data["post_captures"] = bool(enabled)
-    temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    os.replace(temp, path)
+    _save_settings(post_captures=bool(enabled))
 
 
 def _territory_label(plot_name, plot_id=None):
@@ -450,7 +488,9 @@ def build_battle_payload(event):
             pings = " ".join(_mention(entry) or f"**{entry.get('name')}**" for entry in waiting)
             mentions = [str(entry.get("mention")) for entry in waiting if str(entry.get("mention") or "").isdigit()]
             content = f"🎲 Rolem iniciativa: {pings}"
-            lines += ["", "Use o botão **ROLAR INICIATIVA** no LSH ou `!iniciativa` aqui no Discord."]
+            lines += ["", "Use o botão **ROLAR INICIATIVA** no LSH."
+                      if data.get("sistema") else
+                      "Use o botão **ROLAR INICIATIVA** no LSH ou `!iniciativa` aqui no Discord."]
         if data.get("order"):
             lines += ["", "**Já rolaram:**", *_order_lines(data.get("order"))]
         embed = {"title": "⚔️ BATALHA INICIADA", "description": "\n".join(lines), "color": 0xED4245}
@@ -468,7 +508,7 @@ def build_battle_payload(event):
             mentions = [str(data.get("mention"))]
         icon = _KIND_ICON.get(data.get("kind"), "⚪")
         reminder = ("\n👣 1 ação de movimento · ⚔ 1 ação padrão (um ataque; ou `!correr`: andar de novo) · "
-                    "✨ ações livres") if data.get("kind") == "PLAYER" else ""
+                    "✨ ações livres") if data.get("kind") == "PLAYER" and not data.get("sistema") else ""
         embed = {"title": f"🎯 Rodada {data.get('round', 1)} — vez de {data.get('name')}",
                  "description": (f"{icon} {_KIND_PT.get(data.get('kind'), '')}".strip() + reminder)[:4000],
                  "color": 0x54F5A1}

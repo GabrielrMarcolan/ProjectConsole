@@ -19,7 +19,7 @@ from PySide6.QtCore import (
     QVariantAnimation, Signal,
 )
 from PySide6.QtGui import (
-    QIcon, QKeySequence, QShortcut,
+    QIcon, QKeySequence, QShortcut, QMouseEvent, QMoveEvent, QResizeEvent, QShowEvent,
     QColor, QFont, QFontMetrics, QFontMetricsF, QImage, QLinearGradient, QPainter,
     QPainterPath, QPen, QPixmap,
     QRadialGradient, QRegion,
@@ -29,7 +29,6 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QAbstractScrollArea,
     QApplication,
-    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -76,10 +75,10 @@ from datetime import datetime
 
 try:
     from .database import CLEARANCES, CREDIT_GRADES, DIVISIONS, DOC_TYPES, USER_RANKS, is_admin_role
-    from .operations import MAX_ATTACHMENT_BYTES, REACTIONS, OperationService, OWNERS, SETTING_LABELS, setting_range
+    from .operations import MAP_HEIGHT, MAP_WIDTH, MAX_ATTACHMENT_BYTES, REACTIONS, OperationService, OWNERS, SETTING_LABELS, setting_range
     from .template_samples import ALL_FIELDS_TEST_NAME, all_fields_test_template
     from .postgres_connection import (
-        DEFAULT_CONNECTION_SETTINGS, load_app_preferences, save_app_preferences,
+        LIVE_HOST, default_connection_settings, load_app_preferences, save_app_preferences,
         save_remembered_login, saved_connection_settings, saved_password,
     )
     from .crt_sounds import CRTSounds
@@ -93,7 +92,7 @@ try:
     )
     from .fichas import ATTRIBUTE_LABELS, ATTRIBUTES, SheetService, attack_text, clean_attack, on_hit_text
     from .inventory import KIND_LABELS, KINDS, InventoryService, spec_text as item_spec_text
-    from . import updater
+    from . import channel, db_registry, systems, updater
     from .perks import AUTO, PEDIDO, battle_mode, is_applied, needs_choice, perk_of, use_limit, use_spec
     from . import reactions as rx
     from .qt_fichas import FichasView
@@ -121,10 +120,10 @@ try:
     )
 except ImportError:
     from database import CLEARANCES, CREDIT_GRADES, DIVISIONS, DOC_TYPES, USER_RANKS, is_admin_role
-    from operations import MAX_ATTACHMENT_BYTES, REACTIONS, OperationService, OWNERS, SETTING_LABELS, setting_range
+    from operations import MAP_HEIGHT, MAP_WIDTH, MAX_ATTACHMENT_BYTES, REACTIONS, OperationService, OWNERS, SETTING_LABELS, setting_range
     from template_samples import ALL_FIELDS_TEST_NAME, all_fields_test_template
     from postgres_connection import (
-        DEFAULT_CONNECTION_SETTINGS, load_app_preferences, save_app_preferences,
+        LIVE_HOST, default_connection_settings, load_app_preferences, save_app_preferences,
         save_remembered_login, saved_connection_settings, saved_password,
     )
     from crt_sounds import CRTSounds
@@ -138,6 +137,9 @@ except ImportError:
     )
     from fichas import ATTRIBUTE_LABELS, ATTRIBUTES, SheetService, attack_text, clean_attack, on_hit_text
     from inventory import KIND_LABELS, KINDS, InventoryService, spec_text as item_spec_text
+    import channel
+    import db_registry
+    import systems
     import updater
     from perks import AUTO, PEDIDO, battle_mode, is_applied, needs_choice, perk_of, use_limit, use_spec
     import reactions as rx
@@ -169,6 +171,28 @@ except ImportError:
 def app_version():
     """The running build (set by qt_main from BUILD)."""
     return QApplication.applicationVersion() or "DEV"
+
+
+def updates_enabled(test_mode, database=None):
+    """11.0.0: updates are offered / installed / published only by the
+    published build, outside the TEST COPY. The dev build never updates
+    itself and never tells the players' PCs to update.
+    11.0.10: and only on the players' database: since 11.0.0 anyone can host
+    a game, and its GM could publish any program as "LSH 12.0" to everyone
+    who joined it."""
+    if database is not None:
+        from urllib.parse import urlsplit
+        try:
+            host = urlsplit(str(getattr(database, "dsn", "") or "")).hostname or ""
+        except ValueError:
+            host = ""
+        if host.lower() != LIVE_HOST.lower():
+            return False
+    return not test_mode and not channel.is_dev()
+
+
+def login_title():
+    return "LSH DATA BANK // SECURE ACCESS" + (" (DEV)" if channel.is_dev() else "")
 
 
 class _EasterEggLoader(QObject):
@@ -658,6 +682,43 @@ SYSTEM
   AUDIT_LOG                      View audit log (clearance 3+ or admin)
   DISCORD WEBHOOK                Configure webhooks
   CLEAR | LOGOUT | EXIT"""
+
+# 11.0.0 Phase 2: what each OPEN destination / NAVIGATION line needs.
+_HELP_DESTINATION_PAGES = {"MAP": 3, "ADMIN MAP": 3, "OPERATIONS": 2, "RESOURCES": 5, "RESEARCH": 11,
+                           "BATTLE": 9}
+
+
+def console_help(system):
+    """CONSOLE_HELP without the commands and destinations ``system`` lacks."""
+    if system.pages >= systems.ALL_PAGES and system.console >= systems.SYSTEM_COMMANDS:
+        return CONSOLE_HELP
+    missing = systems.SYSTEM_COMMANDS - system.console
+    indent = " " * len("    Destinations: ")
+    lines, destinations = [], None
+    for line in CONSOLE_HELP.splitlines():
+        if line.strip().startswith("Destinations:"):
+            destinations = [line.split(":", 1)[1]]
+            continue
+        if destinations is not None and line.startswith(indent):
+            destinations.append(line)
+            continue
+        if destinations is not None:          # the end of the destination list: write it again
+            names = [name.strip() for part in destinations for name in part.split(",") if name.strip()]
+            names = [name for name in names if _HELP_DESTINATION_PAGES.get(name, 0) in system.pages | {0}]
+            rows = [", ".join(names[index:index + 5]) for index in range(0, len(names), 5)]
+            lines.append("    Destinations: " + (",\n" + indent).join(rows))
+            destinations = None
+        first = line.strip().split(" ", 1)[0].replace("(S)", "") if line.startswith("  ") else ""
+        if first in missing:
+            continue
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def apply_system_pages(nav, system):
+    """Hide the side-menu pages the database's game system doesn't have."""
+    for page in systems.ALL_PAGES - system.pages:
+        nav.setRowHidden(page, True)
 
 
 ARSENAL_CATEGORY_COLORS = {
@@ -1742,26 +1803,16 @@ class BootScreen(QWidget):
 
 
 class LoginWindow(QWidget):
-    MAIN_HELP = ("The players' database: sign in to play.\n"
-                 "🧪 To try something first without the players seeing it, pick TEST COPY.")
-    TEST_HELP_NONE = (
-        "A private copy of the main database, only on this PC. The players keep playing on the main "
-        "one and see nothing you do here (Discord posts are off).\n"
-        "1. Type your GM login and press MAKE THE COPY + SIGN IN (it reads the main database, never "
-        "writes to it).\n"
-        "2. Inside, 🧪 TEST TOOLS (bottom right) opens more windows on the same copy, each signed in as "
-        "a player, to test from both sides.")
     TEST_HELP = (
-        "Copy made {made} UTC · {rows} rows · version {version}. Only on this PC: nothing here reaches the "
-        "players (Discord posts are off).\n"
-        "Sign in with any account of the copy (same passwords as the main database). Inside, 🧪 TEST TOOLS "
-        "(bottom right) opens more windows as the players.\n"
-        "Tick FRESH COPY to replace it with today's data (GM login; what you did on this copy is lost).")
+        "Copy of {source} made {made} UTC · {rows} rows · version {version}. Only on this PC: nothing here reaches "
+        "the players (Discord posts are off).\n"
+        "Sign in with any account of it (same passwords). Inside, 🧪 TEST TOOLS (bottom right) opens more windows "
+        "as the players. CHOOSE DATABASE goes back.")
 
     def __init__(self, auth):
         super().__init__()
         self.auth = auth
-        self.setWindowTitle("LSH DATA BANK // SECURE ACCESS")
+        self.setWindowTitle(login_title())
         self.setMinimumSize(460, 480)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(42, 34, 42, 30)
@@ -1772,36 +1823,25 @@ class LoginWindow(QWidget):
         subtitle = QLabel(f"DATA BANK // SECURE ACCESS // v{app_version()}")
         subtitle.setObjectName("eyebrow")
         layout.addWidget(subtitle)
-        # 10.22.1: say plainly WHERE this login goes: the players' database
-        # or the GM's private TEST COPY (was a small menu, easy to miss).
-        where = QHBoxLayout()
-        where.setSpacing(6)
-        self.main_mode = QPushButton("🌐 MAIN DATABASE")
-        self.main_mode.setToolTip("The real database the players use")
-        self.test_mode = QPushButton("🧪 TEST COPY")
-        self.test_mode.setToolTip("A private copy on this PC, to try things before the players see them")
-        self.mode_group = QButtonGroup(self)
-        self.mode_group.setExclusive(True)
-        for button in (self.main_mode, self.test_mode):
-            button.setCheckable(True)
-            self.mode_group.addButton(button)
-            where.addWidget(button, 1)
-        self.main_mode.setChecked(True)
-        palette = load_app_preferences().get("crt_palette", "Classic Green")
-        theme = {**THEMES, **load_app_preferences().get("custom_themes", {})}.get(palette, THEMES["Classic Green"])
-        self.main_mode.setStyleSheet(
-            f"QPushButton:checked {{ background: {theme['accent']}; color: {theme['bg']}; font-weight: 800; }}")
-        self.test_mode.setStyleSheet(
-            "QPushButton:checked { background: #ffb347; color: #1a1206; font-weight: 800; }")
-        self.main_mode.clicked.connect(lambda: self._pick_mode(False))
-        self.test_mode.clicked.connect(lambda: self._pick_mode(True))
-        layout.addLayout(where)
-        self.mode_help = QLabel(self.MAIN_HELP)
+        # 11.0.0: which database this login goes to, and the picker.
+        database_row = QHBoxLayout()
+        self.database_line = QLabel("")
+        self.database_line.setWordWrap(True)
+        self.choose = QPushButton("CHOOSE DATABASE")
+        self.choose.clicked.connect(self.choose_database)
+        database_row.addWidget(self.database_line, 1)
+        database_row.addWidget(self.choose)
+        layout.addLayout(database_row)
+        self._picker_offered = False
+        # 11.0.4: the MAIN DATABASE / TEST COPY switch is gone: a copy for
+        # testing is made and opened in CHOOSE DATABASE (dev builds). On one,
+        # this says so.
+        self.mode_help = QLabel("")
         self.mode_help.setWordWrap(True)
-        self.mode_help.setObjectName("muted")
         self.mode_help.setTextFormat(Qt.TextFormat.PlainText)
+        self.mode_help.setStyleSheet("color: #ffb347;")
+        self.mode_help.hide()
         layout.addWidget(self.mode_help)
-        self._want_test = False
         self.status = QLabel(auth.status)
         self.status.setWordWrap(True)
         self.status.setObjectName("status")
@@ -1827,10 +1867,6 @@ class LoginWindow(QWidget):
         self.remember_login = QCheckBox("Remember login using Windows Credential Manager")
         self.remember_login.setChecked(preferences["remember_login"])
         layout.addWidget(self.remember_login)
-        self.fresh_copy = QCheckBox("FRESH COPY (today's data; replaces this one)")
-        self.fresh_copy.hide()
-        self.fresh_copy.toggled.connect(self._refresh)
-        layout.addWidget(self.fresh_copy)
         self.confirm = QLineEdit()
         self.confirm.setPlaceholderText("Confirm password (initial administrator)")
         self.confirm.setEchoMode(QLineEdit.EchoMode.Password)
@@ -1839,7 +1875,7 @@ class LoginWindow(QWidget):
         self.submit = QPushButton("AUTHENTICATE")
         self.submit.clicked.connect(self._submit)
         layout.addWidget(self.submit)
-        self.configure = QPushButton("DATABASE CONNECTION SETTINGS")
+        self.configure = QPushButton("ADVANCED CONNECTION...")
         self.configure.clicked.connect(self._configure_database)
         layout.addWidget(self.configure)
         layout.addStretch(1)
@@ -1853,6 +1889,37 @@ class LoginWindow(QWidget):
         auth.authenticated.connect(self._save_remembered_login)
         self._refresh()
 
+    def choose_database(self):
+        """11.0.0: the database picker (saved / found / create / join)."""
+        try:
+            from .qt_databases import DatabasePicker
+        except ImportError:
+            from qt_databases import DatabasePicker
+        DatabasePicker(self.auth, self, on_advanced=self._configure_database).exec()
+        self._refresh()
+
+    def _offer_picker(self):
+        """With no database configured, open the picker once, when the
+        window is on screen (never for a window nobody sees). A saved one
+        that can't be reached only shows its error (11.0.1)."""
+        if (self.isVisible() and not self.auth.busy and not self._picker_offered
+                and str(self.auth.status).startswith("DATABASE NOT CONFIGURED")):
+            self._picker_offered = True
+            QTimer.singleShot(0, self.choose_database)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._offer_picker()
+
+    def _database_text(self):
+        if self._testing():
+            source = (self._copy_info() or {}).get("source") or ""
+            return "DATABASE: 🧪 TEST COPY" + (f" of {source}" if source else "")
+        entry = db_registry.get_entry(db_registry.current_id()) if db_registry.current_id() else None
+        if entry:
+            return "DATABASE: " + db_registry.label(entry)
+        return "DATABASE: none chosen"
+
     def _copy_info(self):
         try:
             return getattr(self.auth, "testCopyInfo", lambda: None)()
@@ -1860,39 +1927,22 @@ class LoginWindow(QWidget):
             return None
 
     def _testing(self):
-        """The TEST COPY side is picked (open, or about to be made)."""
-        return bool(getattr(self.auth, "testMode", False)) or self._want_test
-
-    def _pick_mode(self, test):
-        if self.auth.busy:
-            self._refresh()
-            return
-        self._want_test = bool(test)
-        if test and not getattr(self.auth, "testMode", False) and self._copy_info():
-            opener = getattr(self.auth, "openTestCopy", None)
-            if opener is not None:
-                opener(False)                       # (open the existing copy: sign in on it next)
-        elif not test and getattr(self.auth, "testMode", False):
-            leave = getattr(self.auth, "leaveTestCopy", None)
-            if leave is not None:
-                leave()
-        self._refresh()
+        """The TEST COPY is open."""
+        return bool(getattr(self.auth, "testMode", False))
 
     def _refresh(self):
         testing = self._testing()
         info = self._copy_info() if testing else None
         busy = self.auth.busy
-        self.main_mode.setChecked(not testing)
-        self.test_mode.setChecked(testing)
-        self.main_mode.setEnabled(not busy)
-        self.test_mode.setEnabled(not busy)
+        self.database_line.setText(self._database_text())
+        self.choose.setEnabled(not busy)
+        self._offer_picker()
         if testing and info:
             made = str(info.get("made_at") or "")[:16].replace("T", " ")
-            self.mode_help.setText(self.TEST_HELP.format(made=made or "?", rows=info.get("rows") or "?",
-                                                         version=info.get("version") or "?"))
-        else:
-            self.mode_help.setText(self.TEST_HELP_NONE if testing else self.MAIN_HELP)
-        self.mode_help.setStyleSheet("color: #ffb347;" if testing else "")
+            self.mode_help.setText(self.TEST_HELP.format(
+                source=info.get("source") or "a database", made=made or "?", rows=info.get("rows") or "?",
+                version=info.get("version") or "?"))
+        self.mode_help.setVisible(bool(testing and info))
         self.status.setText(self.auth.status)
         self.status.setStyleSheet("color: #ffb347;" if testing or getattr(self.auth, "upgradePending", False)
                                   else "")
@@ -1900,15 +1950,11 @@ class LoginWindow(QWidget):
         self.display_name.setVisible(bootstrap)
         self.confirm.setVisible(bootstrap)
         self.remember_login.setVisible(not bootstrap and not testing)
-        self.fresh_copy.setVisible(testing and bool(info) and not bootstrap)
-        fresh = testing and (not info or self.fresh_copy.isChecked())
         self.submit.setEnabled(not busy)
         self.configure.setEnabled(not busy)
         self.submit.setText(
             "PLEASE WAIT..." if busy else
             "CREATE INITIAL ADMINISTRATOR" if bootstrap else
-            "🧪 MAKE THE COPY + SIGN IN (GM)" if fresh and not info else
-            "🧪 MAKE A FRESH COPY + SIGN IN (GM)" if fresh else
             "🧪 SIGN IN TO THE TEST COPY" if testing else
             "UPDATE THE DATABASE + SIGN IN (GM)" if getattr(self.auth, "upgradePending", False) else
             "AUTHENTICATE"
@@ -1917,26 +1963,9 @@ class LoginWindow(QWidget):
     def _submit(self):
         if self.auth.busy:
             return
-        testing = self._testing()
-        if testing and not self.auth.bootstrapRequired:
-            info = self._copy_info()
-            fresh = not info or self.fresh_copy.isChecked()
-            if fresh and info:
-                answer = QMessageBox.question(
-                    self, "Replace the test copy?",
-                    "A fresh copy replaces the test copy with today's main database: what you did on the "
-                    "old copy is lost.\n\nReplace it?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
-                if answer != QMessageBox.StandardButton.Yes:
-                    return
+        if self._testing() and not self.auth.bootstrapRequired:
             self._pending_login = None              # (never remember a TEST COPY login)
-            if fresh or not getattr(self.auth, "testMode", False):
-                opener = getattr(self.auth, "openTestCopy", None)
-                if opener is not None:
-                    opener(bool(fresh), self.username.text(), self.password.text())
-            else:
-                self.auth.login(self.username.text(), self.password.text())
-            self.fresh_copy.setChecked(False)
+            self.auth.login(self.username.text(), self.password.text())
             self.password.clear()
             return
         if getattr(self.auth, "upgradePending", False) and not self.auth.bootstrapRequired:
@@ -1944,8 +1973,7 @@ class LoginWindow(QWidget):
                 self, "Update the main database?",
                 f"This version updates the SHARED database ({self.auth.upgradeText}).\n\n"
                 "After this, everyone has to install this version: the older one can't open the database "
-                "any more.\n\nOnly the GM can do it. To try this version first without touching the "
-                "players' database, choose No and pick 🧪 TEST COPY above.\n\nUpdate the main database now?",
+                "any more.\n\nOnly the GM can do it.\n\nUpdate the database now?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
             if answer != QMessageBox.StandardButton.Yes:
                 return
@@ -1980,9 +2008,9 @@ class LoginWindow(QWidget):
         dialog = QDialog(self)
         dialog.setWindowTitle("PostgreSQL connection")
         form = QFormLayout(dialog)
-        defaults = {key: DEFAULT_CONNECTION_SETTINGS[key]
+        defaults = {key: default_connection_settings()[key]
                     for key in ("host", "port", "database", "username")}
-        saved_tls_mode = DEFAULT_CONNECTION_SETTINGS["sslmode"]
+        saved_tls_mode = default_connection_settings()["sslmode"]
         saved_credential = ""
         profile_warning = ""
         try:
@@ -2099,7 +2127,9 @@ class MainWindow(QMainWindow):
         self.db = auth._db
         self.user = auth._user
         self.operations = OperationService(self.db)
-        self.battle = BattleService(self.db)
+        self.battle = systems.battle_service(self.db)
+        self.operations._battles = self.battle
+        self.dnd_panel = None                # 11.1: the side panel of a D&D battle
         self.sheets = SheetService(self.db, player_requests=True)    # 10.23: players ask the GM
         self.inventory = InventoryService(self.db)
         self.updates = updater.UpdateService(self.db)
@@ -2117,7 +2147,10 @@ class MainWindow(QMainWindow):
         self._map_detail_splitters = {}
         # Set before any page refresh can complete (refresh results read it).
         self._overview_notifications_loaded = False
-        self.setWindowTitle(f"LSH DATA BANK // OPERATIONS TERMINAL // v{app_version()}")
+        # 11.0.0 Phase 2: the database's game system (Motus Ultimatum for
+        # every database made before 11.0.0) decides which pages exist.
+        self.system = systems.system_of(self.db)
+        self.setWindowTitle(f"LSH DATA BANK // {self.system.name.upper()} // OPERATIONS TERMINAL // v{app_version()}")
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
         self.setObjectName("lshMainWindow")
         # The window is opaque: a translucent one is a "layered" window on
@@ -2166,7 +2199,7 @@ class MainWindow(QMainWindow):
         self.app_version_label.setFlat(True)
         self.app_version_label.setCursor(Qt.CursorShape.PointingHandCursor)
         self.app_version_label.setStyleSheet("QPushButton { border: none; padding: 0 4px; background: transparent; }")
-        self.app_version_label.setToolTip("LSH DATA BANK version // click: UPDATES")
+        self.app_version_label.setToolTip(f"LSH DATA BANK version // {self.system.name} // click: UPDATES")
         self.app_version_label.clicked.connect(self._update_dialog)
         self.app_status_bar.addPermanentWidget(self.app_version_label)
         self.test_mode = bool(getattr(auth, "testMode", False))
@@ -2185,7 +2218,7 @@ class MainWindow(QMainWindow):
             self.test_copy_badge.setToolTip(
                 "A private copy of the database on this PC: the players don't see it.\n"
                 + ("Click: open more windows as the players, and the list of what to try.\n" if admin else "")
-                + "Sign out and pick 🌐 MAIN DATABASE to play for real.")
+                + "Sign out and CHOOSE DATABASE to play for real.")
             if admin:
                 self.test_copy_badge.setCursor(Qt.CursorShape.PointingHandCursor)
                 self.test_copy_badge.clicked.connect(self._test_tools)
@@ -2206,6 +2239,10 @@ class MainWindow(QMainWindow):
         self.sidebar_version = QLabel(f"BUILD {app_version()}")
         self.sidebar_version.setObjectName("muted")
         side.addWidget(self.sidebar_version)
+        self.sidebar_system = QLabel(self.system.name.upper())
+        self.sidebar_system.setObjectName("muted")
+        self.sidebar_system.setToolTip(self.system.description)
+        side.addWidget(self.sidebar_system)
         self._sidebar_compact = None
         self.nav = PageNav()
         self.nav.setObjectName("nav")
@@ -2246,6 +2283,7 @@ class MainWindow(QMainWindow):
             self.nav.setRowHidden(9, True)
             self.nav.setRowHidden(12, True)  # SOUNDBOARD: GM only
             self.nav.setRowHidden(13, True)  # MAP EDITOR: GM only
+        apply_system_pages(self.nav, self.system)
         side.addWidget(self.nav, 1)
         self.nav.pageChanged.connect(self._navigate)
         side.addWidget(QLabel(f"{self.user['display_name']} // {self.user['role']}"))
@@ -2339,6 +2377,7 @@ class MainWindow(QMainWindow):
         self.notification_timer.start()
         self._activity = {}
         self._online_user_ids = set()      # (filled by the first heartbeat / contact list)
+        self._conversation_rows = []       # (filled when the messenger loads its contacts)
         self.presence_timer = QTimer(self)
         self.presence_timer.setInterval(5000)
         self.presence_timer.timeout.connect(self._heartbeat_presence)
@@ -2358,6 +2397,7 @@ class MainWindow(QMainWindow):
         self.update_timer.start()
         QTimer.singleShot(4000, self._check_update)
         QTimer.singleShot(1000, self._heartbeat_presence)
+        self._overlay_pages = (self.workspace_tabs.widget(0), self.workspace_tabs.widget(1))
         QApplication.instance().installEventFilter(self)
 
     def _poll(self, key, operation, success, label="REFRESH", on_error=None):
@@ -2429,14 +2469,15 @@ class MainWindow(QMainWindow):
         dialog.activateWindow()
 
     def _check_update(self):
-        if not getattr(self.auth, "sessionActive", False) or getattr(self, "test_mode", False):
+        if not getattr(self.auth, "sessionActive", False) or not updates_enabled(getattr(self, "test_mode", False),
+                                                                                         self.db):
             return
         self._poll("update-check", self.updates.published, self._update_found, "CHECKING FOR UPDATES")
 
     def _update_found(self, info):
         self._published_update = info
         newer = bool(info) and updater.is_newer(info["version"], app_version())
-        self.update_button.setVisible(newer and not getattr(self, "test_mode", False))
+        self.update_button.setVisible(newer and updates_enabled(getattr(self, "test_mode", False), self.db))
         if newer:
             self.update_button.setText(f"⬆ UPDATE {info['version']}")
             self.update_button.setToolTip(f"LSH {info['version']} is out" + (f": {info['notes']}" if info.get("notes")
@@ -2464,19 +2505,25 @@ class MainWindow(QMainWindow):
             text += "No update published yet."
         if getattr(self, "test_mode", False):
             text += "\n\n🧪 TEST COPY: updates are off here."
+        elif channel.is_dev():
+            text += "\n\nDEV BUILD: updates are off here."
+        elif not updates_enabled(False, self.db):
+            text += "\n\nUpdates come only from the players' database (LSH (Tailscale)), never from another game."
+        allowed = updates_enabled(getattr(self, "test_mode", False), self.db)
         label = QLabel(text)
         label.setWordWrap(True)
         label.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(label)
         buttons = QHBoxLayout()
-        if newer and not getattr(self, "test_mode", False):
+        if newer and allowed:
             install = QPushButton(f"⬇ INSTALL {info['version']}")
             install.clicked.connect(lambda: (dialog.accept(), self._install_update(info)))
             buttons.addWidget(install)
-        check = QPushButton("CHECK NOW")
-        check.clicked.connect(lambda: (dialog.accept(), self._check_update()))
-        buttons.addWidget(check)
-        if admin and not getattr(self, "test_mode", False):
+        if allowed:
+            check = QPushButton("CHECK NOW")
+            check.clicked.connect(lambda: (dialog.accept(), self._check_update()))
+            buttons.addWidget(check)
+        if admin and allowed:
             publish = QPushButton("📢 PUBLISH AN UPDATE…")
             publish.setToolTip("Tell every PC where the new installer is (Google Drive, a tailnet PC, a shared folder)")
             publish.clicked.connect(lambda: (dialog.accept(), self._publish_update_dialog()))
@@ -2501,7 +2548,7 @@ class MainWindow(QMainWindow):
         dialog.resize(620, 0)
         form = QFormLayout(dialog)
         hint = QLabel(
-            "1. Build the new version (dist-X\\LSH-Setup.exe) and test it on a 🧪 TEST COPY.\n"
+            "1. Build the new version (dist-X\\LSH-Setup.exe) and test it in the dev build.\n"
             "2. Put LSH-Setup.exe where every PC can get it: Google Drive (share: anyone with the link), a PC "
             "on the tailnet serving it (http://pc.tailXXXX.ts.net:8000/LSH-Setup.exe) or a shared folder "
             "(\\\\PC\\lsh\\LSH-Setup.exe).\n"
@@ -2802,14 +2849,16 @@ class MainWindow(QMainWindow):
             if action == "STOP":
                 return
         self.console_write(f"> {command}")
-        if action in ("HELP", "?"):
-            self.console_write(CONSOLE_HELP)
+        if action in systems.SYSTEM_COMMANDS and action not in self.system.console:
+            self.console_write(f"{action} is not part of {self.system.name}.")
+        elif action in ("HELP", "?"):
+            self.console_write(console_help(self.system))
         elif action == "VERSION":
-            self.console_write(f"LSH DATA BANK // VERSION {app_version()}")
+            self.console_write(f"LSH DATA BANK // VERSION {app_version()} // {self.system.name}")
         elif action == "STOP":
             self.console_write("Nothing is playing.")
         elif action == "STATUS":
-            self.console_write(f"VERSION {app_version()}")
+            self.console_write(f"VERSION {app_version()} // {self.system.name}")
             self.console_write(self.auth.status)
             self.console_write(self.operation_status.text())
         elif action == "DATABASE":
@@ -2852,6 +2901,8 @@ class MainWindow(QMainWindow):
             )
             if destination is None:
                 self.console_write("Unknown workspace. Type HELP for destinations.")
+            elif (3 if destination == "admin_map" else row) not in self.system.pages | {None}:
+                self.console_write(f"{argument.upper()} is not part of {self.system.name}.")
             elif destination == "admin_map":
                 if is_admin_role(self.user["role"]):
                     self.nav.setCurrentRow(3)
@@ -3562,70 +3613,64 @@ class MainWindow(QMainWindow):
                 view.viewport().update()
         QTimer.singleShot(0, self._position_crt_overlays)
 
-    _FILTERED_EVENTS = frozenset((
-        QEvent.Type.Show, QEvent.Type.WindowStateChange, QEvent.Type.Resize, QEvent.Type.Move,
-        QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove, QEvent.Type.Leave,
-    ))
-
     def eventFilter(self, watched, event):
-        kind = event.type()  # (every event of the app passes here: read it once)
-        if kind not in self._FILTERED_EVENTS:
-            # Paints, layout requests... (hundreds per step of a window
-            # resize): none of them is handled here.
+        # Every event of the app passes here. 10.24.1: sorted by the event's class first (cheap):
+        # reading event.type() makes a Python enum each time, and opening a 100-message chat (600
+        # new widgets: ~20,000 events) spent more time here than building it.
+        if isinstance(event, QMouseEvent):
+            kind = event.type()
+            if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove) and isinstance(watched, QWidget) \
+                    and (watched is self or (not watched.isWindow() and self.isAncestorOf(watched))):
+                resizable = not (self.isMaximized() or self.isFullScreen())
+                position = self.mapFromGlobal(event.globalPosition().toPoint())
+                edges = self._resize_edges_at(position, self.size()) if resizable else Qt.Edge(0)
+                if kind == QEvent.Type.MouseButtonPress and (
+                    event.button() == Qt.MouseButton.LeftButton
+                ) and edges:
+                    handle = self.windowHandle()
+                    if handle and handle.startSystemResize(edges):
+                        self._set_resize_cursor(Qt.Edge(0))
+                        self._edge_drag = True           # the next size steps are a drag: freeze the pages
+                        return True
+                if kind == QEvent.Type.MouseMove and event.buttons() == Qt.MouseButton.NoButton:
+                    self._set_resize_cursor(edges)
             return False
-        if watched is self and kind == QEvent.Type.Show:
-            QTimer.singleShot(
-                0, lambda: self._apply_crt_text_chroma(
-                    self._crt_text_chroma_amount()
+        if isinstance(event, QResizeEvent):
+            if watched is self.window_shell:
+                self._queue_crt_overlays()
+            elif watched in self._overlay_pages:
+                QTimer.singleShot(0, self._position_crt_overlays)
+            economy = getattr(self, "_economy_viewports", None)
+            if economy and watched in economy:
+                QTimer.singleShot(0, self, lambda target=economy[watched]: self._fit_economy_rows(target))
+            if watched in self._map_detail_splitters:
+                info = self._map_detail_splitters[watched]
+                self._fit_info_panel(watched, info, info.toPlainText())
+            return False
+        if isinstance(event, QMoveEvent):
+            if watched is self.window_shell:
+                self._queue_crt_overlays()
+            return False
+        if isinstance(event, QShowEvent):
+            if watched is self:
+                QTimer.singleShot(
+                    0, lambda: self._apply_crt_text_chroma(
+                        self._crt_text_chroma_amount()
+                    )
                 )
-            )
-            if self._crt_enabled and not getattr(self, "_powered_on", False):
-                self._powered_on = True
-                QTimer.singleShot(60, self._crt_power_on)
-        if watched is self and kind == QEvent.Type.WindowStateChange:
-            self.monitor_frame.update()
-        if watched is self.window_shell and kind in (
-            QEvent.Type.Resize, QEvent.Type.Move
-        ):
-            self._queue_crt_overlays()
-        if (
-            isinstance(watched, QWidget)
-            and (
-                watched is self
-                or (not watched.isWindow() and self.isAncestorOf(watched))
-            )
-            and kind in (
-                QEvent.Type.MouseButtonPress,
-                QEvent.Type.MouseMove,
-            )
-        ):
-            resizable = not (self.isMaximized() or self.isFullScreen())
-            position = self.mapFromGlobal(event.globalPosition().toPoint())
-            edges = self._resize_edges_at(position, self.size()) if resizable else Qt.Edge(0)
-            if kind == QEvent.Type.MouseButtonPress and (
-                event.button() == Qt.MouseButton.LeftButton
-            ) and edges:
-                handle = self.windowHandle()
-                if handle and handle.startSystemResize(edges):
-                    self._set_resize_cursor(Qt.Edge(0))
-                    self._edge_drag = True           # the next size steps are a drag: freeze the pages
-                    return True
-            if kind == QEvent.Type.MouseMove and event.buttons() == Qt.MouseButton.NoButton:
-                self._set_resize_cursor(edges)
-        if watched is self and kind == QEvent.Type.Leave:
-            self._set_resize_cursor(Qt.Edge(0))
-        if watched in (
-            self.workspace_tabs.widget(0), self.workspace_tabs.widget(1)
-        ) and kind in (QEvent.Type.Resize, QEvent.Type.Show):
-            QTimer.singleShot(0, self._position_crt_overlays)
-        if kind == QEvent.Type.Resize and watched in (
-            getattr(self, "_economy_viewports", {})
-        ):
-            QTimer.singleShot(0, self, lambda target=self._economy_viewports[watched]: self._fit_economy_rows(target))
-        if watched in self._map_detail_splitters and kind == QEvent.Type.Resize:
-            info = self._map_detail_splitters[watched]
-            self._fit_info_panel(watched, info, info.toPlainText())
-        return super().eventFilter(watched, event)
+                if self._crt_enabled and not getattr(self, "_powered_on", False):
+                    self._powered_on = True
+                    QTimer.singleShot(60, self._crt_power_on)
+            elif watched in self._overlay_pages:
+                QTimer.singleShot(0, self._position_crt_overlays)
+            return False
+        if watched is self:
+            kind = event.type()
+            if kind == QEvent.Type.WindowStateChange:
+                self.monitor_frame.update()
+            elif kind == QEvent.Type.Leave:
+                self._set_resize_cursor(Qt.Edge(0))
+        return False
 
     @staticmethod
     def _resize_edges_at(position, size, margin=7):
@@ -4091,6 +4136,13 @@ class MainWindow(QMainWindow):
         _hide_unless(self.map_undo_button, admin)
         self.map_undo_button.clicked.connect(self.undo_map_change)
         tools.addWidget(self.map_undo_button)
+        # 11.0.0 Phase 2: the map image is the database's; the GM sets it.
+        self.map_image_button = QPushButton("MAP IMAGE...")
+        self.map_image_button.setToolTip("Choose the map picture everyone sees (PNG or JPEG, up to 8 MB; "
+                                         f"best at {MAP_WIDTH}x{MAP_HEIGHT}). Plots stay where they are.")
+        _hide_unless(self.map_image_button, admin)
+        self.map_image_button.clicked.connect(self.choose_map_image)
+        tools.addWidget(self.map_image_button)
         layout.addLayout(tools)
         self._map_undo = []
         self._view_as_player = False
@@ -4347,10 +4399,7 @@ class MainWindow(QMainWindow):
         self.message_scroll = QScrollArea()
         self.message_scroll.setWidgetResizable(True)
         self.message_scroll.setObjectName("messageTranscript")
-        self.message_contents = QWidget()
-        self.message_bubble_layout = QVBoxLayout(self.message_contents)
-        self.message_bubble_layout.setContentsMargins(10, 12, 10, 12)
-        self.message_bubble_layout.setSpacing(8)
+        self._new_message_container()
         self.message_bubble_layout.addStretch(1)
         self.message_scroll.setWidget(self.message_contents)
         self.message_scroll.verticalScrollBar().setSingleStep(24)
@@ -4532,7 +4581,8 @@ class MainWindow(QMainWindow):
         captures.setChecked(capture_posts_enabled())
         captures.toggled.connect(lambda value: set_capture_posts(value))
         form.addRow(captures)
-        note = QLabel("Webhook URLs are stored locally. Test messages are sent asynchronously.")
+        note = QLabel("Webhook URLs are stored on this PC, for this database only (each game posts to its own "
+                      "Discord channels). Test messages are sent asynchronously.")
         note.setWordWrap(True)
         form.addRow(note)
         buttons = QHBoxLayout()
@@ -5385,9 +5435,18 @@ class MainWindow(QMainWindow):
         page, layout = self._page(
             "FICHAS",
             "Character sheets shared with the Discord bot: !ficha, !stats, !poder, !equipamentos and "
-            "!dados edit these same sheets. Rolls made here also go to the Discord battle channel.",
+            "!dados edit these same sheets. Rolls made here also go to the Discord battle channel."
+            if self.system.key == "motus" else
+            "D&D 5e: the same sheets the Discord bot shows (!ficha, !stats, !dados, !rolar, !descanso).",
         )
-        self.fichas_view = FichasView(self)
+        if self.system.key == "dnd5e":               # 11.1: each game system has its own sheets
+            try:
+                from .qt_dnd_sheets import DndSheetsView
+            except ImportError:
+                from qt_dnd_sheets import DndSheetsView
+            self.fichas_view = DndSheetsView(self)
+        else:
+            self.fichas_view = FichasView(self)
         layout.addWidget(self.fichas_view, 1)
         return page
 
@@ -6083,6 +6142,10 @@ class MainWindow(QMainWindow):
         admin = is_admin_role(self.user["role"])
         page, layout = self._page(
             "BATTLE SESSION" if admin else "BATTLE",
+            ("Prepare battles here: ADD PIN for the characters, BESTIÁRIO for the monsters. Players get BATTLE in their "
+             "menu while they have a pin on it (or the GM shares it). Enemy HP stays GM-only."
+             if admin else "The live battle: roll your initiative, drag your pin and act on your turn.")
+            if self.system.key == "dnd5e" else
             "Prepare battles here. START BATTLE needs an open operation: the operation's players then "
             "get BATTLE in their menu, roll their own initiative and see the map live. Enemy HP stays GM-only."
             if admin else
@@ -6533,7 +6596,7 @@ class MainWindow(QMainWindow):
         add_condition = QHBoxLayout()
         self.battle_condition_name = QComboBox()
         self.battle_condition_name.setEditable(True)
-        self.battle_condition_name.addItems(CONDITION_PRESETS)
+        self.battle_condition_name.addItems(self._condition_presets())
         self.battle_condition_name.setToolTip("Presets, or your own from CONDITIONS (damage per turn, saves...)")
         self.battle_condition_name.currentIndexChanged.connect(self._condition_choice_changed)
         add_condition.addWidget(self.battle_condition_name, 1)
@@ -6605,6 +6668,14 @@ class MainWindow(QMainWindow):
         layout.addWidget(split, 1)
         self._battle_state = None
         self._battle_version = None
+        if self.system.key == "dnd5e":
+            try:
+                from .qt_dnd_battle import DndBattlePanel
+            except ImportError:
+                from qt_dnd_battle import DndBattlePanel
+            self.dnd_panel = DndBattlePanel(self)
+            side_layout.insertWidget(0, self.dnd_panel)
+            self.battle_sheet.setEnabled(False)          # (a Motus ficha)
         return page
 
     def _build_roll_bar(self, pin_getter):  # noqa: C901 (one widget, its closures)
@@ -7091,7 +7162,7 @@ class MainWindow(QMainWindow):
             self.session_buttons["missing"].setEnabled(phase == "ROLLING")
             self.session_buttons["next"].setEnabled(phase == "BATTLE")
             self.session_buttons["end"].setEnabled(phase != "SETUP")
-            if phase == "SETUP" and not state.get("active_operation_id"):
+            if phase == "SETUP" and not state.get("active_operation_id") and self.dnd_panel is None:
                 self.session_buttons["start"].setToolTip("Open an operation first (OPERATIONS page).")
             else:
                 self.session_buttons["start"].setToolTip("")
@@ -7204,8 +7275,9 @@ class MainWindow(QMainWindow):
         cache = getattr(self, "_token_cache", None)
         if cache is None:
             cache = self._token_cache = {}
-        wanted = {int(pin["sheet_id"]): int(pin["token_version"]) for pin in state.get("pins") or []
-                  if pin.get("sheet_id") and pin.get("token_version")}
+        wanted = {int(pin.get("token_sheet") or pin["sheet_id"]): int(pin["token_version"])
+                  for pin in state.get("pins") or []
+                  if (pin.get("token_sheet") or pin.get("sheet_id")) and pin.get("token_version")}
         for sheet_id in [key for key in cache if key not in wanted]:
             cache.pop(sheet_id)
         missing = {sheet_id: version for sheet_id, version in wanted.items()
@@ -7226,7 +7298,12 @@ class MainWindow(QMainWindow):
                     cache[int(sheet_id)] = (int(entry["version"]), image)
             self.battle_board.set_token_images({key: image for key, (_v, image) in cache.items()})
 
-        self._poll("pin-pictures", lambda: self.sheets.tokens(list(missing), known), absorb, "LOADING PIN PICTURES")
+        if self.dnd_panel is not None:
+            sheets = self.dnd_panel.sheets
+            load = lambda: sheets.images({key: known.get(key, 0) for key in missing})  # noqa: E731
+        else:
+            load = lambda: self.sheets.tokens(list(missing), known)  # noqa: E731
+        self._poll("pin-pictures", load, absorb, "LOADING PIN PICTURES")
 
     @staticmethod
     def _version_token(session):
@@ -7237,7 +7314,7 @@ class MainWindow(QMainWindow):
         return next((pin for pin in state.get("pins", []) if pin.get("own")), None)
 
     def _show_me_box(self, pin, phase):
-        if not pin:
+        if not pin or self.dnd_panel is not None:
             self.battle_me_box.hide()
             return
         self.battle_me_box.show()
@@ -7428,6 +7505,8 @@ class MainWindow(QMainWindow):
 
     def _show_battle_pin(self, pin_id):
         pin = self._battle_pin(pin_id)
+        if self.dnd_panel is not None:
+            self.dnd_panel.show_pin(pin)
         admin = is_admin_role(self.user["role"])
         if not pin:
             self.battle_pin_card.setText("Select a pin on the map.")
@@ -7659,6 +7738,15 @@ class MainWindow(QMainWindow):
         pixmap.fill(QColor(color))
         return QIcon(pixmap)
 
+    def _condition_presets(self):
+        if self.system.key != "dnd5e":
+            return CONDITION_PRESETS
+        try:
+            from .systems.dnd5e.combat import CONDITIONS
+        except ImportError:
+            from systems.dnd5e.combat import CONDITIONS
+        return CONDITIONS
+
     def _fill_condition_choices(self):
         """Presets + the GM's own condition types in the ADD box."""
         combo = self.battle_condition_name
@@ -7666,7 +7754,7 @@ class MainWindow(QMainWindow):
         custom = getattr(self, "_battle_condition_types", [])
         own = {item["name"] for item in custom}
         # (a preset the GM gave rules to, like ENVENENADO since 10.15, is listed once: with its rules)
-        presets = [name for name in CONDITION_PRESETS if name not in own]
+        presets = [name for name in self._condition_presets() if name not in own]
         names = presets + [item["name"] for item in custom]
         existing = [combo.itemText(index) for index in range(combo.count())]
         if existing == names:
@@ -8155,7 +8243,8 @@ class MainWindow(QMainWindow):
                 lambda: self.battle.update_pin(pin["id"], actor, hp=pin["max_hp"]), "UPDATING HP"))
             conditions = menu.addMenu("Add condition")
             custom_types = getattr(self, "_battle_condition_types", [])
-            for name in [name for name in CONDITION_PRESETS if name not in {item["name"] for item in custom_types}]:
+            for name in [name for name in self._condition_presets()
+                         if name not in {item["name"] for item in custom_types}]:
                 conditions.addAction(name, lambda n=name: self._battle_call(
                     lambda: self.battle.add_condition(pin["id"], n, 2, actor), "ADDING CONDITION"))
             custom_types = getattr(self, "_battle_condition_types", [])
@@ -8552,7 +8641,7 @@ class MainWindow(QMainWindow):
         """The GM's COMMAND box for the selected pin: its card, its dice (a
         ficha) or the attacks saved on it."""
         state = self._battle_state or {}
-        if not state.get("session"):
+        if not state.get("session") or self.dnd_panel is not None:
             self.battle_cmd_box.hide()
             return
         self.battle_cmd_box.show()
@@ -9110,6 +9199,9 @@ class MainWindow(QMainWindow):
         if session_id is None:
             QMessageBox.information(self, "Session", "Create or select a session first.")
             return
+        if self.dnd_panel is not None:
+            self.dnd_panel.add_pin(session_id)
+            return
         user_id = int(self.user["id"])
         self._run(lambda: (self.operations.list_users(), self.sheets.list_sheets(user_id)),
                   lambda result: self._add_pin_dialog(session_id, *result), "LOADING PLAYERS")
@@ -9269,7 +9361,7 @@ class MainWindow(QMainWindow):
         new_id = int(live["id"]) if live else None
         old_id = self._live_battle_id
         self._live_battle_id = new_id
-        self.nav.setRowHidden(9, new_id is None)
+        self.nav.setRowHidden(9, new_id is None or 9 not in self.system.pages)
         if new_id is not None:
             self.nav.item(9).setText("⚔ BATTLE // LIVE")
             self.nav.item(9).setForeground(QColor("#ff6b6b"))
@@ -12504,12 +12596,50 @@ class MainWindow(QMainWindow):
             "a player outside the operation",
         )
 
+    def _load_map_image(self, shown):
+        """11.0.0 Phase 2 (worker thread): the map image is the database's.
+        (stamp, bytes) when its stamp differs from ``shown``, else None. A
+        failure keeps the image on screen (the plots still load)."""
+        try:
+            stamp = self.operations.map_image_stamp()
+            return None if stamp == shown else (stamp, self.operations.map_image())
+        except Exception:
+            return None
+
+    def _show_map_image(self, loaded):
+        if not loaded or loaded[0] == getattr(self, "_map_image_stamp", None):
+            return
+        self._map_image_stamp, self._map_image_bytes = loaded
+        self.map_canvas.set_map_image(self._map_image_bytes)
+        screen = getattr(self, "_player_screen", None)
+        if screen is not None:
+            screen.canvas.set_map_image(self._map_image_bytes)
+
+    def choose_map_image(self):
+        path, _filter = QFileDialog.getOpenFileName(self, "Map image", "", "Images (*.png *.jpg *.jpeg)")
+        if not path:
+            return
+        try:
+            data = Path(path).read_bytes()
+        except OSError as exc:
+            QMessageBox.warning(self, "Map image", f"Couldn't read that file: {exc}")
+            return
+        actor = int(self.user["id"])
+        self._run(lambda: self.operations.set_map_image(actor, data),
+                  lambda stamp: (self._show_map_image((stamp, data)),
+                                 self.app_status_bar.showMessage("MAP IMAGE SET // everyone sees it on their "
+                                                                 "next map refresh", 6000)),
+                  "SETTING THE MAP IMAGE")
+
     def refresh_map(self, quiet=False):
         user_id = int(self.user["id"])
         admin = is_admin_role(self.user["role"])
         view_as_player = admin and getattr(self, "_view_as_player", False)
+        shown_image = getattr(self, "_map_image_stamp", None)
+        image = []
 
         def load():
+            image.append(self._load_map_image(shown_image))     # (same request: no extra round trip)
             active = (
                 self.operations.active_operation() if admin
                 else self.operations.active_operation(user_id)
@@ -12527,13 +12657,18 @@ class MainWindow(QMainWindow):
                 self.operations.online_user_ids(stale_after=25),
             )
 
+        def show(result):
+            if image:
+                self._show_map_image(image[-1])
+            self._show_map_plots(result)
+
         if quiet and self._poll_lane():
             # 10.24.1: the 8 s refresh goes on the refresh lane, so a click on
             # the map no longer waits ("QUEUED") behind it; a result read
             # before the user's own action is not drawn over it.
-            return self._poll_latest("map-plots", load, self._show_map_plots, "LOADING PLOTS",
+            return self._poll_latest("map-plots", load, show, "LOADING PLOTS",
                                      stale=lambda: getattr(self, "_user_actions", 0))
-        return self._run(load, self._show_map_plots, "LOADING PLOTS", quiet=quiet)
+        return self._run(load, show, "LOADING PLOTS", quiet=quiet)
 
     def _toggle_view_as_player(self, enabled):
         self._view_as_player = bool(enabled)
@@ -12582,6 +12717,7 @@ class MainWindow(QMainWindow):
         screen = getattr(self, "_player_screen", None)
         if screen is None:
             screen = PlayerScreen(self)
+            screen.canvas.set_map_image(getattr(self, "_map_image_bytes", None))
             self._player_screen = screen
         screen.show()
         screen.raise_()
@@ -13595,7 +13731,9 @@ class MainWindow(QMainWindow):
                 self.operations.purge_expired_messages()
             return self._conversation_payload(user_id)
 
-        self._run(load_conversations, self._show_conversations, "LOADING CONVERSATIONS")
+        ticket = self._unread_ticket()
+        self._run(load_conversations, lambda result: self._show_conversations(result, ticket),
+                  "LOADING CONVERSATIONS")
 
     def _conversation_payload(self, user_id):
         rows = self.operations.conversations(user_id)
@@ -13607,11 +13745,16 @@ class MainWindow(QMainWindow):
         self._absorb_pictures([user_id] + [row["dm_user_id"] for row in rows if row["dm_user_id"] is not None])
         return result
 
-    def _show_conversations(self, result):
+    def _show_conversations(self, result, ticket=None):
         rows, online_user_ids, unread_summaries = result
         self._online_user_ids = set(online_user_ids)
         self._conversation_rows = [_plain(row) for row in rows]
+        if ticket is not None and ticket < getattr(self, "_unread_shown_ticket", 0):
+            unread_summaries = getattr(self, "_conversation_unread_summaries", None) or unread_summaries
+        else:
+            self._unread_shown_ticket = ticket or getattr(self, "_unread_shown_ticket", 0)
         self._conversation_unread_summaries = unread_summaries
+        self._set_message_badge(unread_summaries)
         previous = self._selected_conversation
         self.conversation_list.blockSignals(True)
         self.conversation_list.clear()
@@ -13723,7 +13866,8 @@ class MainWindow(QMainWindow):
     def _update_unread_summaries(self, summaries):
         self._conversation_unread_summaries = summaries
         self._set_message_badge(summaries)
-        rows_by_id = {int(row["id"]): row for row in self._conversation_rows}
+        # (the badge check also runs before the messenger was ever opened: no list yet)
+        rows_by_id = {int(row["id"]): row for row in getattr(self, "_conversation_rows", [])}
         unknown = frozenset(int(key) for key in summaries or {}) - set(rows_by_id)
         if unknown and self.nav.currentRow() == 4 and unknown != getattr(self, "_conversations_reloaded_for", None):
             # 10.24.1: someone started a chat with you (a DM, a new group) while the
@@ -13757,11 +13901,39 @@ class MainWindow(QMainWindow):
         self._conversation_load_started = time.monotonic()
         self.chat_typing.hide()
         self._set_chat_header(conversation_id)
-        self._run(
-            lambda: self._load_conversation_messages(conversation_id),
-            lambda rows: self._show_messages(rows, conversation_id),
-            "LOADING MESSAGES",
-        )
+        self._run(*self._chat_load(conversation_id), "LOADING MESSAGES")
+
+    def _chat_load(self, conversation_id):
+        """(operation, success) loading a chat. 10.24.1: opening a chat marks it read, but the
+        MESSENGER badge and the chat's unread count kept the old number until the next new
+        message somewhere: the load brings the new counts back."""
+        ticket = self._unread_ticket()
+        user_id = int(self.user["id"])
+
+        def load():
+            rows = self._load_conversation_messages(conversation_id)
+            return rows, self.operations.conversation_unread_summaries(user_id)
+
+        def show(result):
+            rows, unread = result
+            self._show_messages(rows, conversation_id)
+            self._apply_unread(unread, ticket)
+
+        return load, show
+
+    def _unread_ticket(self):
+        """A number for a request that will bring unread counts, taken when it starts."""
+        self._unread_tickets = getattr(self, "_unread_tickets", 0) + 1
+        return self._unread_tickets
+
+    def _apply_unread(self, summaries, ticket):
+        """Show unread counts unless newer ones (a request started later) are already shown.
+        10.24.1: the chat poll, the badge check and the contact list each bring them; one read
+        before you opened a chat, arriving last, put the old number back on the badge."""
+        if summaries is None or ticket < getattr(self, "_unread_shown_ticket", 0):
+            return
+        self._unread_shown_ticket = ticket
+        self._update_unread_summaries(summaries)
 
     def _load_conversation_messages(self, conversation_id):
         messages = self.operations.messages(
@@ -13780,11 +13952,7 @@ class MainWindow(QMainWindow):
             # load was skipped as "already running"): these messages used to
             # be shown under the new conversation's name. Load that one now.
             if current is not None:
-                self._run(
-                    lambda: self._load_conversation_messages(current),
-                    lambda fresh: self._show_messages(fresh, current),
-                    "LOADING MESSAGES",
-                )
+                self._run(*self._chat_load(current), "LOADING MESSAGES")
             return
         self._message_max_id = 0
         for row in rows:
@@ -13845,13 +14013,22 @@ class MainWindow(QMainWindow):
         today = datetime.now(moment.tzinfo).date() if moment.tzinfo else datetime.now().date()
         return moment.strftime("%H:%M") if moment.date() == today else moment.strftime("%d/%m %H:%M")
 
+    def _new_message_container(self):
+        self.message_contents = QWidget()
+        self.message_bubble_layout = QVBoxLayout(self.message_contents)
+        self.message_bubble_layout.setContentsMargins(10, 12, 10, 12)
+        self.message_bubble_layout.setSpacing(8)
+
     def _render_message_bubbles(self, rows, append=False):
         if not hasattr(self, "_reaction_bars"):
             self._reaction_bars = {}
+        old_container = None
         if not append:
-            # Bubbles sit inside per-row layouts, so a flat takeAt() loop
-            # used to leave every old bubble alive (a leak per chat opened).
-            self._clear_layout(self.message_bubble_layout)
+            # 10.24.1: the chat is built in a new container off screen, put in at once, and the old
+            # one goes whole. Opening a 100-message chat used to take ~0.5 s: each of its ~600
+            # widgets was added on screen and each old one removed one by one (~21,000 events).
+            old_container = self.message_scroll.takeWidget()
+            self._new_message_container()
             self._reaction_bars = {}
             self._reactions_shown = {}
             self._bubble_avatars = []
@@ -13936,6 +14113,10 @@ class MainWindow(QMainWindow):
             self._last_bubble_sender = sender_id
             self.message_bubble_layout.addLayout(row_layout)
         self.message_bubble_layout.addStretch(1)
+        if not append:
+            self.message_scroll.setWidget(self.message_contents)
+            if old_container is not None:
+                old_container.deleteLater()
         # Opening a chat, or your own new message, always lands on the newest
         # message; incoming messages follow only if you were already at the
         # bottom (reading history is not interrupted). The scroller keeps it
@@ -14261,13 +14442,13 @@ class MainWindow(QMainWindow):
             started = getattr(self, "_conversation_load_started", None)
             if started is None or time.monotonic() - started > CHAT_RELOAD_SECONDS:
                 self._conversation_load_started = time.monotonic()
-                self._poll("messages-load", lambda: self._load_conversation_messages(conversation_id),
-                           lambda rows: self._show_messages(rows, conversation_id), "LOADING MESSAGES")
+                self._poll("messages-load", *self._chat_load(conversation_id), "LOADING MESSAGES")
             return
         user_id = int(self.user["id"])
 
         known_latest = getattr(self, "_message_token", None)
         known_reactions = getattr(self, "_reactions_token", {}).get(conversation_id)
+        ticket = self._unread_ticket()
 
         def poll():
             result = self.operations.message_poll(
@@ -14293,7 +14474,7 @@ class MainWindow(QMainWindow):
             if conversation_id == self._selected_conversation and rows and self._message_max_id is not None:
                 self._append_new_messages(rows, conversation_id)
             if unread is not None:
-                self._update_unread_summaries(unread)
+                self._apply_unread(unread, ticket)
 
         def failed(error=None):
             self.app_status_bar.showMessage(
@@ -14325,6 +14506,8 @@ class MainWindow(QMainWindow):
             self._refresh_message_badge()
             self.refresh_notifications(quiet=True)
             return
+        if snapshot.get("chats") != previous.get("chats") and self.nav.currentRow() == 4:
+            self.refresh_conversations()      # 10.24.1: added to a chat (or left one) while the messenger is open
         if snapshot.get("latest_message_id") != previous.get("latest_message_id"):
             if self.nav.currentRow() != 4:
                 self.app_status_bar.showMessage("NEW MESSAGE // open MESSENGER", 6000)
@@ -14343,13 +14526,15 @@ class MainWindow(QMainWindow):
 
     def _refresh_message_badge(self):
         user_id = int(self.user["id"])
+        ticket = self._unread_ticket()
+        show = lambda summaries: self._apply_unread(summaries, ticket)   # noqa: E731
         if self._poll_lane():          # 10.24.1: beside the user's own request (it waited for it / took its slot)
             self._poll_latest("message-badge", lambda: self.operations.conversation_unread_summaries(user_id),
-                              self._set_message_badge, "CHECKING UNREAD MESSAGES")
+                              show, "CHECKING UNREAD MESSAGES")
             return
         self._run(
             lambda: self.operations.conversation_unread_summaries(user_id),
-            self._set_message_badge, "CHECKING UNREAD MESSAGES", quiet=True,
+            show, "CHECKING UNREAD MESSAGES", quiet=True,
         )
 
     def _set_message_badge(self, summaries):

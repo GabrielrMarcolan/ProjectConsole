@@ -18,7 +18,16 @@ if not exist "dist-dev\LSH-Setup.exe" (
     goto :failed
 )
 set "VERSION=?"
-if exist "dist-dev\VERSION.txt" for /f "usebackq tokens=1" %%V in ("dist-dev\VERSION.txt") do set "VERSION=%%V"
+set "CHANNEL=?"
+if exist "dist-dev\VERSION.txt" for /f "usebackq tokens=1,2" %%V in ("dist-dev\VERSION.txt") do (
+    set "VERSION=%%V"
+    set "CHANNEL=%%W"
+)
+rem 11.0.0: a dev build never goes to the players.
+if /i "%CHANNEL%"=="dev" (
+    echo ERROR: dist-dev holds a DEV build ^(%VERSION% dev^). Only a stable build can go to the players.
+    goto :failed
+)
 
 if exist "dist-published\LSH.exe" 2>nul (>>"dist-published\LSH.exe" call ) || (
     echo ERROR: dist-published\LSH.exe is open. Close the LSH windows started from dist-published and try again.

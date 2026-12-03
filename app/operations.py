@@ -9,10 +9,12 @@ import time
 from datetime import datetime, timezone, timedelta
 
 if __package__:
+    from . import systems
     from .database import is_admin_role
     from .battle import BattleService
     from .research import advance_research
 else:
+    import systems
     from database import is_admin_role
     from battle import BattleService
     from research import advance_research
@@ -26,6 +28,8 @@ AVATAR_MAX_BYTES = 200 * 1024
 AVATAR_HISTORY = 12          # previous profile pictures kept per person (10.17)
 AVATAR_FORMATS = ((b"\x89PNG\r\n\x1a\n", "PNG"), (b"\xff\xd8\xff", "JPEG"))
 MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
+MAX_MAP_IMAGE_BYTES = 8 * 1024 * 1024   # 11.0.0: the GM's operations map image
+PNG_MAGIC = AVATAR_FORMATS[0][0]
 MAP_HEIGHT = 831
 OWNERS = ("NEUTRAL", "LSH", "ENEMY", "GOVERNMENT")
 RISKS = ("LOW", "MEDIUM", "HIGH", "EXTREME")
@@ -1495,6 +1499,42 @@ class OperationService:
                 (cutoff,)).fetchall()}
             return online, account
 
+    # ------------------------------------------------------------------
+    # 11.0.0 Phase 2: the operations map image lives in the database
+    # ------------------------------------------------------------------
+    def map_image_stamp(self):
+        """A token that changes whenever the map image changes ("" for none):
+        cheap, so the map can ask every refresh."""
+        with self.db.connect() as con:
+            row = con.execute("SELECT token FROM campaign_assets WHERE key='map_image'").fetchone()
+        return str(row["token"]) if row else ""
+
+    def map_image(self):
+        """The map image's bytes (PNG or JPEG), or None before the GM sets one."""
+        import base64
+        with self.db.connect() as con:
+            row = con.execute("SELECT data_b64 FROM campaign_assets WHERE key='map_image'").fetchone()
+        return base64.b64decode(row["data_b64"]) if row else None
+
+    def set_map_image(self, actor_id, data):
+        """The GM sets the operations map image. Returns its new stamp."""
+        import base64
+        import uuid
+        data = bytes(data or b"")
+        if not any(data.startswith(magic) for magic, _kind in AVATAR_FORMATS):
+            raise ValueError("The map image must be a PNG or JPEG file.")
+        if len(data) > MAX_MAP_IMAGE_BYTES:
+            raise ValueError(f"That image is too large (max {MAX_MAP_IMAGE_BYTES // (1024 * 1024)} MB).")
+        token = uuid.uuid4().hex
+        with self.db.connect() as con:
+            self._admin(con, actor_id)
+            con.execute(
+                "INSERT INTO campaign_assets(key,data_b64,token,updated_at) VALUES('map_image',?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET data_b64=excluded.data_b64, token=excluded.token, "
+                "updated_at=excluded.updated_at",
+                (base64.b64encode(data).decode("ascii"), token, now_iso()))
+        return token
+
     def online_user_ids(self, stale_after=120):
         cutoff = float(time.time()) - max(15, int(stale_after))
         with self.db.connect() as con:
@@ -1960,7 +2000,7 @@ class OperationService:
         ).fetchone()[0] or 0)
 
     def activity_snapshot(self, user_id):
-        """Cheap change detector for badges: 2 small queries, 1 connection.
+        """Cheap change detector for badges: 3 small queries, 1 connection.
 
         Clients compare the ids with what they saw last and only download
         lists when something actually changed.
@@ -1973,17 +2013,30 @@ class OperationService:
                    FROM user_notifications WHERE user_id=?""",
                 (int(user_id),),
             ).fetchone()
+            chats = con.execute(
+                "SELECT COUNT(*) AS n, COALESCE(MAX(conversation_id),0) AS latest FROM conversation_members WHERE user_id=?",
+                (int(user_id),),
+            ).fetchone()
             snapshot = {
                 "latest_message_id": latest_message,
                 "latest_notification_id": int(row["latest"] or 0),
                 "unread_notifications": int(row["unread"] or 0),
+                # 10.24.1: the chats you're in (a new group with no message yet never showed up)
+                "chats": f"{int(chats['n'] or 0)}:{int(chats['latest'] or 0)}",
                 "live_battle": None,
             }
             try:
-                snapshot["live_battle"] = BattleService(self.db).live_battle_on(con, user_id)
+                snapshot["live_battle"] = self._battle_service().live_battle_on(con, user_id)
             except PermissionError:
                 pass
             return snapshot
+
+    def _battle_service(self):
+        """The battle service of the database's system (read once: it never changes)."""
+        service = getattr(self, "_battles", None)
+        if service is None:
+            service = self._battles = systems.battle_service(self.db)
+        return service
 
     def message_poll(self, user_id, conversation_id=None, after_id=0, known_latest=None,
                      known_reactions=None):

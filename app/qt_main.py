@@ -12,23 +12,57 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 try:
+    from . import channel, db_registry
     from .qt_app import BootScreen, LoginWindow, MainWindow, THEMES, install_styles
     from .qt_auth import AuthController
     from .postgres_connection import load_app_preferences
 except ImportError:
+    import channel
+    import db_registry
     from qt_app import BootScreen, LoginWindow, MainWindow, THEMES, install_styles
     from qt_auth import AuthController
     from postgres_connection import load_app_preferences
 
-BUILD = "10.24.1"
+BUILD = "11.0.11"
 QT_BUILD = BUILD
 APP_NAME = "LSH DATA BANK"
 
 
+def version_label():
+    """11.0.0: the version the app shows; the dev build says so."""
+    return QT_BUILD + ("-dev" if channel.is_dev() else "")
+
+
+def _resume_hosting_in_background():
+    """11.0.0: a PC that hosts games keeps its host running (off the UI thread)."""
+    import threading
+    try:
+        from . import hosting
+    except ImportError:
+        import hosting
+
+    def resume():
+        try:
+            hosting.resume_hosting()
+        except Exception:                # (never stops the app from opening)
+            pass
+
+    threading.Thread(target=resume, daemon=True).start()
+
+
 def main() -> int:
+    # 11.0.0: the headless host process (keeps this PC's LSH server up and
+    # answers LAN discovery) and its uninstall counterpart: no window.
+    if "--host" in sys.argv or "--host-stop" in sys.argv:
+        try:
+            from . import hosting
+        except ImportError:
+            import hosting
+        return hosting.run_host() if "--host" in sys.argv else hosting.stop_hosting()
     app = QApplication(sys.argv)
+    _resume_hosting_in_background()
     app.setApplicationName(APP_NAME)
-    app.setApplicationVersion(QT_BUILD)
+    app.setApplicationVersion(version_label())
     preferences = load_app_preferences()
     themes = {**THEMES, **preferences.get("custom_themes", {})}
     install_styles(
@@ -46,6 +80,11 @@ def main() -> int:
     # 10.22.1: an extra window opened from 🧪 TEST TOOLS signs in with its
     # one-time ticket (kept out of the environment of anything it starts).
     ticket = os.environ.pop("LSH_TEST_TICKET", "").strip()
+    if not ticket:
+        try:
+            db_registry.prepare_startup()        # 11.0.1: the standard database
+        except Exception:                        # (never keeps LSH from opening)
+            pass
     auth = AuthController(test_ticket=ticket or None)
     login = LoginWindow(auth)
     main_window = None

@@ -10,6 +10,7 @@ touchpad (which already scrolls smoothly) is left alone.
 from __future__ import annotations
 
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPropertyAnimation, Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QAbstractItemView, QAbstractScrollArea, QApplication, QGraphicsView
 
 PIXELS_PER_NOTCH = 110       # one click of the wheel
@@ -32,14 +33,16 @@ class SmoothScroller(QObject):
         return None
 
     def eventFilter(self, obj, event):
-        kind = event.type()
-        if kind == QEvent.Type.Polish and isinstance(obj, QAbstractItemView):
-            # Lists by pixel, so a scroll can stop between two rows.
-            obj.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-            obj.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-            obj.verticalScrollBar().setSingleStep(18)
+        # (every event of the app: the class checks come first, they are cheap; event.type()
+        # makes a Python enum each time, 10.24.1)
+        if not isinstance(event, QWheelEvent):
+            if isinstance(obj, QAbstractItemView) and event.type() == QEvent.Type.Polish:
+                # Lists by pixel, so a scroll can stop between two rows.
+                obj.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+                obj.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+                obj.verticalScrollBar().setSingleStep(18)
             return False
-        if kind != QEvent.Type.Wheel or not self.enabled:
+        if not self.enabled:
             return False
         area = self._area_of(obj)
         if area is None or isinstance(area, QGraphicsView):

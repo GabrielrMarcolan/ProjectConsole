@@ -5,7 +5,8 @@ from contextlib import closing
 from pathlib import Path
 
 from app.database import LSHDatabase
-from app.migrations import MigrationError
+from app import channel
+from app.migrations import DEV_MIGRATIONS, MigrationError
 
 
 class DatabaseMigrationTests(unittest.TestCase):
@@ -92,7 +93,9 @@ class DatabaseMigrationTests(unittest.TestCase):
                 (40, "turn_actions"), (41, "inventory_tokens_and_counter"),
                 (42, "sheet_requests_item_uses_and_loadout"), (43, "arsenal_items_in_the_catalog"),
                 (44, "arsenal_cart_and_storage"),
-            ],
+                (45, "instance_identity"),
+                (46, "campaign_map_image"),
+            ] + [(item.version, item.name) for item in (DEV_MIGRATIONS if channel.is_dev() else ())],
         )
         self.assertIn("custom_color", plot_columns)
         self.assertIn("template_id", mission_columns)

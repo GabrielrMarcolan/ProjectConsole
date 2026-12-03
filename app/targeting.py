@@ -58,7 +58,8 @@ EFFECTS = ("ZONA", "ARMADILHA", "BARREIRA")
 # is "DOOR_OPEN" and blocks nothing).
 BLOCKING_TILES = ("WALL", "DOOR")
 MAX_RANGE = 60          # the biggest map (40 x 30) is 53 blocks corner to corner
-MAX_SIZE = 10
+MAX_SIZE = 10           # what the attack editor offers
+MAX_RADIUS = 24         # what the engine accepts (D&D: a 36 m aura)
 MAX_JUMPS = 10
 MAX_DURATION = 20
 MAX_WIDTH = 9
@@ -175,7 +176,7 @@ def clean_ability(spec):
         "colisao": _choice(get("colisao"), COLLISIONS, base["colisao"]),
         "perfura": _int(get("perfura"), 0, MAX_JUMPS, base["perfura"]),
         "aoe": _choice(get("aoe"), AOE_SHAPES, base["aoe"]),
-        "raio": _int(get("raio"), 0, MAX_SIZE, base["raio"]),
+        "raio": _int(get("raio"), 0, MAX_RADIUS, base["raio"]),
         "afeta": _choice(get("afeta"), AFFECTS, "TODOS"),
         "saltos": _int(get("saltos"), 0, MAX_JUMPS, base["saltos"]),
         "distancia_salto": _int(get("distancia_salto"), 0, MAX_RANGE, base["distancia_salto"]),

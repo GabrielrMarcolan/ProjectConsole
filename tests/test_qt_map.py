@@ -35,7 +35,10 @@ class QtMapTests(unittest.TestCase):
 
         self.map._select_at(QPointF(50, 50))
 
-        self.assertEqual(self.map._image.size().width(), 1374)
+        # 11.0.0 Phase 2: the image comes from the database (set_map_image).
+        from qt_map import map_image_path
+        self.map.set_map_image(map_image_path().read_bytes())
+        self.assertEqual(self.map.map_image_pixmap().size().width(), 1374)
         self.assertEqual(selected, [7])
         self.assertEqual(self.map.selected_plot_id, 7)
 

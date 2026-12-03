@@ -26,11 +26,13 @@ from decimal import Decimal
 from pathlib import Path
 
 try:
+    from . import channel
     from .database import LSHDatabase, is_admin_role
-    from .migrations import MIGRATIONS, apply_migrations
+    from .migrations import MIGRATIONS, apply_migrations, current_version
 except ImportError:
+    import channel
     from database import LSHDatabase, is_admin_role
-    from migrations import MIGRATIONS, apply_migrations
+    from migrations import MIGRATIONS, apply_migrations, current_version
 
 COPY_NAME = "lsh-test-copy.sqlite3"
 # Not copied: private chat text, typing dots, old profile pictures.
@@ -39,11 +41,7 @@ INFO_TABLE = "test_copy_info"
 
 
 def copy_folder():
-    if os.name == "nt":
-        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-    else:
-        base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
-    return base / "LSHDataBank" / "test-copy"
+    return channel.app_data_folder() / "test-copy"
 
 
 def copy_path():
@@ -52,12 +50,7 @@ def copy_path():
 
 def schema_version(con):
     """The highest migration recorded in a database (0 for an empty one)."""
-    try:
-        row = con.execute("SELECT MAX(version) AS version FROM schema_migrations").fetchone()
-    except Exception:            # (no table yet)
-        return 0
-    value = row["version"] if hasattr(row, "keys") or isinstance(row, dict) else row[0]
-    return int(value or 0)
+    return current_version(con)
 
 
 def pending_upgrade(database):
@@ -119,7 +112,19 @@ def _plain(value):
     return value
 
 
-def make_test_copy(source, target=None, progress=None):
+def delete_test_copy():
+    """Delete the copy (never the database it came from)."""
+    if _WINDOW_LOCK is not None or other_windows():
+        raise ValueError("The test copy is open: close its windows (or open another database) first.")
+    path = copy_path()
+    for name in (path, path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")):
+        try:
+            name.unlink(missing_ok=True)
+        except PermissionError as exc:
+            raise ValueError("The test copy is still in use: close LSH's other windows first.") from exc
+
+
+def make_test_copy(source, target=None, progress=None, name=""):
     """Copy the database ``source`` (an LSHDatabase; never written) into a
     new SQLite file ``target`` and bring the copy up to this app's version.
     Replaces an older copy only when the new one is complete. Returns the
@@ -169,7 +174,7 @@ def make_test_copy(source, target=None, progress=None):
         copy.execute(f"CREATE TABLE IF NOT EXISTS {INFO_TABLE} (key TEXT PRIMARY KEY, value TEXT)")
         copy.executemany(f"INSERT OR REPLACE INTO {INFO_TABLE}(key, value) VALUES(?,?)", [
             ("made_at", made_at), ("source_version", str(version)),
-            ("tables", str(len(counts))), ("rows", str(sum(counts.values()))),
+            ("tables", str(len(counts))), ("rows", str(sum(counts.values()))), ("source", str(name)),
         ])
         copy.commit()
     finally:
@@ -389,7 +394,10 @@ TEST_GUIDE = [
      "Player window in MESSENGER, GM window: start a NEW DM with that player and write: the new chat "
      "appears in the player's list at once (it used to need leaving the page). Send a few quick messages "
      "both ways: each one shows once, and sending doesn't reload the chat.\nGM: DELETE the live battle "
-     "while the player is in it: the player just goes back (no 'Battle session not found.' popups)."),
+     "while the player is in it: the player just goes back (no 'Battle session not found.' popups)."
+     "\nGM writes 3 messages to the player while the player is on another page: MESSENGER (3); the player "
+     "opens that chat: the badge clears at once. GM makes a NEW GROUP with the player (no message): it "
+     "shows in the player's open messenger within 10 s. A long chat opens without a pause."),
     # ---- 10.24
     ("cart", "🛒 The loadout is a shopping cart (10.24)",
      "Player window: RESOURCES > ARSENAL: ADD a few items, − / + them: the balance doesn't move; the TOTAL "

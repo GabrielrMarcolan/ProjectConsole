@@ -1,13 +1,29 @@
-#define AppName "LSH DATA BANK"
-#define AppVersion "10.24.1"
+#define AppVersion "11.0.11"
+; 11.0.0: "dev" builds install beside the players' version (own AppId, name,
+; folder and settings folder); "stable" is the players' build. check_version.py
+; compares this with CHANNEL in app\channel.py.
+#define AppChannel "dev"
+#if AppChannel == "dev"
+  #define AppName "LSH DATA BANK (DEV)"
+  #define AppGuid "C8D4C2AB-CCA4-4109-8FD9-682C4B7BD068"
+  #define DataFolder "LSHDataBank-dev"
+#else
+  #define AppName "LSH DATA BANK"
+  #define AppGuid "C0A7F24A-52EC-4C4B-95CE-7A8722BAE310"
+  #define DataFolder "LSHDataBank"
+#endif
 #define AppPublisher "LSH"
+; 11.0.0: build.bat passes /DPgStage=<staged PostgreSQL bin/lib/share>.
+#ifndef PgStage
+  #error Run build.bat (it stages PostgreSQL and passes PgStage to ISCC).
+#endif
 
 [Setup]
-AppId={{C0A7F24A-52EC-4C4B-95CE-7A8722BAE310}
+AppId={{{#AppGuid}}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
-DefaultDirName={autopf}\LSH DATA BANK
+DefaultDirName={autopf}\{#AppName}
 UsePreviousAppDir=yes
 DefaultGroupName={#AppName}
 OutputDir=dist-dev
@@ -24,16 +40,21 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 
 [Files]
 Source: "dist-dev\LSH.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "root.crt"; DestDir: "{localappdata}\LSHDataBank"; Flags: ignoreversion
+Source: "{#PgStage}\*"; DestDir: "{app}\pgsql"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "root.crt"; DestDir: "{localappdata}\{#DataFolder}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\LSH DATA BANK"; Filename: "{app}\LSH.exe"
-Name: "{autodesktop}\LSH DATA BANK"; Filename: "{app}\LSH.exe"; Tasks: desktopicon
+Name: "{group}\{#AppName}"; Filename: "{app}\LSH.exe"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\LSH.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\LSH.exe"; Description: "Launch LSH DATA BANK"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\LSH.exe"; Description: "Launch {#AppName}"; Flags: postinstall nowait skipifsilent
 ; 10.22: an update installed by LSH itself (silent) opens the new version by itself.
 Filename: "{app}\LSH.exe"; Flags: postinstall nowait skipifnotsilent
+
+[UninstallRun]
+; 11.0.0: stop this PC's LSH host (an upgrade's new version starts it again).
+Filename: "{app}\LSH.exe"; Parameters: "--host-stop"; Flags: runhidden waituntilterminated; RunOnceId: "StopLSHHost"
 
 [Code]
 function InitializeSetup(): Boolean;
@@ -44,7 +65,7 @@ begin
   Result := True;
   if not RegQueryStringValue(
     HKCU,
-    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{C0A7F24A-52EC-4C4B-95CE-7A8722BAE310}_is1',
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#AppGuid}}_is1',
     'InstallLocation',
     PreviousLocation
   ) then
