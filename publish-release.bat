@@ -71,7 +71,7 @@ if defined LSH_RELEASE_DRY_RUN set "GH=echo gh"
 if exist "release-notes.txt" (
     %GH% release create "v%VERSION%" "%SETUP%" "%STAGE%\%PROGRAM_NAME%" --repo "%REPO%" --target main --title "LSH %VERSION%" --latest --notes-file "release-notes.txt" || goto :cleanup_failed
 ) else (
-    %GH% release create "v%VERSION%" "%SETUP%" "%STAGE%\%PROGRAM_NAME%" --repo "%REPO%" --target main --title "LSH %VERSION%" --latest --notes "LSH %VERSION%. Install with LSH-Setup_%VERSION%.exe; an installed LSH updates itself." || goto :cleanup_failed
+    %GH% release create "v%VERSION%" "%SETUP%" "%STAGE%\%PROGRAM_NAME%" --repo "%REPO%" --target main --title "LSH %VERSION%" --latest --notes "Baixe e instale LSH-Setup_%VERSION%.exe." || goto :cleanup_failed
 )
 rd /s /q "%STAGE%"
 echo DONE: LSH %VERSION% is on GitHub Releases.
