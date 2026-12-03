@@ -26,11 +26,12 @@ from decimal import Decimal
 from pathlib import Path
 
 try:
-    from . import channel
+    from . import channel, process_env
     from .database import LSHDatabase, is_admin_role
     from .migrations import MIGRATIONS, apply_migrations, current_version
 except ImportError:
     import channel
+    import process_env
     from database import LSHDatabase, is_admin_role
     from migrations import MIGRATIONS, apply_migrations, current_version
 
@@ -321,7 +322,7 @@ def launch_window(token, username, popen=None):
     import subprocess
     profile = window_profile(username)
     prepare_window_preferences(profile)
-    env = dict(os.environ)
+    env = process_env.independent()          # (11.0.19: its own _MEI folder, see process_env)
     env[TICKET_ENV] = token
     env[PROFILE_ENV] = profile
     env["LSH_DISCORD_SUSPENDED"] = "TEST COPY"

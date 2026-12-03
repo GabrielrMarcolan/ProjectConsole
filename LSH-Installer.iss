@@ -1,16 +1,22 @@
-#define AppVersion "11.0.11"
+#define AppVersion "11.0.20"
 ; 11.0.0: "dev" builds install beside the players' version (own AppId, name,
 ; folder and settings folder); "stable" is the players' build. check_version.py
 ; compares this with CHANNEL in app\channel.py.
 #define AppChannel "dev"
+; 11.0.17: GuiMutexName is held by every open LSH window, SetupMutexName by this
+; setup while it runs (the same names as updater.gui_mutex_name / setup_mutex_name).
 #if AppChannel == "dev"
   #define AppName "LSH DATA BANK (DEV)"
   #define AppGuid "C8D4C2AB-CCA4-4109-8FD9-682C4B7BD068"
   #define DataFolder "LSHDataBank-dev"
+  #define GuiMutexName "LSHDataBankGUIDev"
+  #define SetupMutexName "LSHDataBankSetupDev"
 #else
   #define AppName "LSH DATA BANK"
   #define AppGuid "C0A7F24A-52EC-4C4B-95CE-7A8722BAE310"
   #define DataFolder "LSHDataBank"
+  #define GuiMutexName "LSHDataBankGUI"
+  #define SetupMutexName "LSHDataBankSetup"
 #endif
 #define AppPublisher "LSH"
 ; 11.0.0: build.bat passes /DPgStage=<staged PostgreSQL bin/lib/share>.
@@ -57,46 +63,119 @@ Filename: "{app}\LSH.exe"; Flags: postinstall nowait skipifnotsilent
 Filename: "{app}\LSH.exe"; Parameters: "--host-stop"; Flags: runhidden waituntilterminated; RunOnceId: "StopLSHHost"
 
 [Code]
+// 11.0.17: an update started from LSH used to leave nothing on screen between LSH
+// closing and this setup's progress window (a user then opened LSH again and
+// started a second update). This window shows at once, waits for every LSH window
+// to close (LSH quits when it sees this setup's lock) and stays while the previous
+// version is removed.
+var
+  Splash: TSetupForm;
+  SplashText: TNewStaticText;
+
+procedure ShowSplash(Text: String);
+begin
+  if Splash = nil then
+  begin
+    Splash := CreateCustomForm(ScaleX(460), ScaleY(96), False, True);
+    Splash.Caption := '{#AppName}';
+    Splash.BorderIcons := [];
+    SplashText := TNewStaticText.Create(Splash);
+    SplashText.Parent := Splash;
+    SplashText.Left := ScaleX(20);
+    SplashText.Top := ScaleY(22);
+    SplashText.AutoSize := False;
+    SplashText.WordWrap := True;
+    SplashText.Width := ScaleX(420);
+    SplashText.Height := ScaleY(56);
+    SplashText.Font.Size := 11;
+    Splash.Show;
+  end;
+  SplashText.Caption := Text;
+  Splash.Refresh;
+end;
+
+procedure CloseSplash();
+begin
+  if Splash <> nil then
+  begin
+    Splash.Close;
+    Splash := nil;
+  end;
+end;
+
+procedure WaitForLSHToClose();
+var
+  Rounds: Integer;
+begin
+  Rounds := 0;
+  while CheckForMutexes('{#GuiMutexName}') and (Rounds < 1200) do
+  begin
+    Rounds := Rounds + 1;
+    if Rounds = 40 then
+      ShowSplash('Updating LSH DATA BANK to {#AppVersion}...' + #13#10 +
+        'Waiting for LSH to close: close every LSH DATA BANK window.');
+    Sleep(100);
+  end;
+end;
+
 function InitializeSetup(): Boolean;
 var
   PreviousLocation, PreviousUninstaller: string;
   ResultCode: Integer;
 begin
-  Result := True;
-  if not RegQueryStringValue(
-    HKCU,
-    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#AppGuid}}_is1',
-    'InstallLocation',
-    PreviousLocation
-  ) then
-    Exit;
-
-  PreviousUninstaller := AddBackslash(PreviousLocation) + 'unins000.exe';
-  if not FileExists(PreviousUninstaller) then
+  // This setup's lock, first of all (Inno's SetupMutex directive only takes it
+  // after this function: LSH waited for it in vain). A second setup stops here.
+  if CheckForMutexes('{#SetupMutexName}') then
   begin
-    MsgBox(
-      'A previous LSH installation was found, but its uninstaller is missing. Remove that installation before continuing.',
-      mbError,
-      MB_OK
-    );
+    MsgBox('LSH DATA BANK is already being installed or updated.', mbInformation, MB_OK);
     Result := False;
     Exit;
   end;
+  CreateMutex('{#SetupMutexName}');
+  Result := True;
+  ShowSplash('Updating LSH DATA BANK to {#AppVersion}...' + #13#10 + 'LSH opens again by itself when it is done.');
+  try
+    WaitForLSHToClose();
+    if not RegQueryStringValue(
+      HKCU,
+      'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#AppGuid}}_is1',
+      'InstallLocation',
+      PreviousLocation
+    ) then
+      Exit;
 
-  if not Exec(
-    PreviousUninstaller,
-    '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART',
-    '',
-    SW_HIDE,
-    ewWaitUntilTerminated,
-    ResultCode
-  ) or (ResultCode <> 0) then
-  begin
-    MsgBox(
-      'The previous LSH installation could not be removed. Close LSH and run Setup again.',
-      mbError,
-      MB_OK
-    );
-    Result := False;
+    PreviousUninstaller := AddBackslash(PreviousLocation) + 'unins000.exe';
+    if not FileExists(PreviousUninstaller) then
+    begin
+      CloseSplash();
+      MsgBox(
+        'A previous LSH installation was found, but its uninstaller is missing. Remove that installation before continuing.',
+        mbError,
+        MB_OK
+      );
+      Result := False;
+      Exit;
+    end;
+
+    ShowSplash('Updating LSH DATA BANK to {#AppVersion}...' + #13#10 + 'Removing the previous version.');
+    if not Exec(
+      PreviousUninstaller,
+      '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART',
+      '',
+      SW_HIDE,
+      ewWaitUntilTerminated,
+      ResultCode
+    ) or (ResultCode <> 0) then
+    begin
+      CloseSplash();
+      MsgBox(
+        'The previous LSH installation could not be removed. Close LSH and run Setup again.',
+        mbError,
+        MB_OK
+      );
+      Result := False;
+    end;
+  finally
+    CloseSplash();
   end;
 end;

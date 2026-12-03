@@ -23,7 +23,7 @@ except ImportError:
     from qt_auth import AuthController
     from postgres_connection import load_app_preferences
 
-BUILD = "11.0.11"
+BUILD = "11.0.20"
 QT_BUILD = BUILD
 APP_NAME = "LSH DATA BANK"
 
@@ -50,6 +50,56 @@ def _resume_hosting_in_background():
     threading.Thread(target=resume, daemon=True).start()
 
 
+def _auto_updater_class():
+    try:
+        from .qt_auto_update import AutoUpdater
+    except ImportError:
+        from qt_auto_update import AutoUpdater
+    return AutoUpdater
+
+
+def _start_auto_update():
+    """11.0.12: a published LSH looks for a newer version in the repo's GitHub
+    Releases and installs it (silent when there is none or GitHub can't be
+    reached). Never in a dev build nor when run from source."""
+    try:
+        try:
+            from . import github_updates
+        except ImportError:
+            import github_updates
+        if not github_updates.enabled():
+            return None
+        updater = _auto_updater_class()()
+        updater.start()
+        return updater
+    except Exception:                    # (never keeps LSH from opening)
+        return None
+
+
+def _updater_module():
+    try:
+        from . import updater
+    except ImportError:
+        import updater
+    return updater
+
+
+def _setup_running():
+    """11.0.17: an update's setup is installing LSH right now (its lock)."""
+    try:
+        updater = _updater_module()
+        return updater.mutex_exists(updater.setup_mutex_name())
+    except Exception:
+        return False
+
+
+def _tell_update_in_progress():
+    from PySide6.QtWidgets import QMessageBox
+    app = QApplication.instance() or QApplication(sys.argv)  # noqa: F841 (a message box needs one)
+    QMessageBox.information(None, APP_NAME, "LSH is being updated. It opens again by itself when the "
+                                            "update is done.")
+
+
 def main() -> int:
     # 11.0.0: the headless host process (keeps this PC's LSH server up and
     # answers LAN discovery) and its uninstall counterpart: no window.
@@ -59,6 +109,12 @@ def main() -> int:
         except ImportError:
             import hosting
         return hosting.run_host() if "--host" in sys.argv else hosting.stop_hosting()
+    # 11.0.17: opened while an update installs: it would start a second update over the
+    # first one. And every LSH window holds the window lock: the setup waits for it.
+    if _setup_running():
+        _tell_update_in_progress()
+        return 0
+    window_lock = _updater_module().hold_mutex(_updater_module().gui_mutex_name())  # noqa: F841 (kept)
     app = QApplication(sys.argv)
     _resume_hosting_in_background()
     app.setApplicationName(APP_NAME)
@@ -87,6 +143,7 @@ def main() -> int:
             pass
     auth = AuthController(test_ticket=ticket or None)
     login = LoginWindow(auth)
+    auto_update = None if ticket else _start_auto_update()  # noqa: F841 (kept alive)
     main_window = None
     theme = themes.get(preferences.get("crt_palette", "Classic Green"), THEMES["Classic Green"])
     # With a remembered login the form is never needed: show a small boot

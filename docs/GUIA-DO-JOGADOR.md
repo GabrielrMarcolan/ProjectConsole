@@ -1,6 +1,6 @@
 # LSH DATA BANK — Guia do Jogador
 
-Versão 11.0.11 · Sistema **Motus Ultimatum**. Este guia é para quem joga. Instruções técnicas (build, banco, servidor) estão em [README-DEV.md](../README-DEV.md). Apresentação curta: [README](../README.md).
+Versão 11.0.20 · Sistema **Motus Ultimatum**. Este guia é para quem joga. Instruções técnicas (build, banco, servidor) estão em [README-DEV.md](../README-DEV.md). Apresentação curta: [README](../README.md).
 Na dúvida sobre uma regra, o Mestre (GM) decide.
 
 ## Sumário

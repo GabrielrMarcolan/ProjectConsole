@@ -29,6 +29,9 @@ a = Analysis(
         # 11.0.0 Phase 2: game systems
         'systems', 'systems.motus', 'systems.dnd5e', 'systems.dnd5e.rules',
         'systems.dnd5e.sheets', 'systems.dnd5e.equipment', 'systems.dnd5e.monsters', 'systems.dnd5e.content', 'systems.dnd5e.combat', 'systems.dnd5e.battle', 'systems.dnd5e.features', 'qt_dnd_content', 'qt_dnd_sheets', 'qt_dnd_lists', 'qt_dnd_battle', 'qt_dnd_bestiary', 'host_repair',
+        # 11.0.12: updates from GitHub Releases (imported when LSH opens)
+        'github_updates', 'qt_auto_update',
+        'process_env',     # 11.0.19: programs LSH starts get their own _MEI folder
     ],
     hookspath=[],
     hooksconfig={},

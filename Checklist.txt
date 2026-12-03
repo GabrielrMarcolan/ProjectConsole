@@ -18,6 +18,111 @@ HOW TO READ THIS
   Each item: what it is -> what I did -> what you need to say or do.
 
 ====================================================================
+11.0.19 + 11.0.20  (you: "two errors while updating, Failed to load Python DLL; make the
+          update window simpler")
+          Database: no change (46). 11.0.19 = test release (install by hand),
+          11.0.20 = LATEST.
+====================================================================
+[x] 1. The two errors: the new LSH that the setup opened tried to use the old LSH's temporary
+    files (deleted when it closed). Programs LSH starts no longer inherit them: the
+    update's setup, LSH --host, and TEST COPY windows (same hidden fault there).
+[x] 2. "Update now?" only asks: "LSH X is available (you have Y). Update now?" Yes / No.
+[ ] 3. YOU: install LSH-Setup_11.0.19.exe by hand. Open LSH -> YES. It should update to
+    11.0.20 with no error boxes. (Updating from 11.0.18 or older still shows them once:
+    the fix lives in the LSH that starts the update.)
+
+====================================================================
+11.0.17 + 11.0.18  (you: "a visualiser while the setup doesn't show up; always detect
+          the update even after a downgrade; ask yes or no")
+          Database: no change (46). 11.0.17 = test release (install by hand),
+          11.0.18 = LATEST.
+====================================================================
+[x] 1. LSH asks "Update now?" (Yes / No) every time there is a newer version, even after
+    you install an older one on purpose. (11.0.15 didn't offer 11.0.16 again: 11.0.14's
+    "don't retry the same update for a day" took your downgrade for a failed install.)
+[x] 2. No blank gap: after YES and the download, LSH shows "Starting the installer…" and
+    closes only when the setup is up; the setup shows "Updating LSH DATA BANK to X…"
+    at once, waits for every LSH window to close, removes the old version, installs,
+    and LSH opens again.
+[x] 3. Opening LSH while the setup runs: "LSH is being updated…" and it closes (it used to
+    start a second update over the first). Two setups at once: the second one stops.
+[ ] 4. YOU: install LSH-Setup_11.0.17.exe by hand. Open LSH: "Update now?" -> NO: nothing.
+    Close, open again: it asks again -> YES: download, "Starting the installer…", the
+    setup's window, LSH 11.0.18 opens. Try opening LSH during it, too.
+
+====================================================================
+11.0.15 + 11.0.16  (you: "it closes the app but does not update, repeat indefinitely")
+          Database: no change (46). 11.0.15 = test release (install by hand),
+          11.0.16 = LATEST (11.0.15 updates itself to it).
+====================================================================
+[x] 1. The cause: LSH never started the setup. The command that runs it had its quotes
+    escaped in a way Windows' cmd doesn't understand, so LSH closed, nothing installed,
+    and the next opening downloaded it again. Since 10.22 (the GM's UPDATE button too).
+    Proven with a stand-in setup that records how it was started: the old code never
+    starts it, the new one does (also from a user folder with a space and an accent).
+[x] 2. LSH waits for the update now (the update window blocks it, LATER still skips):
+    it let you start working and then closed under your hands.
+[ ] 3. YOU: on the PC that loops: install LSH-Setup_11.0.15.exe by hand (11.0.13/14 can't
+    update themselves). Open LSH: "Updating LSH to 11.0.16…", it closes, installs and
+    opens 11.0.16 by itself. Open it again: nothing (newest).
+
+====================================================================
+11.0.14  (you: "fix some bugs and release a next, to test the update feature")
+          Database: no change (46). STABLE, on GitHub as the LATEST release.
+====================================================================
+[x] 1. A setup that didn't install (antivirus, a file in use) made LSH download it again
+    and close at every opening: LSH couldn't be used. The same update is tried once a day
+    at most, and LSH says once how to install it by hand.
+[x] 2. The update window stays on top (after a remembered login the terminal hid it and
+    LSH seemed to close by itself).
+[ ] 3. YOU: with 11.0.13 installed (the test release), open LSH: it should show
+    "Updating LSH to 11.0.14…", close, install and open 11.0.14 by itself.
+    11.0.14 is the LATEST release now: the README's download gives it. Your players'
+    11.0.0 has no updater, so it doesn't change for them.
+
+====================================================================
+11.0.13  (you: "find bugs and fix, then publish a new version for me to test")
+          Database: no change (46). A STABLE build, on GitHub as a TEST release
+          (prerelease): nobody gets it by themselves.
+====================================================================
+[x] 1. The tests could write your real Windows Credential Manager (saved database
+    passwords): a stable build runs the tests as stable. They use a memory one now.
+[x] 2. Two LSH windows open at once both downloaded the update into the same file (one
+    could break the other). One window downloads; the other opens normally.
+[x] 3. Every update left its 87 MB setup in %TEMP%\LSH-Update for ever: cleared now.
+[x] 4. publish-dist.bat always failed while your LSH host ran from dist-published\LSH.exe
+    (it always does). The running exe is moved aside instead; the host keeps running.
+[x] 5. The UPDATES window said updates come only from the players' database: it names
+    GitHub Releases now.
+[ ] 6. YOU: install LSH-Setup_11.0.13.exe from the v11.0.13 test release
+    (https://github.com/GabrielrMarcolan/ProjectConsole/releases/tag/v11.0.13) and play
+    with it (it is the players' channel and database). Tell me what's wrong, or say
+    "promote it" and I make it the latest release (every 11.0.12+ LSH then updates to it).
+
+====================================================================
+11.0.12  (you: "auto update from the repo"; the repo is public now)
+          Database: no change (46). In dist-dev, not published.
+====================================================================
+[x] 1. GitHub Releases: v11.0.0 (the players' version) is on
+    https://github.com/GabrielrMarcolan/ProjectConsole/releases as
+    LSH-Setup_11.0.0.exe + LSH_11.0.0.exe (same files as dist-published, SHA-256 checked).
+[x] 2. dist-dev\ and dist-published\ are out of git (.gitignore + "git rm --cached": the
+    files stay on disk). Commit that yourself. The old exes are still in the git history
+    (the repo is ~800 MB); removing them needs a history rewrite + force push: say if you
+    want it.
+[x] 3. A published LSH looks at the latest release when it opens; a newer version is
+    downloaded ("Updating LSH to X…", LATER skips it), checked (SHA-256) and installed by
+    itself. Dev builds never update. Tested against the real v11.0.0 release (download +
+    SHA-256 OK).
+[x] 4. Publishing: publish-dist.bat (the setup becomes LSH-Setup_X.Y.Z.exe; LSH.exe keeps
+    its name: your host's startup entry starts dist-published\LSH.exe), then
+    publish-release.bat (asks Y/N, then gh release create). Optional release-notes.txt.
+[ ] 5. YOU: the players' 11.0.0 has no updater: the first version with it must be
+    installed by hand once on each PC (from the Releases page). After that it's automatic.
+[ ] 6. YOU: when 11.0.12+ is ready for the players: build.bat stable -> publish-dist.bat ->
+    push -> publish-release.bat.
+
+====================================================================
 11.0.11  (you: "continue finding bugs")
           Database: no change for the players (46). In dist-dev, not published.
 ====================================================================

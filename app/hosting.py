@@ -33,10 +33,11 @@ except ImportError:            # (not Windows)
     winreg = None
 
 try:
-    from . import channel, systems
+    from . import channel, process_env, systems
     from .postgres_connection import libpq_file_path
 except ImportError:
     import channel
+    import process_env
     import systems
     from postgres_connection import libpq_file_path
 
@@ -743,7 +744,8 @@ def ensure_host_process():
     for flags in (_detached_flags() | breakaway, _detached_flags()):
         try:
             subprocess.Popen(host_command(), creationflags=flags, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+                             env=process_env.independent())   # (11.0.19: its own _MEI folder)
             return True
         except OSError:
             continue

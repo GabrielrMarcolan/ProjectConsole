@@ -13,3 +13,33 @@ if not os.environ.get("LSH_TEST_SANDBOX"):
     os.environ["LOCALAPPDATA"] = _folder
     os.environ["XDG_DATA_HOME"] = _folder
     atexit.register(shutil.rmtree, _folder, True)
+
+# 11.0.13: nor the real Windows Credential Manager (a stable test run wrote the
+# players' saved passwords). Every process that imports this gets a memory keyring.
+try:
+    import keyring
+    from keyring.backend import KeyringBackend
+    from keyring.errors import PasswordDeleteError
+except ImportError:                      # (keyring not installed: nothing to protect)
+    keyring = None
+
+if keyring is not None:
+    class _MemoryKeyring(KeyringBackend):
+        priority = 1
+
+        def __init__(self):
+            super().__init__()
+            self.values = {}
+
+        def get_password(self, service, username):
+            return self.values.get((service, username))
+
+        def set_password(self, service, username, password):
+            self.values[(service, username)] = password
+
+        def delete_password(self, service, username):
+            if self.values.pop((service, username), None) is None:
+                raise PasswordDeleteError("No such password.")
+
+    if type(keyring.get_keyring()).__name__ != "_MemoryKeyring":
+        keyring.set_keyring(_MemoryKeyring())

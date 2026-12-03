@@ -126,6 +126,50 @@ A dev build:
 - ADVANCED on a game already listed changes that entry and uses its certificate (`db_registry.matching_entry`); it used to fail the certificate check and make a second, "manual" entry.
 - `databases.json` lines that aren't entries are skipped; discovery answers with a bad port or name and invite codes with bad addresses are refused.
 
+### 11.0.19 / 11.0.20: no "Failed to load Python DLL" after an update; a shorter question
+
+- Updating showed "Failed to load Python DLL '...\_MEI...\python314.dll'" twice (the update itself worked). LSH.exe is a PyInstaller one-file program: it unpacks into `%TEMP%\_MEI...` and passes that folder to its Python process through `_PYI_*` variables, which every program it starts inherits. The setup passed them to the new LSH.exe (same path as the old one), which took itself for the old one's inner process and loaded Python from the old `_MEI` folder, deleted when the old LSH closed. Reproduced with a tiny one-file exe that restarts itself through cmd.
+- `process_env.independent()` (removes `_PYI_*`, sets `PYINSTALLER_RESET_ENVIRONMENT=1`) is the environment of every program LSH starts: the update's setup (`updater.launch_installer`), `LSH --host` (`hosting.ensure_host_process`) and TEST COPY windows (`test_copy.launch_window`). The last two had the same fault: they used the `_MEI` folder of the window that started them.
+- "Update now?" is just the question (`qt_auto_update.ask_text`): no list of changes.
+- The fix is in the LSH that starts the update, so 11.0.18 and older still show the two errors once when they update to 11.0.20.
+
+### 11.0.17 / 11.0.18: ask first, and something on screen until the new LSH opens
+
+- LSH asks Yes / No every time a newer release exists (`qt_auto_update._ask`, on top, application-modal). 11.0.14's `attempted.json` ("don't try the same update for a day") is gone: it also hid the update from an LSH downgraded on purpose (11.0.16 installed, then 11.0.15 by hand: no offer).
+- Hand-over locks (named Windows mutexes, `updater.gui_mutex_name` / `setup_mutex_name`, "Dev" suffix in dev): every LSH window holds `LSHDataBankGUI`; the setup takes `LSHDataBankSetup` first thing in `InitializeSetup` with `CreateMutex` (Inno's `SetupMutex` directive takes it only after `InitializeSetup`: LSH waited 20 s for it, measured with a probe setup).
+- After starting the setup LSH shows "Starting the installer…" until the setup lock appears (20 s at most), then quits. The setup shows its own window at once ("Updating LSH DATA BANK to X..."), waits up to 2 minutes for every LSH window to close (after 4 s: "close every LSH DATA BANK window"), removes the previous version and goes on with its progress window; LSH opens again by itself. Measured with the probe: lock seen after 0.7 s, hand-over in about 1 s.
+- An LSH opened while the setup runs says "LSH is being updated…" and closes (`qt_main._setup_running`): a user who opened LSH again in the gap started a second update over the first. A second setup stops too ("already being installed").
+- 11.0.13 to 11.0.16 update without asking (their own code); the new setup's window and wait work for them too.
+
+### 11.0.15 / 11.0.16: the update's setup really starts
+
+- `updater.launch_installer` never started the setup (since 10.22: the GM's UPDATE button too). It gave subprocess a list `["cmd", "/c", '... "setup.exe" /SILENT']`; Python escaped the inner quotes as `\"`, which cmd.exe doesn't understand. LSH closed, nothing installed, and the next opening downloaded it again: the loop you saw. Now `installer_command` is one string given to Windows as it is: `cmd.exe /d /s /c "ping ... >nul & "<setup>" /SILENT ..."`. Tested with a compiled stand-in setup that records its command line (`tests/test_installer_launch_1115.py`), also from a folder with a space and an accent.
+- The update window is application-modal: LSH waits for the update (or LATER) instead of letting the user start and then closing under them.
+- 11.0.13 and 11.0.14 have the broken launcher: they can't update themselves. Install 11.0.15 by hand once; 11.0.16 (latest) is there for it to update to.
+
+### 11.0.14: the auto-update can't loop
+
+- A setup that doesn't install (antivirus, a file in use) made every opening of LSH download it again and close LSH. `qt_auto_update` keeps the version it started in `attempted.json` (in `%TEMP%\LSH-Update`): the same version isn't tried again from the same version for 24 hours, and LSH says once how to install it by hand (state "stuck").
+- The update window stays on top: after a remembered login the terminal covered it and LSH seemed to close by itself.
+- 11.0.14 is the first release marked latest after v11.0.0, to test 11.0.13 updating itself (11.0.13 is a prerelease, which `releases/latest` never returns).
+
+### 11.0.13: bug hunt (updates, publishing, tests)
+
+- The test sandbox (`tests/_sandbox.py`) gives every test process a memory keyring: it moved the settings folders aside but the tests still reached the real Windows Credential Manager, and a stable build runs the suite as stable (the players' "LSH DATA BANK PostgreSQL" entries).
+- `qt_auto_update`: one LSH window downloads at a time (`updating.lock` in `%TEMP%\LSH-Update`, ignored after 30 minutes); two windows wrote the same file. The setups of earlier updates (87 MB each) are deleted before a new download.
+- `publish-dist.bat` refused while `dist-published\LSH.exe` ran, and the GM's LSH host always runs from it. The running exe is moved aside (`LSH-previous-*.exe`, Windows allows renaming a running exe); the host keeps the previous version until it restarts, and the next publish deletes the old copy.
+- The UPDATES window (`update_source_note`) says updates come from GitHub Releases; it said "only from the players' database".
+- Test releases are GitHub prereleases: `releases/latest` (what LSH and the README use) never returns one, so nobody gets them by themselves.
+
+### 11.0.12: updates from GitHub Releases
+
+- A published LSH (`github_updates.enabled()`: stable channel, frozen exe, no `LSH_NO_AUTO_UPDATE`) asks `https://api.github.com/repos/GabrielrMarcolan/ProjectConsole/releases/latest` when it opens (`qt_main._start_auto_update`, a thread, 4 s timeout). Dev builds, runs from source, the headless host and TEST windows never do. Offline, GitHub's rate limit (60 per hour per IP) or a bad answer: silent, LSH opens as usual.
+- A release is installed only when its tag is `vX.Y.Z`, it holds `LSH-Setup_X.Y.Z.exe` (the same X.Y.Z), the file is under `https://github.com/GabrielrMarcolan/ProjectConsole/releases/download/`, GitHub reports its `digest` (`sha256:...`) and X.Y.Z is newer than this LSH (`updater.is_newer`). Drafts and prereleases are ignored.
+- `qt_auto_update.AutoUpdater` shows "Updating LSH to X.Y.Z…" with LATER (skips it until LSH opens again), downloads with `updater.download`, checks the SHA-256 with `updater.verify` and runs the setup silently (`updater.launch_installer`); LSH quits and the setup opens the new version. A failed download or check shows a message and LSH keeps working.
+- Publishing: `build.bat` (stable) -> `publish-dist.bat` (dist-published gets `LSH-Setup_X.Y.Z.exe`; `LSH.exe` keeps its name because this PC's "LSH host" startup entry starts `dist-published\LSH.exe`) -> push your commits -> `publish-release.bat` (GitHub CLI: `gh release create vX.Y.Z` with `LSH-Setup_X.Y.Z.exe` and `LSH_X.Y.Z.exe`, `--latest`; optional `release-notes.txt`). From then on every published LSH installs it the next time it opens.
+- `dist-dev/` and `dist-published/` are no longer in git (`.gitignore`): the installers live in Releases. v11.0.0 (the players' version) is the first release. LSH 11.0.0 has no updater: each PC installs the first version with it (11.0.12 or later) by hand once.
+- The GM's PUBLISH AN UPDATE (10.22, players' database only since 11.0.11) still works beside it.
+
 ### 11.0.11: what another game may reach on a player's PC
 
 - Updates (`qt_app.updates_enabled(test_mode, database)`): offered, installed and published only on the players' database (host `LIVE_HOST`). Since 11.0.0 anyone can host a game, and its GM could PUBLISH AN UPDATE: any program, called "LSH 12.0", that every player of that game was offered to install (the SHA-256 is the same GM's). The UPDATES dialog says where updates come from.

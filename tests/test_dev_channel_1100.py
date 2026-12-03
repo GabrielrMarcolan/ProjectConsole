@@ -405,12 +405,12 @@ class DevUpdatesTests(unittest.TestCase):
     def test_dev_build_version_and_login_title(self):
         import qt_app
         import qt_main
-        self.assertEqual(qt_main.BUILD, "11.0.11")
+        self.assertEqual(qt_main.BUILD, "11.0.20")
         with patch.object(channel, "CHANNEL", "dev"):
-            self.assertEqual(qt_main.version_label(), "11.0.11-dev")
+            self.assertEqual(qt_main.version_label(), "11.0.20-dev")
             self.assertEqual(qt_app.login_title(), "LSH DATA BANK // SECURE ACCESS (DEV)")
         with patch.object(channel, "CHANNEL", "stable"):
-            self.assertEqual(qt_main.version_label(), "11.0.11")
+            self.assertEqual(qt_main.version_label(), "11.0.20")
             self.assertEqual(qt_app.login_title(), "LSH DATA BANK // SECURE ACCESS")
 
 

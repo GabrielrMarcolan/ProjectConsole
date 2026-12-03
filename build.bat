@@ -4,7 +4,7 @@ pushd "%~dp0" || exit /b 1
 
 rem Version this script builds. Keep in sync with BUILD in app\qt_main.py
 rem and AppVersion in LSH-Installer.iss (the version check enforces it).
-set "BUILD_VERSION=11.0.11"
+set "BUILD_VERSION=11.0.20"
 rem 11.0.0: dev or stable. Keep in sync with CHANNEL in app\channel.py and
 rem AppChannel in LSH-Installer.iss. publish-dist.bat refuses a dev build.
 set "BUILD_CHANNEL=dev"

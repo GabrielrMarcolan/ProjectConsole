@@ -7,3 +7,6 @@ backups/
 .env
 .env.*
 *.env
+# 11.0.12: builds go to GitHub Releases (publish-release.bat), never into git
+/dist-dev/
+/dist-published/

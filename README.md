@@ -22,15 +22,17 @@
 
 ## Começar
 
+**[⬇ Baixar a última versão](https://github.com/GabrielrMarcolan/ProjectConsole/releases/latest)**: o `LSH-Setup_X.Y.Z.exe`. A partir da 11.0.12, o LSH se atualiza sozinho ao abrir.
+
 **Jogador**
 
-1. Instale o **LSH-Setup.exe**.
+1. Instale o **LSH-Setup**.
 2. Em **CHOOSE DATABASE**, escolha o jogo, ou use **JOIN WITH INVITE CODE** com o código que o GM mandou.
 3. Entre com o usuário e a senha que o GM criou.
 
 **GM de um grupo novo**
 
-1. Instale o LSH e clique em **CREATE DATABASE**. O jogo fica hospedado no seu PC.
+1. Instale o LSH-Setup e clique em **CREATE DATABASE**. O jogo fica hospedado no seu PC.
 2. Escolha quem pode entrar: só este PC, a mesma rede ou uma VPN (Tailscale).
 3. Mande o **código de convite** (`LSH1-...`) para cada jogador em particular. Ele contém a senha do banco.
 

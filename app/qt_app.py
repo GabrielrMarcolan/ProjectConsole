@@ -173,6 +173,19 @@ def app_version():
     return QApplication.applicationVersion() or "DEV"
 
 
+def update_source_note(test_mode, dev, players_database):
+    """11.0.13: where this LSH's updates come from (the UPDATES window)."""
+    if test_mode:
+        return "🧪 TEST COPY: updates are off here."
+    if dev:
+        return "DEV BUILD: updates are off here."
+    text = "LSH updates itself from GitHub Releases (GabrielrMarcolan/ProjectConsole) when it opens."
+    if not players_database:
+        text += (" A GM's PUBLISH AN UPDATE counts only in the players' database (LSH (Tailscale)), "
+                 "never in another game.")
+    return text
+
+
 def updates_enabled(test_mode, database=None):
     """11.0.0: updates are offered / installed / published only by the
     published build, outside the TEST COPY. The dev build never updates
@@ -2503,12 +2516,8 @@ class MainWindow(QMainWindow):
                         "closes and opens again by itself." if newer else "\n\nYou have the newest version."))
         else:
             text += "No update published yet."
-        if getattr(self, "test_mode", False):
-            text += "\n\n🧪 TEST COPY: updates are off here."
-        elif channel.is_dev():
-            text += "\n\nDEV BUILD: updates are off here."
-        elif not updates_enabled(False, self.db):
-            text += "\n\nUpdates come only from the players' database (LSH (Tailscale)), never from another game."
+        text += "\n\n" + update_source_note(getattr(self, "test_mode", False), channel.is_dev(),
+                                             updates_enabled(False, self.db))
         allowed = updates_enabled(getattr(self, "test_mode", False), self.db)
         label = QLabel(text)
         label.setWordWrap(True)

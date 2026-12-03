@@ -31,8 +31,11 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 try:
+    from . import channel, process_env
     from .database import is_admin_role
 except ImportError:
+    import channel
+    import process_env
     from database import is_admin_role
 
 KEYS = ("update_version", "update_url", "update_sha256", "update_notes", "update_size", "update_published_at")
@@ -268,11 +271,82 @@ def launch_installer(path):
     new version). The caller quits the app right after."""
     if os.name != "nt":
         raise DownloadError("The installer runs on Windows.")
-    # A few seconds' wait first: the installer removes the old version, which
-    # it can't while this LSH is still closing.
-    command = f'ping -n {LAUNCH_DELAY + 1} 127.0.0.1 >nul & "{path}" ' + " ".join(INSTALLER_ARGS)
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    subprocess.Popen(["cmd", "/c", command], close_fds=True, creationflags=flags)
+    subprocess.Popen(installer_command(path), close_fds=True, creationflags=flags,
+                     env=process_env.independent())          # (11.0.19: see process_env)
+
+
+def installer_command(path):
+    """The command line that waits a few seconds (the setup removes the old
+    version, which it can't while this LSH is still closing) and then runs the
+    setup silently.
+
+    11.0.15: one string, given to Windows as it is. It was a list, and Python
+    escaped the quotes inside the cmd /c text as \\" , which cmd.exe doesn't
+    understand: the setup never started, LSH closed, and the next opening
+    downloaded it again. cmd /s /c drops only the outer pair of quotes."""
+    switches = " ".join(INSTALLER_ARGS)
+    return f'cmd.exe /d /s /c "ping -n {LAUNCH_DELAY + 1} 127.0.0.1 >nul & "{path}" {switches}"'
+
+
+# ------------------------------------------------- 11.0.17: hand-over locks
+# Named Windows mutexes, the same names as in LSH-Installer.iss: every LSH
+# window holds the window lock (the setup waits until none is left before it
+# removes the old version), and the setup holds the setup lock while it runs
+# (LSH quits once it sees it; an LSH opened meanwhile says so and closes).
+_SYNCHRONIZE = 0x00100000
+
+
+def gui_mutex_name():
+    return "LSHDataBankGUI" + ("Dev" if channel.is_dev() else "")
+
+
+def setup_mutex_name():
+    return "LSHDataBankSetup" + ("Dev" if channel.is_dev() else "")
+
+
+def _kernel32():
+    import ctypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    kernel32.CreateMutexW.argtypes = (ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p)
+    kernel32.OpenMutexW.restype = ctypes.c_void_p
+    kernel32.OpenMutexW.argtypes = (ctypes.c_uint32, ctypes.c_bool, ctypes.c_wchar_p)
+    kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    return kernel32
+
+
+def hold_mutex(name):
+    """A handle that keeps the named lock until it is released (or LSH closes);
+    None where there are no Windows locks."""
+    if os.name != "nt":
+        return None
+    try:
+        return _kernel32().CreateMutexW(None, False, name) or None
+    except (OSError, AttributeError):
+        return None
+
+
+def release_mutex(handle):
+    if handle and os.name == "nt":
+        try:
+            _kernel32().CloseHandle(handle)
+        except (OSError, AttributeError):
+            pass
+
+
+def mutex_exists(name):
+    if os.name != "nt":
+        return False
+    try:
+        kernel32 = _kernel32()
+        handle = kernel32.OpenMutexW(_SYNCHRONIZE, False, name)
+    except (OSError, AttributeError):
+        return False
+    if not handle:
+        return False
+    kernel32.CloseHandle(handle)
+    return True
 
 
 def copy_for_publishing(path):
