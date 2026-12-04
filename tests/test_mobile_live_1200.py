@@ -220,7 +220,12 @@ class SheetEventTests(unittest.TestCase):
     def test_request_and_decision(self):
         self.watcher.prime()
         rid = self._request()
-        self.assertEqual(self._pass("sheets"), [("sheets", {}, None, None)])      # (a request waits now)
+        events = self.watcher.poll_once()
+        notes = [e for e in events if e[3]]
+        self.assertEqual(len(notes), 1)                      # (the GM's one notification)
+        self.assertEqual(notes[0][2], [self.gm])
+        self.assertEqual(notes[0][3]["open"], "lsh://ficha")
+        self.assertEqual([e for e in events if e[0] == "sheets"], [("sheets", {}, None, None)])  # (a request waits now)
         row = self.logic.sheet_requests(self.gm)["pending"][0]
         self.logic.decide_request(rid, True, self.gm)
         events = self._pass()
@@ -228,8 +233,13 @@ class SheetEventTests(unittest.TestCase):
         (kind, data, users, notify), = [e for e in events if e[0] == "sheet_request"]
         self.assertEqual(users, [self.ana])
         self.assertEqual(data, {"id": rid, "status": "ACCEPTED", "summary": row["summary"]})
-        self.assertEqual(notify, {"title": "FICHA", "body": f"ACCEPTED: {row['summary']}", "tag": f"sheet:{rid}",
-                                  "open": "lsh://ficha"})
+        self.assertIsNone(notify)
+        notes = [e for e in events if e[0] == "notification"]
+        self.assertEqual(len(notes), 1)                      # (the one Android notification)
+        self.assertEqual(notes[0][2], [self.ana])
+        self.assertEqual(notes[0][3]["open"], "lsh://ficha")
+        self.assertTrue(notes[0][3]["tag"].startswith("fichas:"))
+        self.assertEqual(len([e for e in events if e[3]]), 1)
         self.assertEqual(self._pass(), [])
 
     def test_denied_and_cancelled(self):

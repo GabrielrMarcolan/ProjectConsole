@@ -192,9 +192,7 @@ class GameWatcher:
         for req in decided:
             rid, status, summary = int(req["id"]), str(req["status"]), str(req["summary"] or "")
             events.append(("sheet_request", {"id": rid, "status": status, "summary": summary},
-                           [int(req["requester_id"])],
-                           {"title": "FICHA", "body": f"{status}: {summary}", "tag": f"sheet:{rid}",
-                            "open": "lsh://ficha"}))
+                           [int(req["requester_id"])], None))   # (no notify: the notification row has it)
         return events
 
     def _notification(self, note, members: dict) -> tuple:
@@ -208,6 +206,8 @@ class GameWatcher:
                             if sender == actor and user in members.get(c, ())), None)
             tag, link = (f"chat:{cid}", f"lsh://chat/{cid}") if cid is not None else ("chat", "lsh://chat")
             notify = {"title": str(note["actor_name"] or title), "body": body, "tag": tag, "open": link}
+        elif category == "FICHAS":
+            notify = {"title": title, "body": body, "tag": f"fichas:{nid}", "open": "lsh://ficha"}
         else:
             notify = {"title": title, "body": body, "tag": f"note:{nid}", "open": "lsh://notifications"}
         data = {"id": nid, "category": category, "title": title, "body": body, "actor_id": actor,
