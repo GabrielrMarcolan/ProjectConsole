@@ -14430,7 +14430,7 @@ class MainWindow(QMainWindow):
         self._run(
             lambda: self.operations.mark_conversation_read(conversation_id, user_id),
             lambda _result: self._refresh_message_badge(),
-            "MARKING MESSAGES READ", quiet=True,
+            "MARKING MESSAGES READ", quiet=True, queue=True,   # never dropped behind a user request
         )
 
     def _poll_messages(self):
@@ -14483,6 +14483,8 @@ class MainWindow(QMainWindow):
                 self._show_typing(result["typing"])
             if conversation_id == self._selected_conversation and rows and self._message_max_id is not None:
                 self._append_new_messages(rows, conversation_id)
+            if rows and not mark_read and self.isActiveWindow():
+                self._mark_open_chat_read()       # this poll left while inactive; the window came back meanwhile
             if unread is not None:
                 self._apply_unread(unread, ticket)
 

@@ -109,6 +109,71 @@ class QtBattleFichasTests(unittest.TestCase):
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
 
+    def test_window_activation_marks_open_chat_read_once_and_only_with_a_chat(self):
+        from types import SimpleNamespace
+        from PySide6.QtCore import QEvent
+        window = MainWindow(_player_auth())
+        try:
+            window.auth = SimpleNamespace(busy=False, sessionActive=True)
+            window.nav.setCurrentRow(4)
+            window.workspace_tabs.setCurrentIndex(0)
+            marks, queued = [], []
+            window.operations.mark_conversation_read = lambda *args: marks.append(args) or 0
+            window._refresh_message_badge = lambda: None
+
+            def fake_run(operation, success, label="", quiet=False, queue=None, on_error=None):
+                queued.append(queue)
+                success(operation())
+                return True
+            window._run = fake_run
+            window.isActiveWindow = lambda: True
+            event = QEvent(QEvent.Type.ActivationChange)
+
+            window._selected_conversation = None
+            window.changeEvent(event)
+            self.assertEqual(marks, [])
+
+            window._selected_conversation = 7
+            window.changeEvent(event)
+            self.assertEqual(len(marks), 1)
+            self.assertEqual(marks[0][0], 7)
+            self.assertEqual(queued, [True])        # never dropped behind a user request
+
+            window.isActiveWindow = lambda: False
+            window.changeEvent(event)
+            self.assertEqual(len(marks), 1)
+        finally:
+            window.close()
+
+    def test_poll_that_started_inactive_marks_read_when_window_is_active_on_return(self):
+        from types import SimpleNamespace
+        window = MainWindow(_player_auth())
+        try:
+            window.nav.setCurrentRow(4)
+            window.workspace_tabs.setCurrentIndex(0)
+            window._selected_conversation = 7
+            window._message_max_id = 1
+            calls = []
+            window._mark_open_chat_read = lambda: calls.append(1)
+            window._append_new_messages = lambda *_a: None
+            window.operations.message_poll = lambda *_a, **_k: {
+                "latest_message_id": 2, "messages": [{"id": 2, "sender_id": 1}],
+                "unread": None, "typing": [], "reactions_token": None, "reactions": None,
+            }
+            window._absorb_pictures = lambda *_a: None
+            window.auth = SimpleNamespace(busy=False, sessionActive=True, run_background=_run_now)
+            window.isActiveWindow = lambda: False
+            window._poll_messages()
+            self.assertEqual(calls, [])             # still in the background
+
+            real = window.isActiveWindow
+            state = iter([False, True])             # inactive at start, active when the answer lands
+            window.isActiveWindow = lambda: next(state)
+            window._poll_messages()
+            self.assertEqual(calls, [1])
+        finally:
+            window.close()
+
     def test_players_get_battle_in_the_menu_only_while_live(self):
         window = MainWindow(_player_auth())
         try:
