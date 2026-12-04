@@ -80,9 +80,11 @@ class GameWatcher:
     def _sheet_tokens(con) -> tuple:
         """(sheets token, ids waiting, newest request id): two small queries."""
         row = con.execute("SELECT COUNT(*) AS n, COALESCE(SUM(version),0) AS v FROM character_sheets").fetchone()
+        # Newest id first: a request that lands between the two reads is then pending but not
+        # "newest", so the next pass still sees it (and its decision) instead of losing it.
+        newest = int(con.execute("SELECT COALESCE(MAX(id),0) FROM sheet_requests").fetchone()[0])
         pending = frozenset(int(r["id"]) for r in
                             con.execute("SELECT id FROM sheet_requests WHERE status='PENDING'").fetchall())
-        newest = int(con.execute("SELECT COALESCE(MAX(id),0) FROM sheet_requests").fetchone()[0])
         return (int(row["n"]), int(row["v"] or 0)), pending, newest
 
     def prime(self) -> None:

@@ -331,7 +331,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(binding.ops, first)
         self.assertIs(first.db, self.db)
 
-    async def test_api_level_two(self):
+    async def test_api_level_current(self):
         for level in ("2", "1"):                 # (a stage-2 phone keeps working)
             resp = await self.client.get("/api/hello", headers={"X-LSH-API": level})
             self.assertEqual(resp.status, 200, level)

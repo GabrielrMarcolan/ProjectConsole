@@ -255,6 +255,34 @@ class SheetEventTests(unittest.TestCase):
         events = [e for e in self._pass() if e[0] != "notification"]
         self.assertEqual([e[0] for e in events], ["sheets"])               # (cancelled: nobody is told)
 
+    def test_request_inserted_between_the_two_reads_is_not_lost(self):
+        # A deterministic race needs a second writer between two SELECTs (SQLite locks that), so the
+        # statement ORDER is proved on a recording connection, and the outcome with the state a
+        # request landing between the reads leaves: waiting, but newer than the newest id read.
+        self.watcher.prime()
+        rid = self._request()
+        seen = []
+
+        class Recorder:
+            def __init__(self, con):
+                self.con = con
+
+            def execute(self, sql, *a):
+                seen.append("max" if "MAX(id)" in sql and "sheet_requests" in sql
+                            else "pending" if "status='PENDING'" in sql else "other")
+                return self.con.execute(sql, *a)
+
+        with self.db.connect() as con:
+            _, pending, newest = live.GameWatcher._sheet_tokens(Recorder(con))
+        self.assertLess(seen.index("max"), seen.index("pending"))      # newest id is read first
+        self.assertEqual((pending, newest), (frozenset({rid}), rid))
+        # what a request inserted between those two reads looks like to the next pass:
+        self.watcher._pending = pending
+        self.watcher._last_request = rid - 1
+        self.logic.decide_request(rid, False, self.gm)                 # decided before the next pass
+        events = self._pass("sheet_request")
+        self.assertEqual([e[1]["id"] for e in events], [rid])
+
     def test_request_decided_within_one_pass(self):
         self.watcher.prime()
         rid = self._request()
