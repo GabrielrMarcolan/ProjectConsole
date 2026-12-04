@@ -170,6 +170,21 @@ class ArsenalOfferTests(unittest.TestCase):
         # (just saved = new, from the database's own created_at)
         self.assertTrue(self.by_id(self.ops.arsenal_offer(self.kai))[self.kit]["is_new"])
 
+    def test_each_item_carries_its_icon_key(self):
+        # (polish 1: the phone draws the PC's arsenal icon; arsenal_icons.icon_for decides it)
+        lamp = self.ops.save_arsenal_item("Lanterna Velha", "", 1, "", True, 1, 0, 5, self.gm)
+        boom = self.ops.save_arsenal_item("Lanterna Forte", "", 1, "", True, 1, 0, 5, self.gm, icon="grenade")
+        offer = self.by_id(self.ops.arsenal_offer(self.gm, include_inactive=True))
+        self.assertEqual(offer[lamp]["icon_key"], "flashlight")             # from the name
+        self.assertEqual(offer[boom]["icon_key"], "grenade")                # the GM's choice wins
+        self.assertEqual(offer[self.kit]["icon_key"], "kit")                # no keyword: kit
+        self.assertEqual(offer[self.old]["icon_key"], "pistol")             # inactive items too ("Rifle")
+        self.assertEqual((offer[lamp]["icon"] or ""), "")                   # the raw choice stays (PC form: Auto)
+        self.assertEqual(offer[boom]["icon"], "grenade")
+        raw = self.ops._arsenal_offer_for([{"id": 1, "tier": 1, "required_grade": "", "name": "Arma de Choque"}],
+                                          "RECRUTA", 0, 0, TIER_GRADES, {}, {}, False)
+        self.assertEqual(raw["items"][0]["icon_key"], "taser")
+
 
 class CartSummaryTests(unittest.TestCase):
     """``OperationService.cart_summary``: the cart's line prices, TOTAL and NOT ENOUGH (no database)."""
@@ -197,6 +212,12 @@ class CartSummaryTests(unittest.TestCase):
     def test_an_empty_cart_is_never_short(self):
         self.assertEqual(OperationService.cart_summary([], 0, 0),
                          {"rows": [], "total": {"resources": 0, "data": 0}, "short": False})
+
+    def test_each_line_carries_its_icon_key(self):
+        rows = [{"id": 1, "name": "Granada de Sinestesia", "icon": "", "quantity": 1},
+                {"id": 2, "name": "Kit", "icon": "radio", "quantity": 1}]
+        summary = OperationService.cart_summary(rows, 0, 0)
+        self.assertEqual([row["icon_key"] for row in summary["rows"]], ["grenade", "radio"])
 
     def test_free_rows_and_missing_quantities(self):
         summary = OperationService.cart_summary([{"id": 3, "resource_cost": None, "data_cost": 4}], 0, 0)

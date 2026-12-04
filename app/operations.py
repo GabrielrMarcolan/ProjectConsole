@@ -10,11 +10,13 @@ from datetime import datetime, timezone, timedelta
 
 if __package__:
     from . import systems
+    from .arsenal_icons import icon_for
     from .database import is_admin_role
     from .battle import BattleService
     from .research import advance_research
 else:
     import systems
+    from arsenal_icons import icon_for
     from database import is_admin_role
     from battle import BattleService
     from research import advance_research
@@ -637,8 +639,10 @@ class OperationService:
         the grade needed, why an item is locked (grade first, then the tier
         limit; inactive items never), and "MORE THAN YOU HAVE" (not locked
         and a cost above the balance: money doesn't lock, the cart is free).
-        ``active`` is a bool; ``effect`` is what it does (``arsenal_effect_text``)
-        and ``is_new`` the NEW badge (active and added in the last week)."""
+        ``active`` is a bool; ``effect`` is what it does (``arsenal_effect_text``),
+        ``is_new`` the NEW badge (active and added in the last week) and
+        ``icon_key`` the icon drawn for it (``arsenal_icons.icon_for``: the GM's
+        choice, else from the name; ``icon`` stays the GM's raw choice, '' = auto)."""
         grade = str(grade or "RECRUTA").upper()
         resources, data = int(resources or 0), int(data or 0)
         caps, used = caps or {}, used or {}
@@ -667,6 +671,7 @@ class OperationService:
                 tier_cap=None if cap is None else int(cap),
                 effect=self.arsenal_effect_text(item),
                 is_new=bool(item["active"] and self.is_new_arsenal_item(item.get("created_at"), now)),
+                icon_key=icon_for(item),
             )
             offered.append(item)
         return {"grade": grade, "resources": resources, "data": data, "items": offered,
@@ -698,13 +703,15 @@ class OperationService:
         'line_resources', 'line_data' (unit price × quantity)], 'total':
         {'resources', 'data'}, 'short': the cart is not empty and its TOTAL is
         more than ``resources`` / ``data`` ("NOT ENOUGH": BUY is off)}. Rows no
-        longer sold still count (BUY refuses them by name)."""
+        longer sold still count (BUY refuses them by name). Each row also gets
+        ``icon_key`` (``arsenal_icons.icon_for``, as the arsenal list)."""
         lines = []
         for row in rows:
             line = dict(row)
             quantity = int(line.get("quantity") or 0)
             line["line_resources"] = int(line.get("resource_cost") or 0) * quantity
             line["line_data"] = int(line.get("data_cost") or 0) * quantity
+            line["icon_key"] = icon_for(line)
             lines.append(line)
         total_r = sum(line["line_resources"] for line in lines)
         total_d = sum(line["line_data"] for line in lines)

@@ -15,8 +15,10 @@ from aiohttp import web
 
 try:
     from .. import inventory
+    from ..arsenal_icons import icon_for
 except ImportError:
     import inventory
+    from arsenal_icons import icon_for
 
 try:
     from .chat import operations_for
@@ -35,6 +37,18 @@ def inventory_for(binding) -> "inventory.InventoryService":
     if service is None or service.db is not binding.db:
         service = binding.inventory = inventory.InventoryService(binding.db)
     return service
+
+
+def with_icons(ops, rows):
+    """INVENTÁRIO / STORAGE rows for the phone: each gets ``icon_key`` (the icon of the arsenal
+    item it came from, as the arsenal list draws it; a row from no arsenal item: from its name, as
+    ``arsenal_icons.icon_for``) and ``icon_category`` (that arsenal item's category, '' without one)."""
+    arsenal = {int(item["id"]): dict(item) for item in ops.arsenal_items(include_inactive=True)}
+    for row in rows:
+        source = arsenal.get(int(row.get("arsenal_item_id") or 0))
+        row["icon_key"] = icon_for(source if source else {"name": row.get("name")})
+        row["icon_category"] = str((source or {}).get("category") or "").upper()
+    return rows
 
 
 def _quantity(value) -> int:
@@ -137,9 +151,14 @@ def add_resource_routes(app: web.Application, games: dict) -> None:
     # ------------------------------------------------------------ INVENTÁRIO
     @route
     async def sheet_inventory(request):
-        _, service, uid = context(request)
+        ops, service, uid = context(request)
         sid = text_id(request.match_info["sid"], "That ficha")
-        return web.json_response(jsonable(await logic(service.inventory, sid, uid)))
+
+        def load():
+            result = service.inventory(sid, uid)
+            with_icons(ops, result["items"])
+            return result
+        return web.json_response(jsonable(await logic(load)))
 
     @route
     async def equip(request):
@@ -184,12 +203,14 @@ def add_resource_routes(app: web.Application, games: dict) -> None:
     # ------------------------------------------------------------ STORAGE
     @route
     async def storage(request):
-        _, service, uid = context(request)
+        ops, service, uid = context(request)
 
         def load():
             # + the fichas TAKE can put items in, as the PC's STORAGE page lists them
             # (qt_app.refresh_storage: my_fichas, the GM gets every ficha in name order)
-            return {**service.storage(uid), "fichas": service.my_fichas(uid)}
+            rows = service.storage(uid)
+            with_icons(ops, rows["mine"] + rows["shared"])
+            return {**rows, "fichas": service.my_fichas(uid)}
         return web.json_response(jsonable(await logic(load)))
 
     @route

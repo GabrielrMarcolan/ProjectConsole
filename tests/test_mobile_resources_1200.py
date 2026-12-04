@@ -228,7 +228,9 @@ class ResourceTests(unittest.IsolatedAsyncioTestCase):
         rev = self.inv.give_item(self.ana_sheet, self.rev, 1, self.gm)
         kits = self.inv.give_item(self.ana_sheet, self.kit, 2, self.gm)
         body = await self._call("ana", "GET", f"sheets/{self.ana_sheet}/inventory")
-        self.assertEqual(body, jsonable(self.inv.inventory(self.ana_sheet, self.ana)))
+        expected = self.inv.inventory(self.ana_sheet, self.ana)
+        resources.with_icons(self.ops, expected["items"])
+        self.assertEqual(body, jsonable(expected))
         self.assertEqual(sorted(row["name"] for row in body["items"]), ["Faca", "Kit", "Rev"])
         # EQUIP / UNEQUIP
         self.assertEqual(await self._call("ana", "POST", f"inventory/{knife}/equip", json={"equipped": True}),
@@ -283,7 +285,9 @@ class ResourceTests(unittest.IsolatedAsyncioTestCase):
         for bad in ({"quantity": 1}, {"quantity": 1, "shared": "no"}, {"shared": False}):
             await self._call("ana", "POST", f"inventory/{kits}/store", status=400, json=bad)
         storage = await self._call("ana", "GET", "storage")
-        self.assertEqual(storage, jsonable({**self.inv.storage(self.ana), "fichas": self.inv.my_fichas(self.ana)}))
+        expected = self.inv.storage(self.ana)
+        resources.with_icons(self.ops, expected["mine"] + expected["shared"])
+        self.assertEqual(storage, jsonable({**expected, "fichas": self.inv.my_fichas(self.ana)}))
         mine, shared = storage["mine"][0], storage["shared"][0]
         self.assertEqual((mine["quantity"], shared["quantity"]), (2, 1))
         self.assertEqual((await self._call("bia", "GET", "storage"))["mine"], [])
@@ -302,6 +306,27 @@ class ResourceTests(unittest.IsolatedAsyncioTestCase):
                          {"mine": [], "shared": [], "fichas": [{"id": self.ana_sheet, "name": "Ana1", "main": True}]})
         for bad in ({"quantity": 1}, {"sheet_id": self.ana_sheet}, {"sheet_id": "1", "quantity": 1}):
             await self._call("ana", "POST", f"storage/{mine['id']}/take", status=400, json=bad)
+
+    async def test_rows_carry_their_icon_key(self):
+        # (polish 1) the arsenal, the cart, the INVENTÁRIO and the STORAGE rows say which arsenal icon to draw
+        radio = self.ops.save_arsenal_item("Walkie", "", 1, "", True, 1, 0, 5, self.gm,
+                                           category="CONTROLE", icon="radio")
+        offer = {item["id"]: item for item in (await self._call("ana", "GET", "arsenal"))["offer"]["items"]}
+        self.assertEqual((offer[radio]["icon_key"], offer[self.medkit]["icon_key"]), ("radio", "kit"))
+        for item in (radio, self.medkit):
+            await self._call("ana", "POST", "arsenal/cart/add", status=204, json={"item_id": item})
+        cart = (await self._call("ana", "GET", "arsenal"))["cart"]
+        self.assertEqual({row["name"]: row["icon_key"] for row in cart}, {"Walkie": "radio", "Medkit": "kit"})
+        await self._call("ana", "POST", "arsenal/buy", json={"sheet_id": self.ana_sheet})
+        self.inv.give_item(self.ana_sheet, self.knife, 1, self.gm)          # no arsenal item: from its name
+        rows = (await self._call("ana", "GET", f"sheets/{self.ana_sheet}/inventory"))["items"]
+        self.assertEqual({row["name"]: (row["icon_key"], row["icon_category"]) for row in rows},
+                         {"Walkie": ("radio", "CONTROLE"), "Medkit": ("kit", "UTILIDADES"), "Faca": ("blade", "")})
+        walkie = next(row for row in rows if row["name"] == "Walkie")
+        await self._call("ana", "POST", f"inventory/{walkie['id']}/store", json={"quantity": 1, "shared": True})
+        shared = (await self._call("bia", "GET", "storage"))["shared"]
+        self.assertEqual([(row["name"], row["icon_key"], row["icon_category"]) for row in shared],
+                         [("Walkie", "radio", "CONTROLE")])
 
     async def test_storage_lists_the_fichas_take_can_use(self):
         # as qt_app.refresh_storage: InventoryService.my_fichas (the GM: every ficha, in name order)
