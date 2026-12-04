@@ -3751,6 +3751,8 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange:
             self._update_window_mask()        # maximized: square, no mask
+        elif event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            self._mark_open_chat_read()
 
     @staticmethod
     def _left_button_down():
@@ -14410,6 +14412,27 @@ class MainWindow(QMainWindow):
                 conversation["last_message_at"] = latest_message["created_at"]
                 break
 
+    def _mark_open_chat_read(self):
+        """The window is looked at again: the open chat's messages that arrived
+        while it was in the background count as read now."""
+        try:
+            conversation_id = self._selected_conversation
+            if (
+                conversation_id is None
+                or self.nav.currentRow() != 4
+                or self.workspace_tabs.currentIndex() != 0
+                or not getattr(self.auth, "sessionActive", False)
+            ):
+                return
+            user_id = int(self.user["id"])
+        except (AttributeError, TypeError, KeyError):
+            return                                     # still being built / signed out
+        self._run(
+            lambda: self.operations.mark_conversation_read(conversation_id, user_id),
+            lambda _result: self._refresh_message_badge(),
+            "MARKING MESSAGES READ", quiet=True,
+        )
+
     def _poll_messages(self):
         if (
             self.workspace_tabs.currentIndex() != 0
@@ -14434,10 +14457,12 @@ class MainWindow(QMainWindow):
         known_latest = getattr(self, "_message_token", None)
         known_reactions = getattr(self, "_reactions_token", {}).get(conversation_id)
         ticket = self._unread_ticket()
+        mark_read = bool(self.isActiveWindow())      # read only when seen (GUI thread: the poll runs in a worker)
 
         def poll():
             result = self.operations.message_poll(
-                user_id, conversation_id, after_id, known_latest, known_reactions
+                user_id, conversation_id, after_id, known_latest, known_reactions,
+                mark_read=mark_read,
             )
             senders = {int(_plain(row)["sender_id"]) for row in result.get("messages") or []}
             if senders - set(self._avatars.known()):

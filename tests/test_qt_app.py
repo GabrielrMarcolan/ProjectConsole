@@ -1120,7 +1120,8 @@ class QtAppTests(unittest.TestCase):
             }
             window.operations.mark_online = lambda *_args: None
             window.operations.typing_users = lambda *_args: [{"display_name": "Rook"}]
-            window.operations.message_poll = lambda *_args: {
+            polled_with = []
+            window.operations.message_poll = lambda *_args, **kwargs: polled_with.append(kwargs) or {
                 "latest_message_id": 2,
                 "messages": window.operations.messages_after(),
                 "unread": window.operations.conversation_unread_summaries(1),
@@ -1133,7 +1134,13 @@ class QtAppTests(unittest.TestCase):
                 run_background=_run_now,
             )
 
+            window.isActiveWindow = lambda: False       # nobody is looking: stays unread
             window._poll_messages()
+            self.assertEqual(polled_with[-1], {"mark_read": False})
+            window._message_max_id = 1
+            window.isActiveWindow = lambda: True
+            window._poll_messages()
+            self.assertEqual(polled_with[-1], {"mark_read": True})
 
             self.assertEqual(window.message_contents.findChildren(
                 QLabel, "messageBody"

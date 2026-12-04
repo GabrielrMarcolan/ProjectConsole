@@ -2155,8 +2155,11 @@ class OperationService:
         return service
 
     def message_poll(self, user_id, conversation_id=None, after_id=0, known_latest=None,
-                     known_reactions=None):
+                     known_reactions=None, mark_read=True):
         """Everything the open chat needs per tick, on one connection.
+
+        ``mark_read=False`` (the window is not the active one) returns the same
+        data but leaves the chat unread.
 
         When nothing new exists anywhere (``known_latest`` unchanged) this is
         just the change check plus the typing lookup.
@@ -2183,7 +2186,7 @@ class OperationService:
                         (conversation_id, int(after_id)),
                     ).fetchall()
                     result["messages"] = self._decorate_messages(con, rows, user_id)
-                    if rows:
+                    if rows and mark_read:
                         con.execute(
                             """INSERT INTO conversation_read_state(
                                    conversation_id,user_id,last_read_message_id,updated_at)

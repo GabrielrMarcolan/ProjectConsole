@@ -48,6 +48,18 @@ class MessagingServiceTests(unittest.TestCase):
         self.assertEqual([row["message_text"] for row in fresh["messages"]], ["hello"])
         self.assertEqual(fresh["unread"][self.conversation]["unread_count"], 0)  # marked read
 
+    def test_poll_without_mark_read_leaves_the_chat_unread(self):
+        first = self.service.message_poll(self.b, self.conversation, 0, None)
+        self.service.send_message(self.conversation, self.a, "hello")
+        quiet = self.service.message_poll(self.b, self.conversation, 0, first["latest_message_id"],
+                                          mark_read=False)
+        self.assertEqual([row["message_text"] for row in quiet["messages"]], ["hello"])
+        self.assertEqual(quiet["unread"][self.conversation]["unread_count"], 1)
+        again = self.service.message_poll(self.b, self.conversation, 0, None, mark_read=False)
+        self.assertEqual(again["unread"][self.conversation]["unread_count"], 1)
+        seen = self.service.message_poll(self.b, self.conversation, 0, None)   # default marks
+        self.assertEqual(seen["unread"][self.conversation]["unread_count"], 0)
+
     def test_activity_snapshot_counts_without_downloading_lists(self):
         self.service.send_message(self.conversation, self.a, "ping")
         snapshot = self.service.activity_snapshot(self.b)

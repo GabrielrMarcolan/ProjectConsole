@@ -126,9 +126,18 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((empty["messages"], marked.call_count), ([], 0))
             await self._call("bia", "GET", f"chat/c/{cid}/messages")
             self.assertEqual(marked.call_count, 1)                     # (opening the chat does)
+        # mark=0: the phone is in the background, the messages come but stay unread
+        third = (await self._call("ana", "POST", f"chat/c/{cid}/messages", json={"text": "e ai?"}))["id"]
+        quiet = (await self._call("bia", "GET", f"chat/c/{cid}/messages?after={second}&mark=0"))["messages"]
+        self.assertEqual([m["id"] for m in quiet], [third])
+        self.assertEqual((await self._unread("bia", cid))["unread_count"], 1)
+        await self._call("bia", "GET", f"chat/c/{cid}/messages?mark=0")
+        self.assertEqual((await self._unread("bia", cid))["unread_count"], 1)
+        await self._call("bia", "GET", f"chat/c/{cid}/messages?after={second}&mark=1")
+        self.assertEqual((await self._unread("bia", cid))["unread_count"], 0)
         # read / typing
         read = await self._call("ana", "POST", f"chat/c/{cid}/read")
-        self.assertEqual(read, {"last_read_message_id": second})
+        self.assertEqual(read, {"last_read_message_id": third})
         await self._call("bia", "POST", f"chat/c/{cid}/typing", status=204, json={"typing": True})
         typing = chat.operations_for(self.games["g1"]).typing_users(cid, self.ana)
         self.assertEqual([r["display_name"] for r in typing], ["Bia"])

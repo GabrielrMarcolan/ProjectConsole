@@ -176,11 +176,13 @@ def add_chat_routes(app: web.Application, games: dict) -> None:
         after = None if raw_after is None else (
             0 if raw_after == "0" else _text_id(raw_after, "That message"))
 
+        mark = request.query.get("mark") != "0"      # the phone in the background: unread stays unread
+
         def load():
             # as the PC: opening a chat marks it read (_load_conversation_messages); a poll
             # only when it brought messages (one arriving in between stays unread)
             rows = ops.messages(cid, uid) if after is None else ops.messages_after(cid, uid, after)
-            if after is None or rows:
+            if mark and (after is None or rows):
                 ops.mark_conversation_read(cid, uid)
             return rows
         rows = await _logic(load)
