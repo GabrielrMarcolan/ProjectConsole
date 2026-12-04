@@ -449,6 +449,72 @@ class ResourceEventTests(unittest.TestCase):
             self.assertNotEqual(live.GameWatcher._resources_token(Con(con)), wrapped)
 
 
+class MapEventTests(unittest.TestCase):
+    PNG = bytes.fromhex("89504e470d0a1a0a") + b"0" * 32
+    SQUARE = [(0, 0), (0, 10), (10, 10), (10, 0)]
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.db = db = LSHDatabase(Path(self.folder.name) / "x.sqlite3")
+        self.gm = db.create_user("gm", "GM", "secure-password-000", rank="AGENTE", role="ADMIN", clearance=5)
+        self.ana = db.create_user("ana", "Ana", "secure-password-111", rank="AGENTE", role="AGENT", clearance=2)
+        self.bia = db.create_user("bia", "Bia", "secure-password-222", rank="AGENTE", role="AGENT", clearance=2)
+        self.ops = OperationService(db)
+        self.ops.require_mission = False   # (this instance only)
+        self.plot = self.ops.create_plot("1", self.SQUARE, self.gm)
+        self.watcher = live.GameWatcher(G, db, EventBus())
+        self.watcher.prime()
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def _pass(self):
+        return [e for e in self.watcher.poll_once() if e[0] == "map"]
+
+    def _once(self):
+        self.assertEqual(self._pass(), [("map", {}, None, None)])
+        self.assertEqual(self._pass(), [])
+
+    def test_prime_skips_history_and_quiet_pass(self):
+        self.assertEqual(self._pass(), [])
+        fresh = live.GameWatcher(G, self.db, EventBus())
+        fresh.prime()
+        self.assertEqual([e for e in fresh.poll_once() if e[0] == "map"], [])
+
+    def test_plot_create_boundary_and_owner(self):
+        self.ops.create_plot("2", [(20, 20), (20, 30), (30, 30), (30, 20)], self.gm)
+        self._once()
+        self.ops.update_plot_boundary(self.plot, [(0, 0), (0, 11), (11, 11), (11, 0)], self.gm)
+        self._once()
+        self.ops.set_owner(self.plot, "LSH", self.gm)
+        self._once()
+
+    def test_operation_join_request_and_territory_action(self):
+        op = self.ops.start_operation("Op", [self.ana], self.gm)
+        self._once()
+        self.ops.request_to_join_operation(op, self.bia, "let me in")
+        self._once()
+        self.ops.adjust_operation_points(self.ana, 5, self.gm) if hasattr(self.ops, "adjust_operation_points") else None
+        self._pass()
+        self.ops.set_owner(self.plot, "LSH", self.gm)
+        self._once()
+        self.ops.perform_territory_action(self.plot, self.ana, "DEFEND")
+        self.assertEqual(self._pass(), [("map", {}, None, None)])
+        self.assertEqual(self._pass(), [])
+
+    def test_squad_create_and_join_request(self):
+        squad = self.ops.create_squad("Alpha", self.gm, [self.ana], self.ana)
+        self._once()
+        self.ops.request_squad_join(squad, self.bia, "please")
+        self._once()
+
+    def test_map_image(self):
+        self.ops.set_map_image(self.gm, self.PNG)
+        self._once()
+        self.ops.set_map_image(self.gm, self.PNG)   # (same bytes, new token)
+        self._once()
+
+
 class RunTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()

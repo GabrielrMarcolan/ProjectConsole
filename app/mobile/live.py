@@ -51,6 +51,19 @@ _HASHED_SQL = (
     "SELECT * FROM research_nodes ORDER BY node_key",
     "SELECT * FROM item_types ORDER BY id",
 )
+# What the map / operation / squads screens read: the append-only operation_actions and the map
+# image stamp (campaign_assets token) as scalar subqueries, every other small table hashed whole
+# (SELECT *, so a column added later is covered too; ordinals sort by each table's primary key).
+_MAP_SQL = ("SELECT (SELECT COUNT(*) FROM operation_actions) AS a0, "
+            "(SELECT COALESCE(MAX(id),0) FROM operation_actions) AS a1, "
+            "(SELECT MAX(token) FROM campaign_assets WHERE key='map_image') AS a2")
+_MAP_HASHED_SQL = tuple(f"SELECT * FROM {table} ORDER BY {order}" for table, order in (
+    ("map_plots", "1"), ("map_plot_intel", "1"), ("map_missions", "1"), ("map_mission_intel", "1, 2"),
+    ("government_interventions", "1, 2"), ("operation_plot_adjacency", "1, 2"),
+    ("operations", "1"), ("operation_attendees", "1, 2"), ("operation_join_requests", "1"),
+    ("operation_mission_reports", "1, 2, 3"), ("operation_points", "1"), ("operation_npcs", "1"),
+    ("operation_npc_points", "1"), ("operation_squads", "1"), ("operation_squad_members", "1, 2"),
+    ("squad_join_requests", "1"), ("operation_settings", "1")))
 
 
 def publish_all(bus, game_id: str, events) -> None:
@@ -81,6 +94,7 @@ class GameWatcher:
         self._pending: frozenset = frozenset()    # ids of the sheet requests waiting
         self._last_request = 0                    # newest sheet request id seen
         self._resources: tuple = ()               # token over the arsenal / economy / inventory / research tables
+        self._map: tuple = ()                     # token over the map / operation / squad tables
         self._recent: deque = deque(maxlen=_RECENT_MESSAGES)   # (message, conversation, sender)
 
     # ------------------------------------------------------------ the snapshots
@@ -135,6 +149,18 @@ class GameWatcher:
             digest.update(b"|")
         return aggregates + (digest.hexdigest(),)
 
+    @staticmethod
+    def _map_token(con) -> tuple:
+        row = con.execute(_MAP_SQL).fetchone()
+        aggregates = tuple(row[i] for i in range(3))
+        digest = hashlib.sha1()
+        for sql in _MAP_HASHED_SQL:
+            for item in con.execute(sql).fetchall():
+                digest.update(json.dumps([item[i] for i in range(len(item))], default=str).encode("utf-8"))
+                digest.update(b";")
+            digest.update(b"|")
+        return aggregates + (digest.hexdigest(),)
+
     def prime(self) -> None:
         """Start from the database as it is now: nothing that already happened is published."""
         with self.db.connect() as con:
@@ -146,6 +172,7 @@ class GameWatcher:
             self._reactions = self._reaction_tokens(con)
             self._sheets, self._pending, self._last_request = self._sheet_tokens(con)
             self._resources = self._resources_token(con)
+            self._map = self._map_token(con)
         self._recent.clear()
         self._primed = True
 
@@ -170,6 +197,7 @@ class GameWatcher:
             reactions = self._reaction_tokens(con)
             sheets, pending, newest_request = self._sheet_tokens(con)
             resources = self._resources_token(con)
+            map_token = self._map_token(con)
             # requests decided since the last pass: no longer waiting, or born decided in between
             gone = sorted(self._pending - pending)
             decided = []
@@ -244,6 +272,9 @@ class GameWatcher:
         if resources != self._resources:
             events.append(("resources", {}, None, None))
         self._resources = resources
+        if map_token != self._map:
+            events.append(("map", {}, None, None))
+        self._map = map_token
         for req in decided:
             rid, status, summary = int(req["id"]), str(req["status"]), str(req["summary"] or "")
             events.append(("sheet_request", {"id": rid, "status": status, "summary": summary},
