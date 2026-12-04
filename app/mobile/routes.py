@@ -1,4 +1,4 @@
-"""12.x phones: helpers shared by the endpoint modules (chat.py, sheets.py).
+"""12.x phones: helpers shared by the endpoint modules (chat.py, sheets.py, resources.py, research.py).
 
 A handler wrapped in ``route`` may raise ``Refused`` to answer with its response. ``logic``
 runs a logic-layer call in ``asyncio.to_thread`` and maps its errors to JSON, as the PC
@@ -7,6 +7,8 @@ shows them: ``PermissionError`` -> 403 ``forbidden``, ``ValueError`` -> 400 ``in
 from __future__ import annotations
 
 import asyncio
+import datetime
+import decimal
 import functools
 
 from aiohttp import web
@@ -49,6 +51,27 @@ async def logic(fn, *args, **kwargs):
         raise Refused(_error(403, "forbidden", str(exc))) from None
     except ValueError as exc:
         raise Refused(_error(400, "invalid", str(exc))) from None
+
+
+def jsonable(value):
+    """A logic answer as plain JSON: rows / mappings become dicts with text keys (``tier_grades``
+    has int keys), datetimes / dates their ISO text and Decimals numbers (PostgreSQL rows)."""
+    if isinstance(value, dict):
+        return {str(key): jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [jsonable(item) for item in value]
+    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
+        return value.isoformat()
+    if isinstance(value, decimal.Decimal):
+        return int(value) if value.is_finite() and value == value.to_integral_value() else float(value)
+    if hasattr(value, "keys") and not isinstance(value, (str, bytes)):
+        return {str(key): jsonable(value[key]) for key in value.keys()}       # (a database row)
+    return value
+
+
+def is_admin(request) -> bool:
+    """The signed-in user is a GM (their role as the auth check just read it)."""
+    return bool(request[USER_KEY]["is_admin"])
 
 
 def json_id(value, what: str) -> int:

@@ -11382,7 +11382,7 @@ class MainWindow(QMainWindow):
         admin = is_admin_role(self.user["role"])
         if not isinstance(offer, dict):
             # (plain arsenal rows, e.g. from a test: the logic still decides the locks)
-            offer = self.operations.arsenal_offer_for(
+            offer = self.operations._arsenal_offer_for(
                 offer, own_grade, have_r, have_d, tier_grades, limits["caps"], limits["used"], admin)
         self._arsenal_records = {}
         for item in offer["items"]:

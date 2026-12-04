@@ -306,14 +306,15 @@ class SheetTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(first.db, self.db)
         self.assertIs(first.player_requests, True)
 
-    async def test_api_level_three(self):
-        self.assertEqual((API_LEVEL, MIN_API), (3, 1))
-        for level in ("3", "2", "1"):
+    async def test_api_level_current(self):
+        self.assertGreaterEqual(API_LEVEL, 3)
+        self.assertEqual(MIN_API, 1)
+        for level in ("3", "2", "1"):                # (a stage-3 phone keeps working)
             resp = await self.client.get("/api/hello", headers={"X-LSH-API": level})
             self.assertEqual(resp.status, 200, level)
         body = await resp.json()
-        self.assertEqual((body["api"], body["min_api"]), (3, 1))
-        resp = await self.client.get("/api/hello", headers={"X-LSH-API": "4"})
+        self.assertEqual((body["api"], body["min_api"]), (API_LEVEL, MIN_API))
+        resp = await self.client.get("/api/hello", headers={"X-LSH-API": str(API_LEVEL + 1)})
         self.assertEqual(resp.status, 426)
         self.assertEqual((await resp.json())["error"], "service_too_old")
 

@@ -4,7 +4,8 @@ try:
 except ImportError:
     import channel
 
-API_LEVEL = 3                   # 3: fichas (stage 3), 2: chat (stage 2); a stage-1 phone (1) keeps working
+API_LEVEL = 4                   # 4: arsenal / inventory / research (stage 4), 3: fichas (stage 3),
+                                # 2: chat (stage 2); a stage-1 phone (1) keeps working
 MIN_API = 1
 SERVICE_PORT = 5470 if channel.is_dev() else 5460
 # The game systems the phone app has screens for (spec section 2: no D&D 5e on the phone while

@@ -588,13 +588,13 @@ class OperationService:
             raise ValueError("The operator is unavailable.")
         balance = self.economy_balances(user_id)
         limits = self.arsenal_limits_for(user_id)
-        return self.arsenal_offer_for(
+        return self._arsenal_offer_for(
             self.arsenal_items(include_inactive=include_inactive), balance["credit_grade"],
             balance["resources_balance"], balance["data_balance"], self.arsenal_tier_grade_requirements(),
             limits["caps"], limits["used"], is_admin_role(user["role"]),
         )
 
-    def arsenal_offer_for(self, items, grade, resources, data, tier_grades, caps, used, admin):
+    def _arsenal_offer_for(self, items, grade, resources, data, tier_grades, caps, used, admin):
         """``arsenal_offer`` from already-loaded pieces (no database):
         the grade needed, why an item is locked (grade first, then the tier
         limit; inactive items never), and "MORE THAN YOU HAVE" (not locked

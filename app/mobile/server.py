@@ -8,8 +8,9 @@ Request pipeline (aiohttp middlewares, outermost first): JSON errors -> peer fil
 (loopback + allowed CIDRs) -> body size (MAX_BODY with a Content-Length, except the upload
 routes) -> API level (``X-LSH-API`` on ``/api/*``) -> admin / bearer auth.
 Every route under ``/api/g/`` needs a bearer session unless its handler is marked public.
-The chat routes (stage 2) live in ``chat.py`` and the sheet routes (stage 3) in ``sheets.py``;
-``make_app`` mounts both.
+The chat routes (stage 2) live in ``chat.py``, the sheet routes (stage 3) in ``sheets.py`` and the
+arsenal / inventory (``resources.py``) and research (``research.py``) routes (stage 4);
+``make_app`` mounts them all.
 Blocking database and session-store calls run in ``asyncio.to_thread``; the event bus is
 only touched from the event loop. The allowed networks are computed off the loop too
 (``AllowedNetworks``): requests only read the cached list.
@@ -71,6 +72,8 @@ class GameBinding:
     ops: Any = None    # the game's OperationService, made on first use (chat.operations_for)
     sheets: Any = None  # its SheetService (player requests on), made on first use (sheets.sheets_for)
     battle: Any = None  # its battle service (rolls go to Discord), made on first use (sheets.battle_for)
+    inventory: Any = None  # its InventoryService, made on first use (resources.inventory_for)
+    research: Any = None   # its ResearchService, made on first use (research.research_for)
 
 
 def _clock() -> float:
@@ -292,9 +295,9 @@ def make_app(games: dict[str, GameBinding], sessions, bus, cidrs: Callable[[], l
     """``cidrs`` computes the allowed networks; it is called in a worker thread at startup
     (before the site listens), every CIDR_REFRESH_S and on /admin/reload, never per request."""
     try:
-        from . import chat, sheets  # (they import this module: load them once it exists)
+        from . import chat, research, resources, sheets  # (they import this module: load them once it exists)
     except ImportError:
-        from mobile import chat, sheets
+        from mobile import chat, research, resources, sheets
     max_upload = chat.MAX_UPLOAD
     limiter = _LoginLimiter()
     networks = AllowedNetworks(cidrs)
@@ -618,4 +621,6 @@ def make_app(games: dict[str, GameBinding], sessions, bus, cidrs: Callable[[], l
     app.router.add_post("/admin/notice", admin_notice)
     chat.add_chat_routes(app, games)
     sheets.add_sheet_routes(app, games)
+    resources.add_resource_routes(app, games)
+    research.add_research_routes(app, games)
     return app
