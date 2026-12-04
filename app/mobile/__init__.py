@@ -4,7 +4,7 @@ try:
 except ImportError:
     import channel
 
-API_LEVEL = 4                   # 4: arsenal / inventory / research (stage 4), 3: fichas (stage 3),
+API_LEVEL = 5                   # 5: map / operation / squads (stage 5), 4: arsenal / inventory / research (stage 4), 3: fichas (stage 3),
                                 # 2: chat (stage 2); a stage-1 phone (1) keeps working
 MIN_API = 1
 SERVICE_PORT = 5470 if channel.is_dev() else 5460

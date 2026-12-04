@@ -9,7 +9,8 @@ Request pipeline (aiohttp middlewares, outermost first): JSON errors -> peer fil
 routes) -> API level (``X-LSH-API`` on ``/api/*``) -> admin / bearer auth.
 Every route under ``/api/g/`` needs a bearer session unless its handler is marked public.
 The chat routes (stage 2) live in ``chat.py``, the sheet routes (stage 3) in ``sheets.py`` and the
-arsenal / inventory (``resources.py``) and research (``research.py``) routes (stage 4);
+arsenal / inventory (``resources.py``) and research (``research.py``) routes (stage 4) and the
+map / operation / squad routes (``map.py``, stage 5);
 ``make_app`` mounts them all.
 Blocking database and session-store calls run in ``asyncio.to_thread``; the event bus is
 only touched from the event loop. The allowed networks are computed off the loop too
@@ -296,8 +297,10 @@ def make_app(games: dict[str, GameBinding], sessions, bus, cidrs: Callable[[], l
     (before the site listens), every CIDR_REFRESH_S and on /admin/reload, never per request."""
     try:
         from . import chat, research, resources, sheets  # (they import this module: load them once it exists)
+        from . import map as map_routes
     except ImportError:
         from mobile import chat, research, resources, sheets
+        from mobile import map as map_routes
     max_upload = chat.MAX_UPLOAD
     limiter = _LoginLimiter()
     networks = AllowedNetworks(cidrs)
@@ -623,4 +626,5 @@ def make_app(games: dict[str, GameBinding], sessions, bus, cidrs: Callable[[], l
     sheets.add_sheet_routes(app, games)
     resources.add_resource_routes(app, games)
     research.add_research_routes(app, games)
+    map_routes.add_map_routes(app, games)
     return app

@@ -450,13 +450,14 @@ class ResourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(jsonable([row]), [{"id": self.ana, "username": "ana"}])
         json.dumps(jsonable(self.ops.arsenal_offer(self.ana)))
 
-    async def test_api_level_four(self):
-        self.assertEqual((API_LEVEL, MIN_API), (4, 1))
+    async def test_api_level_four_or_later(self):
+        self.assertGreaterEqual(API_LEVEL, 4)
+        self.assertEqual(MIN_API, 1)
         for level in ("4", "3", "2", "1"):
             resp = await self.client.get("/api/hello", headers={"X-LSH-API": level})
             self.assertEqual(resp.status, 200, level)
-        self.assertEqual(((await resp.json())["api"], (await resp.json())["min_api"]), (4, 1))
-        resp = await self.client.get("/api/hello", headers={"X-LSH-API": "5"})
+        self.assertEqual(((await resp.json())["api"], (await resp.json())["min_api"]), (API_LEVEL, MIN_API))
+        resp = await self.client.get("/api/hello", headers={"X-LSH-API": str(API_LEVEL + 1)})
         self.assertEqual(resp.status, 426)
 
     async def test_requires_session(self):
