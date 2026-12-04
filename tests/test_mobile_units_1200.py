@@ -371,6 +371,17 @@ class MobileConfigTests(unittest.TestCase):
         if channel.is_dev():
             self.assertTrue(name.endswith(" (dev)"))
 
+    def test_firewall_rule_leaves_out_this_pc(self):
+        """PHONES... > APPLY passes allowed_cidrs (with 127.0.0.1/32 and ::1/128): netsh rejects
+        ::1 in remoteip ("an IP address ... is not valid"), so the rule was never made and the
+        GM read "the administrator prompt was refused" after accepting it. Loopback never
+        crosses the firewall: it stays out of the rule."""
+        cidrs = ["100.64.0.0/10", "127.0.0.1/32", "::1/128"]
+        commands = self.mc.phone_firewall_commands(5470, "vpn", cidrs)
+        self.assertEqual(commands[-1][-1], "remoteip=100.64.0.0/10")
+        only_this_pc = self.mc.phone_firewall_commands(5470, "vpn", ["127.0.0.1/32", "::1/128"])
+        self.assertEqual(len(only_this_pc), 1)                   # (just the delete: nothing to open)
+
     def test_run_key_and_command(self):
         self.assertEqual(self.mc.run_key_name(), "LSH phones" + (" (dev)" if channel.is_dev() else ""))
         command = self.mc.service_command()

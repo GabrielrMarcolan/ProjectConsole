@@ -3,6 +3,7 @@ the admin token for the PC app's local calls, the firewall rule and start with W
 Mirrors hosting.py (host folder, certificate, firewall, Run key)."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import secrets
@@ -145,9 +146,15 @@ def _rule_name(port: int) -> str:
 
 
 def phone_firewall_commands(port: int, mode: str, cidrs) -> list:
+    """The rule leaves out this PC's own addresses (127.0.0.1/32, ::1/128 from allowed_cidrs):
+    loopback never crosses the firewall, and netsh rejects ::1 in remoteip, which failed the
+    whole rule ("the administrator prompt was refused" after the GM accepted it)."""
     name = _rule_name(port)
     commands = [["netsh", "advfirewall", "firewall", "delete", "rule", f"name={name}"]]
     if mode == "local":
+        return commands
+    cidrs = [net for net in cidrs if not ipaddress.ip_network(net, strict=False).is_loopback]
+    if mode != "lan" and not cidrs:
         return commands
     remote = "LocalSubnet" if mode == "lan" else ",".join(cidrs)
     commands.append(["netsh", "advfirewall", "firewall", "add", "rule", f"name={name}", "dir=in",
