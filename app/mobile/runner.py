@@ -13,7 +13,7 @@ import time
 
 try:
     from .. import db_guard, db_registry, hosting, process_env, systems
-    from . import PHONE_SYSTEMS, config
+    from . import PHONE_SYSTEMS, config, live
     from .events import EventBus
     from .server import GameBinding, make_app
     from .sessions import default_store
@@ -23,7 +23,7 @@ except ImportError:
     import hosting
     import process_env
     import systems
-    from mobile import PHONE_SYSTEMS, config
+    from mobile import PHONE_SYSTEMS, config, live
     from mobile.events import EventBus
     from mobile.server import GameBinding, make_app
     from mobile.sessions import default_store
@@ -147,12 +147,28 @@ async def _serve(version: str, stop: threading.Event, retry_every: float, cfg) -
     open_lock = asyncio.Lock()
     loop = asyncio.get_running_loop()
     tasks: set = set()
+    watchers: dict[str, tuple] = {}         # game -> (database, its live-events task)
+
+    def watch(game_id: str) -> None:
+        """One live-events watcher per ready game (on its current database), none otherwise.
+        Call it after every change to ``games``, before closing a database it dropped."""
+        binding = games.get(game_id)
+        db = binding.db if binding is not None and binding.state == "ready" else None
+        current = watchers.get(game_id)
+        if current is not None and current[0] is db:
+            return
+        if current is not None:
+            current[1].cancel()
+            del watchers[game_id]
+        if db is not None:
+            watchers[game_id] = (db, loop.create_task(live.GameWatcher(game_id, db, bus).run()))
 
     async def open_one(game_id: str) -> None:
         binding = await asyncio.to_thread(open_game, game_id)
         if game_id in config.load_config().games:           # (still wanted)
             previous = games.get(game_id)
             games[game_id] = binding
+            watch(game_id)
             if previous is not None and previous.db is not binding.db:
                 _close_db(previous.db)
             if previous is None or previous.state != binding.state:
@@ -160,6 +176,7 @@ async def _serve(version: str, stop: threading.Event, retry_every: float, cfg) -
         else:
             _close_db(binding.db)
             stale = games.pop(game_id, None)                 # (e.g. its "offline" seed)
+            watch(game_id)
             if stale is not None:
                 _close_db(stale.db)
 
@@ -175,7 +192,9 @@ async def _serve(version: str, stop: threading.Event, retry_every: float, cfg) -
         async with open_lock:
             wanted = list(config.load_config().games)
             for game_id in [g for g in games if g not in wanted]:
-                _close_db(games.pop(game_id).db)
+                dropped = games.pop(game_id)
+                watch(game_id)
+                _close_db(dropped.db)
                 log.info("game %s: closed", game_id)
             new = [g for g in wanted if g not in games]
             fresh = seed(await asyncio.to_thread(lambda: [offline_binding(g) for g in new]))
@@ -221,6 +240,10 @@ async def _serve(version: str, stop: threading.Event, retry_every: float, cfg) -
             retrying.cancel()
             for task in list(tasks):
                 task.cancel()
+            for _db, task in list(watchers.values()):
+                task.cancel()
+            await asyncio.gather(*(task for _db, task in watchers.values()), return_exceptions=True)
+            watchers.clear()
     finally:
         await runner.cleanup()
         for binding in list(games.values()):

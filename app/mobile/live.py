@@ -1,0 +1,204 @@
+"""Live chat events of the phone service: one watcher per open game polls the game database
+(once a second, a handful of cheap queries) and publishes small "X changed" events through the
+EventBus. Phones then fetch the details through the normal endpoints (OperationService).
+
+All database work happens in ``poll_once`` (a worker thread); ``run`` publishes what it returns
+on the event loop thread (the EventBus is not thread-safe)."""
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections import deque
+from datetime import datetime, timedelta, timezone
+
+log = logging.getLogger("lsh.mobile.live")
+
+POLL_S = 1.0
+TYPING_WINDOW_S = 8            # (OperationService.typing_users shows the same 8 seconds)
+_RECENT_MESSAGES = 500         # (messages remembered to find a notification's chat)
+_CHAT_CATEGORIES = ("MESSAGE", "SQUAD")
+
+
+def publish_all(bus, game_id: str, events) -> None:
+    """Publish ``poll_once``'s (type, data, users, notify) list; call it on the loop thread."""
+    for kind, data, users, notify in events:
+        bus.publish(game_id, kind, data, users=users, notify=notify)
+
+
+def _typing_cutoff() -> str:
+    # UTC text, compared as text: exactly how set_typing writes and typing_users reads it.
+    return (datetime.now(timezone.utc) - timedelta(seconds=TYPING_WINDOW_S)).isoformat(timespec="seconds")
+
+
+class GameWatcher:
+    def __init__(self, game_id: str, db, bus, interval: float | None = None):
+        """``interval``: seconds between passes (default ``POLL_S``)."""
+        self.game_id = game_id
+        self.db = db
+        self.bus = bus
+        self.interval = POLL_S if interval is None else interval
+        self._primed = False
+        self._last_message = 0
+        self._last_notification = 0
+        self._chats: dict[int, tuple] = {}        # user -> (memberships, newest conversation)
+        self._typing: dict[int, frozenset] = {}   # conversation -> users typing
+        self._reactions: dict[int, tuple] = {}    # conversation -> (reactions, newest created_at)
+        self._recent: deque = deque(maxlen=_RECENT_MESSAGES)   # (message, conversation, sender)
+
+    # ------------------------------------------------------------ the snapshots
+    @staticmethod
+    def _chat_tokens(con) -> dict:
+        return {int(row["user_id"]): (int(row["total"]), None if row["latest"] is None else int(row["latest"]))
+                for row in con.execute(
+                    "SELECT user_id, COUNT(*) AS total, MAX(conversation_id) AS latest "
+                    "FROM conversation_members GROUP BY user_id").fetchall()}
+
+    @staticmethod
+    def _typing_rows(con) -> dict:
+        """conversation -> {user: display name} of members typing in the last 8 seconds."""
+        typing: dict[int, dict] = {}
+        for row in con.execute(
+                """SELECT t.conversation_id, t.user_id, u.display_name FROM typing_presence t
+                   JOIN users u ON u.id=t.user_id
+                   JOIN conversation_members cm ON cm.user_id=t.user_id AND cm.conversation_id=t.conversation_id
+                   WHERE t.updated_at>=?""", (_typing_cutoff(),)).fetchall():
+            typing.setdefault(int(row["conversation_id"]), {})[int(row["user_id"])] = str(row["display_name"])
+        return typing
+
+    @staticmethod
+    def _reaction_tokens(con) -> dict:
+        return {int(row["conversation_id"]): (int(row["total"]), row["latest"])
+                for row in con.execute(
+                    """SELECT m.conversation_id, COUNT(*) AS total, MAX(r.created_at) AS latest
+                       FROM message_reactions r JOIN user_messages m ON m.id=r.message_id
+                       GROUP BY m.conversation_id""").fetchall()}
+
+    def prime(self) -> None:
+        """Start from the database as it is now: nothing that already happened is published."""
+        with self.db.connect() as con:
+            self._last_message = int(con.execute("SELECT COALESCE(MAX(id),0) FROM user_messages").fetchone()[0])
+            self._last_notification = int(
+                con.execute("SELECT COALESCE(MAX(id),0) FROM user_notifications").fetchone()[0])
+            self._chats = self._chat_tokens(con)
+            self._typing = {cid: frozenset(users) for cid, users in self._typing_rows(con).items()}
+            self._reactions = self._reaction_tokens(con)
+        self._recent.clear()
+        self._primed = True
+
+    # ------------------------------------------------------------ one pass
+    def poll_once(self) -> list:
+        """One database pass: the (type, data, users, notify) events since the last pass."""
+        if not self._primed:
+            self.prime()
+            return []
+        with self.db.connect() as con:
+            # Notifications before messages: a message and its notification rows commit
+            # together, so every notification read here has its message visible below.
+            notes = con.execute(
+                """SELECT n.id, n.user_id, n.title, n.body, n.category, n.actor_id, u.display_name AS actor_name
+                   FROM user_notifications n LEFT JOIN users u ON u.id=n.actor_id
+                   WHERE n.id>? ORDER BY n.id""", (self._last_notification,)).fetchall()
+            messages = con.execute(
+                "SELECT id, conversation_id, sender_id FROM user_messages WHERE id>? ORDER BY id",
+                (self._last_message,)).fetchall()
+            chats = self._chat_tokens(con)
+            typing = self._typing_rows(con)
+            reactions = self._reaction_tokens(con)
+
+            newest: dict[int, tuple] = {}             # conversation -> (message, sender)
+            seen = [(int(row["id"]), int(row["conversation_id"]), int(row["sender_id"])) for row in messages]
+            for mid, cid, sender in seen:
+                newest[cid] = (mid, sender)
+
+            typing_changed = {cid: frozenset(users) for cid, users in typing.items()
+                              if frozenset(users) != self._typing.get(cid, frozenset())}
+            typing_changed.update({cid: frozenset() for cid, users in self._typing.items()
+                                   if users and cid not in typing})
+            reactions_changed = [cid for cid in set(reactions) | set(self._reactions)
+                                 if reactions.get(cid) != self._reactions.get(cid)]
+            actors = {int(n["actor_id"]) for n in notes
+                      if n["category"] in _CHAT_CATEGORIES and n["actor_id"] is not None}
+            candidates = {cid for _mid, cid, sender in [*self._recent, *seen] if sender in actors}
+
+            wanted = set(newest) | set(typing_changed) | set(reactions_changed) | candidates
+            members: dict[int, set] = {}
+            if wanted:
+                ids = sorted(wanted)
+                placeholders = ",".join("?" for _ in ids)
+                for row in con.execute(
+                        f"SELECT conversation_id, user_id FROM conversation_members "
+                        f"WHERE conversation_id IN ({placeholders})", ids).fetchall():
+                    members.setdefault(int(row["conversation_id"]), set()).add(int(row["user_id"]))
+
+        # (state moves on only after the whole database pass worked: a failed pass is redone)
+        self._recent.extend(seen)
+        if seen:
+            self._last_message = max(self._last_message, seen[-1][0])
+        if notes:
+            self._last_notification = max(self._last_notification, max(int(n["id"]) for n in notes))
+        events: list = []
+        changed_users = sorted(user for user in set(chats) | set(self._chats)
+                               if chats.get(user, (0, None)) != self._chats.get(user, (0, None)))
+        if changed_users:
+            events.append(("chats", {}, changed_users, None))
+        self._chats = chats
+
+        for cid in sorted(newest):
+            mid, sender = newest[cid]
+            if members.get(cid):
+                events.append(("message", {"conversation_id": cid, "message_id": mid, "sender_id": sender},
+                               sorted(members[cid]), None))
+
+        for cid in sorted(typing_changed):
+            names = sorted(typing.get(cid, {}).values(), key=str.lower)
+            if members.get(cid):
+                events.append(("typing", {"conversation_id": cid, "names": names}, sorted(members[cid]), None))
+        self._typing = {cid: frozenset(users) for cid, users in typing.items()}
+
+        for cid in sorted(reactions_changed):
+            if members.get(cid):
+                events.append(("reactions", {"conversation_id": cid}, sorted(members[cid]), None))
+        self._reactions = reactions
+
+        for note in notes:
+            events.append(self._notification(note, members))
+        return events
+
+    def _notification(self, note, members: dict) -> tuple:
+        nid, user = int(note["id"]), int(note["user_id"])
+        actor = None if note["actor_id"] is None else int(note["actor_id"])
+        title, body, category = str(note["title"] or ""), str(note["body"] or ""), str(note["category"] or "")
+        cid = None
+        if category in _CHAT_CATEGORIES:
+            if actor is not None:
+                cid = next((c for _mid, c, sender in reversed(self._recent)
+                            if sender == actor and user in members.get(c, ())), None)
+            tag, link = (f"chat:{cid}", f"lsh://chat/{cid}") if cid is not None else ("chat", "lsh://chat")
+            notify = {"title": str(note["actor_name"] or title), "body": body, "tag": tag, "open": link}
+        else:
+            notify = {"title": title, "body": body, "tag": f"note:{nid}", "open": "lsh://notifications"}
+        data = {"id": nid, "category": category, "title": title, "body": body, "actor_id": actor,
+                "conversation_id": cid}
+        return ("notification", data, [user], notify)
+
+    # ------------------------------------------------------------ the loop
+    async def run(self) -> None:
+        """Prime, then one pass per interval until cancelled; a failing pass is logged (once per
+        streak of failures) and retried on the next tick."""
+        failing = False
+        while True:
+            try:
+                if not self._primed:
+                    await asyncio.to_thread(self.prime)
+                else:
+                    publish_all(self.bus, self.game_id, await asyncio.to_thread(self.poll_once))
+                if failing:
+                    log.info("game %s: live events back", self.game_id)
+                failing = False
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                if not failing:
+                    log.exception("game %s: live events pass failed", self.game_id)
+                failing = True
+            await asyncio.sleep(self.interval)

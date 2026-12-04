@@ -1,0 +1,322 @@
+"""12.x phones stage 2: the per-game watcher that turns database changes into live chat events."""
+import _sandbox  # noqa: F401  (temp LOCALAPPDATA + memory keyring)
+import asyncio
+import socket
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "app"))
+
+from database import LSHDatabase  # noqa: E402
+from mobile import live, server  # noqa: E402
+from mobile.events import EventBus  # noqa: E402
+from operations import REACTIONS, OperationService  # noqa: E402
+
+G = "g1"
+
+
+def _make_users(db):
+    users = []
+    for index, (name, display) in enumerate((("ana", "Ana"), ("bia", "Bia"), ("caio", "Caio"))):
+        users.append(db.create_user(name, display, f"secure-password-{index}{index}{index}",
+                                    rank="AGENTE", role="AGENT", clearance=2))
+    return users
+
+
+class WatcherTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.db = LSHDatabase(Path(self.folder.name) / "x.sqlite3")
+        self.ana, self.bia, self.caio = _make_users(self.db)
+        self.ops = OperationService(self.db)
+        self.bus = EventBus()
+        self.watcher = live.GameWatcher(G, self.db, self.bus)
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def _pass(self, kind=None):
+        """One database pass, published like run() does; the (type, data, users, notify) list."""
+        events = self.watcher.poll_once()
+        live.publish_all(self.bus, G, events)
+        return [e for e in events if kind is None or e[0] == kind]
+
+    def _last_notification_id(self):
+        with self.db.connect() as con:
+            return int(con.execute("SELECT MAX(id) FROM user_notifications").fetchone()[0])
+
+    def test_prime_skips_history(self):
+        cid = self.ops.dm_conversation(self.ana, self.bia)
+        mid = self.ops.send_message(cid, self.ana, "old")
+        self.ops.toggle_reaction(mid, self.bia, REACTIONS[0])
+        self.ops.set_typing(cid, self.bia)
+        self.ops.create_group_chat("Team", self.ana, [self.bia, self.caio])
+        self.ops.create_notification(self.caio, "Old", "x", "RESEARCH")
+        self.watcher.prime()
+        self.assertEqual(self._pass(), [])
+        self.assertEqual(self.bus.latest(G), 0)
+
+    def test_message_event_and_notification(self):
+        cid = self.ops.dm_conversation(self.ana, self.bia)
+        self.watcher.prime()
+        mid = self.ops.send_message(cid, self.ana, "oi")
+        messages = self._pass("message")
+        self.assertEqual(len(messages), 1)
+        _type, data, users, notify = messages[0]
+        self.assertEqual(data, {"conversation_id": cid, "message_id": mid, "sender_id": self.ana})
+        self.assertEqual(sorted(users), sorted([self.ana, self.bia]))
+        self.assertIsNone(notify)
+        # (the bus copy: bia gets the notification, ana does not)
+        bia_types = [e["type"] for e in self.bus.since(G, 0, self.bia)]
+        ana_types = [e["type"] for e in self.bus.since(G, 0, self.ana)]
+        self.assertEqual(sorted(bia_types), ["message", "notification"])
+        self.assertEqual(ana_types, ["message"])
+        note = next(e for e in self.bus.since(G, 0, self.bia) if e["type"] == "notification")
+        self.assertEqual(note["notify"], {"title": "Ana", "body": "oi", "tag": f"chat:{cid}",
+                                          "open": f"lsh://chat/{cid}"})
+        self.assertEqual(note["data"]["conversation_id"], cid)
+        self.assertEqual(note["data"]["category"], "MESSAGE")
+        self.assertEqual(note["data"]["actor_id"], self.ana)
+        self.assertEqual(note["data"]["id"], self._last_notification_id())
+        self.assertEqual(self._pass(), [])
+
+    def test_one_message_event_per_conversation(self):
+        cid = self.ops.dm_conversation(self.ana, self.bia)
+        self.watcher.prime()
+        self.ops.send_message(cid, self.ana, "one")
+        last = self.ops.send_message(cid, self.bia, "two")
+        events = self._pass()
+        messages = [e for e in events if e[0] == "message"]
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(messages[0][1], {"conversation_id": cid, "message_id": last, "sender_id": self.bia})
+        notes = {e[2][0]: e for e in events if e[0] == "notification"}
+        self.assertEqual(set(notes), {self.ana, self.bia})
+        self.assertEqual(notes[self.ana][3]["title"], "Bia")
+        self.assertEqual(notes[self.ana][3]["tag"], f"chat:{cid}")
+        self.assertEqual(notes[self.bia][3]["title"], "Ana")
+
+    def test_message_notification_lookup(self):
+        """A MESSAGE row seen after its message (or with no message) still finds its chat."""
+        cid = self.ops.dm_conversation(self.ana, self.bia)
+        self.watcher.prime()
+        self.ops.send_message(cid, self.ana, "first")
+        self._pass()
+        with self.db.connect() as con:
+            for actor in (self.ana, self.caio):
+                con.execute("INSERT INTO user_notifications(user_id,title,body,category,created_at,actor_id) "
+                            "VALUES(?,?,?,?,?,?)", (self.bia, "Message from someone", "later", "MESSAGE",
+                                                    "2026-12-04T00:00:00", actor))
+        notes = self._pass("notification")
+        self.assertEqual(len(notes), 2)
+        self.assertEqual(notes[0][3], {"title": "Ana", "body": "later", "tag": f"chat:{cid}",
+                                       "open": f"lsh://chat/{cid}"})
+        self.assertEqual(notes[1][1]["conversation_id"], None)
+        self.assertEqual(notes[1][3], {"title": "Caio", "body": "later", "tag": "chat", "open": "lsh://chat"})
+        self.assertEqual(notes[1][2], [self.bia])
+
+    def test_other_notifications(self):
+        self.watcher.prime()
+        self.ops.create_notification(self.bia, "Research complete", "x", "RESEARCH")
+        nid = self._last_notification_id()
+        notes = self._pass("notification")
+        self.assertEqual(len(notes), 1)
+        _type, data, users, notify = notes[0]
+        self.assertEqual(users, [self.bia])
+        self.assertEqual(notify, {"title": "Research complete", "body": "x", "tag": f"note:{nid}",
+                                  "open": "lsh://notifications"})
+        self.assertEqual(data, {"id": nid, "category": "RESEARCH", "title": "Research complete", "body": "x",
+                                "actor_id": None, "conversation_id": None})
+
+    def test_chats_typing_reactions(self):
+        self.watcher.prime()
+        gid = self.ops.create_group_chat("Team", self.ana, [self.bia, self.caio])
+        chats = self._pass("chats")
+        self.assertTrue(chats)
+        self.assertTrue(all(e[1] == {} and e[3] is None for e in chats))
+        self.assertEqual({u for e in chats for u in e[2]}, {self.ana, self.bia, self.caio})
+
+        members = sorted([self.ana, self.bia, self.caio])
+        self.ops.set_typing(gid, self.ana)
+        typing = self._pass("typing")
+        self.assertEqual(len(typing), 1)
+        self.assertEqual(typing[0][1], {"conversation_id": gid, "names": ["Ana"]})
+        self.assertEqual(sorted(typing[0][2]), members)
+        self.assertEqual(self._pass(), [])
+        self.ops.set_typing(gid, self.caio)
+        self.assertEqual(self._pass("typing")[0][1]["names"], ["Ana", "Caio"])
+        self.ops.set_typing(gid, self.ana, False)
+        self.ops.set_typing(gid, self.caio, False)
+        typing = self._pass("typing")
+        self.assertEqual(typing[0][1], {"conversation_id": gid, "names": []})
+
+        # (a stale typing row ages out without any write)
+        self.ops.set_typing(gid, self.bia)
+        self.assertEqual(self._pass("typing")[0][1]["names"], ["Bia"])
+        old = (datetime.now(timezone.utc) - timedelta(seconds=live.TYPING_WINDOW_S + 5)).isoformat(timespec="seconds")
+        with self.db.connect() as con:
+            con.execute("UPDATE typing_presence SET updated_at=?", (old,))
+        self.assertEqual(self._pass("typing")[0][1]["names"], [])
+
+        mid = self.ops.send_message(gid, self.ana, "hi")
+        self._pass()
+        self.ops.toggle_reaction(mid, self.bia, REACTIONS[0])
+        reactions = self._pass("reactions")
+        self.assertEqual(len(reactions), 1)
+        self.assertEqual(reactions[0][1], {"conversation_id": gid})
+        self.assertEqual(sorted(reactions[0][2]), members)
+        self.assertEqual(self._pass(), [])
+        self.ops.toggle_reaction(mid, self.bia, REACTIONS[0])      # (taken back: the last one)
+        self.assertEqual(len(self._pass("reactions")), 1)
+
+        self.ops.leave_conversation(gid, self.caio)                # (caio's only chat)
+        chats = self._pass("chats")
+        self.assertEqual({u for e in chats for u in e[2]}, {self.caio})
+
+
+class RunTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.db = LSHDatabase(Path(self.folder.name) / "x.sqlite3")
+        self.ana, self.bia, _caio = _make_users(self.db)
+        self.bus = EventBus()
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    async def test_run_survives_database_errors(self):
+        calls = []
+        event = ("chats", {}, [self.ana], None)
+
+        def flaky():
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("database down")
+            return [event] if len(calls) == 2 else []
+
+        async def three_ticks():
+            while len(calls) < 3:
+                await asyncio.sleep(0.01)
+
+        with mock.patch.object(live, "POLL_S", 0.01), self.assertLogs("lsh.mobile.live", "ERROR") as logs:
+            watcher = live.GameWatcher(G, self.db, self.bus)
+            watcher.poll_once = flaky
+            task = asyncio.create_task(watcher.run())
+            await asyncio.wait_for(three_ticks(), 5)
+            self.assertFalse(task.done())
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertIn("database down", "\n".join(logs.output))
+        self.assertEqual([e["type"] for e in self.bus.since(G, 0, self.ana)], ["chats"])
+
+
+def _free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class FakeWatcher:
+    made: list = []
+
+    def __init__(self, game_id, db, bus, interval=None):
+        self.game_id, self.db, self.bus = game_id, db, bus
+        self.started, self.cancelled = threading.Event(), threading.Event()
+        FakeWatcher.made.append(self)
+
+    async def run(self):
+        self.started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            self.cancelled.set()
+
+
+class RunnerWiringTests(unittest.TestCase):
+    """The service keeps one watcher per ready game and cancels it when the game goes away."""
+
+    def setUp(self):
+        from mobile import config, runner
+        self.config, self.runner = config, runner
+        self.folder = tempfile.TemporaryDirectory()
+        self.tmp = Path(self.folder.name)
+        self.port = _free_port()
+        self.config.save_config(self.config.MobileConfig(port=self.port, mode="local", games=["x"]))
+        (self.config.mobile_folder() / "service.stop").unlink(missing_ok=True)
+        self.stop = threading.Event()
+        self.thread = None
+        self.result = []
+        FakeWatcher.made = []
+        for patcher in (mock.patch.object(self.config, "set_start_with_windows"),
+                        mock.patch.object(self.runner.live, "GameWatcher", FakeWatcher)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        self.stop.set()
+        if self.thread is not None:
+            self.thread.join(15)
+        self.folder.cleanup()
+
+    def _start(self, opener, retry_every=10.0):
+        patcher = mock.patch.object(self.runner, "open_game", opener)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.thread = threading.Thread(
+            target=lambda: self.result.append(self.runner.run_mobile_service("t", self.stop, retry_every)))
+        self.thread.start()
+
+    @staticmethod
+    def _until(check, timeout=10):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if check():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def test_watcher_follows_the_game(self):
+        from mobile import control
+        db = LSHDatabase(self.tmp / "x.sqlite3")
+        self._start(lambda entry_id: server.GameBinding("x", "Test", "lsh", db, "ready"))
+        self.assertTrue(self._until(lambda: FakeWatcher.made and FakeWatcher.made[0].started.is_set()))
+        first = FakeWatcher.made[0]
+        self.assertEqual((first.game_id, first.db), ("x", db))
+        self.config.save_config(self.config.MobileConfig(port=self.port, mode="local", games=[]))
+        self.assertTrue(self._until(control.reload))
+        self.assertTrue(first.cancelled.wait(10))
+        self.assertEqual(len(FakeWatcher.made), 1)
+        self.stop.set()
+        self.thread.join(15)
+        self.assertEqual(self.result, [0])
+
+    def test_watcher_starts_when_offline_game_recovers_and_stops_with_service(self):
+        calls = []
+        db = LSHDatabase(self.tmp / "y.sqlite3")
+
+        def opener(entry_id):
+            calls.append(entry_id)
+            if len(calls) <= 2:
+                return server.GameBinding("x", "Test", "lsh", None, "offline")
+            return server.GameBinding("x", "Test", "lsh", db, "ready")
+        self._start(opener, retry_every=0.1)
+        self.assertTrue(self._until(lambda: len(calls) >= 2))
+        self.assertTrue(self._until(lambda: FakeWatcher.made and FakeWatcher.made[0].started.is_set()))
+        self.assertGreaterEqual(len(calls), 3)
+        time.sleep(0.5)                                     # (retries stop: still one watcher)
+        self.assertEqual(len(FakeWatcher.made), 1)
+        self.stop.set()
+        self.thread.join(15)
+        self.assertEqual(self.result, [0])
+        self.assertTrue(FakeWatcher.made[0].cancelled.is_set())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
