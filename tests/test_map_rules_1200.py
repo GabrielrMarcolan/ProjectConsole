@@ -13,6 +13,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
+sys.path.insert(0, str(ROOT / "tests"))
 
 import map_rules  # noqa: E402
 from database import LSHDatabase  # noqa: E402
@@ -73,6 +74,94 @@ class MapActionTests(unittest.TestCase):
         first = self.ops.map_actions(self.alice)
         first[0]["label"] = "changed"
         self.assertEqual(self.ops.map_actions(self.alice)[0]["label"], PC_ACTIONS[0][0])
+
+
+class ActionCostTests(unittest.TestCase):
+    """Fix round 1: CONQUER / DEFEND / EXTRACT show what they really charge."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = LSHDatabase(Path(self.tmp.name) / "costs.sqlite3")
+        self.ops = OperationService(self.db)
+        self.alice = self.db.create_user("alice", "Alice", "secure-password-456",
+                                         rank="AGENTE", role="AGENT", clearance=2)
+        self.gm = self.db.create_user("gm", "Game Master", "secure-password-123",
+                                      rank="AGENTE", role="ADMIN", clearance=5)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _set(self, **values):
+        self.ops.save_settings(values, self.gm)
+
+    def test_default_settings_keep_todays_labels(self):
+        self.assertEqual([(a["label"], a["code"], a["cost"]) for a in self.ops.map_actions(self.alice)],
+                         PC_ACTIONS)
+        self.assertEqual([(a["label"], a["code"], a["cost"]) for a in map_rules.map_actions_for(False)],
+                         PC_ACTIONS)
+
+    def test_costs_and_labels_follow_the_settings(self):
+        self._set(conquer_cost=3, defend_cost=2, extraction_cost=0)
+        actions = {a["code"]: a for a in self.ops.map_actions(self.alice)}
+        self.assertEqual((actions["conquer"]["cost"], actions["conquer"]["label"]), (3, "CONQUER // 3 BP"))
+        self.assertEqual((actions["defend"]["cost"], actions["defend"]["label"]), (2, "DEFEND // 2 BP"))
+        self.assertEqual((actions["extract"]["cost"], actions["extract"]["label"]), (0, "EXTRACT // free"))
+        # The fixed ones do not move.
+        self.assertEqual(actions["manual_recon"]["label"], "MANUAL RECON // 1 BP")
+        self.assertEqual(actions["recon_enemy"]["label"], "RECON ENEMY ORG // 1 BP total")
+        self.assertEqual(actions["complete_mission"]["label"], "COMPLETE MISSION // free")
+        self.assertEqual(map_rules.COST_SETTINGS, {"conquer": "conquer_cost", "defend": "defend_cost",
+                                                   "extract": "extraction_cost"})
+
+    def test_label_cost_is_what_the_action_charges(self):
+        self._set(conquer_cost=3)
+        conquer = next(a for a in self.ops.map_actions(self.alice) if a["code"] == "conquer")
+        with self.db.connect() as con:
+            charged = self.ops._settings(con)["conquer_cost"]
+        self.assertEqual(conquer["cost"], charged)
+
+
+class PcComboTests(unittest.TestCase):
+    """The PC combo shows the same list, refreshed with the map."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.application = QApplication.instance() or QApplication([])
+
+    def test_combo_takes_the_loaded_costs_and_keeps_the_selection(self):
+        from PySide6.QtCore import Qt
+        from qt_app import MainWindow
+        from test_qt_app import _Auth
+        window = MainWindow(_Auth())
+        try:
+            self.assertEqual([window.map_action.itemText(i) for i in range(7)],
+                             [label for label, _c, _n in PC_ACTIONS])
+            window.map_action.setCurrentIndex(4)
+            ops = window.operations
+            player_list = map_rules.map_actions_for(False, {"conquer_cost": 3})
+            with patch.object(ops, "map_actions", return_value=player_list) as loaded, \
+                    patch.object(ops, "active_operation", return_value=None), \
+                    patch.object(ops, "list_plots", return_value=[]), \
+                    patch.object(ops, "npc_point_balances", return_value=[]), \
+                    patch.object(ops, "point_balances", return_value=[]), \
+                    patch.object(ops, "online_user_ids", return_value=set()), \
+                    patch.object(window, "_load_map_image", return_value=None), \
+                    patch.object(window, "_show_map_image"):
+                window.refresh_map()
+                operation, success, _failure = window.auth.requests[-1]
+                success(operation())
+            loaded.assert_called_once_with(1)
+            self.assertEqual(window.map_action.count(), 7)
+            self.assertEqual(window.map_action.itemText(4), "CONQUER // 3 BP")
+            self.assertEqual(window.map_action.currentIndex(), 4)
+            self.assertFalse(window.map_action.model().item(3).isEnabled())
+            self.assertEqual(window.map_action.itemData(3, Qt.ItemDataRole.ToolTipRole), ADMIN_ONLY)
+            window._apply_map_actions(map_rules.map_actions_for(True))
+            self.assertTrue(window.map_action.model().item(3).isEnabled())
+            self.assertEqual(window.map_action.itemText(4), "CONQUER // 1 BP")
+        finally:
+            window.close()
 
 
 class ReasonTextTests(unittest.TestCase):

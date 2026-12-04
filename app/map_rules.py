@@ -21,27 +21,39 @@ MANUAL_RECON_REASONS = {
 
 COMPLETE_MISSION_REASON = "Mission completion is reserved for administrators/DMs."
 
-# (label, code, cost in BP as the label shows it), in the PC's ACTION order.
+# (name, code, fixed cost in BP, label suffix), in the PC's ACTION order.
+# The faction recons cost 1 BP for the whole attending group ("total").
 MAP_ACTIONS = (
-    ("MANUAL RECON // 1 BP", "manual_recon", 1),
-    ("RECON GOVERNMENT // 1 BP total", "recon_government", 1),
-    ("RECON ENEMY ORG // 1 BP total", "recon_enemy", 1),
-    ("COMPLETE MISSION // free", "complete_mission", 0),
-    ("CONQUER // 1 BP", "conquer", 1),
-    ("DEFEND // 1 BP", "defend", 1),
-    ("EXTRACT // 1 BP", "extract", 1),
+    ("MANUAL RECON", "manual_recon", 1, ""),
+    ("RECON GOVERNMENT", "recon_government", 1, " total"),
+    ("RECON ENEMY ORG", "recon_enemy", 1, " total"),
+    ("COMPLETE MISSION", "complete_mission", 0, ""),
+    ("CONQUER", "conquer", 1, ""),
+    ("DEFEND", "defend", 1, ""),
+    ("EXTRACT", "extract", 1, ""),
 )
+# Actions whose cost the GM sets (operation_settings key): what they charge.
+COST_SETTINGS = {"conquer": "conquer_cost", "defend": "defend_cost", "extract": "extraction_cost"}
 ADMIN_ONLY_ACTIONS = {"complete_mission": COMPLETE_MISSION_REASON}
 
 
-def map_actions_for(admin):
+def _cost_text(cost, suffix):
+    return "free" if cost == 0 else f"{cost} BP{suffix}"
+
+
+def map_actions_for(admin, costs=None):
     """The map ACTION list for an administrator (admin=True) or a player:
     [{"code","label","cost","enabled","reason"}]; reason says why an entry
-    is disabled (None when enabled)."""
+    is disabled (None when enabled). costs = the operation settings
+    (conquer_cost, defend_cost, extraction_cost; a missing one counts as the
+    default 1 BP): the label shows what the action really charges."""
+    costs = costs or {}
     actions = []
-    for label, code, cost in MAP_ACTIONS:
+    for name, code, cost, suffix in MAP_ACTIONS:
+        if code in COST_SETTINGS:
+            cost = int(costs.get(COST_SETTINGS[code], cost))
         reason = None if admin else ADMIN_ONLY_ACTIONS.get(code)
-        actions.append({"code": code, "label": label, "cost": cost,
+        actions.append({"code": code, "label": f"{name} // {_cost_text(cost, suffix)}", "cost": cost,
                         "enabled": reason is None, "reason": reason})
     return actions
 

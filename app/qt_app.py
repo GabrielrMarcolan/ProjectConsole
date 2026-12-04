@@ -4153,12 +4153,12 @@ class MainWindow(QMainWindow):
         controls = QHBoxLayout()
         controls.addWidget(QLabel("ACTION"))
         self.map_action = QComboBox()
-        # 12.x phones: the list and its admin-only entry are map_rules' (shared with phones).
-        for index, entry in enumerate(map_actions_for(is_admin_role(self.user["role"]))):
+        # 12.x phones: the list and its admin-only entry are map_rules' (shared with
+        # phones). Default costs here; refresh_map loads the real ones from the DB.
+        default_actions = map_actions_for(is_admin_role(self.user["role"]))
+        for entry in default_actions:
             self.map_action.addItem(entry["label"], entry["code"])
-            if not entry["enabled"]:
-                self.map_action.model().item(index).setEnabled(False)
-                self.map_action.setItemData(index, entry["reason"], Qt.ItemDataRole.ToolTipRole)
+        self._apply_map_actions(default_actions)
         controls.addWidget(self.map_action, 1)
         self.map_npc = QComboBox()
         self.map_npc.addItem("PLAYER BP", None)
@@ -12606,9 +12606,11 @@ class MainWindow(QMainWindow):
         view_as_player = admin and getattr(self, "_view_as_player", False)
         shown_image = getattr(self, "_map_image_stamp", None)
         image = []
+        actions = []
 
         def load():
             image.append(self._load_map_image(shown_image))     # (same request: no extra round trip)
+            actions.append(self.operations.map_actions(user_id))  # costs follow the GM's settings
             active = (
                 self.operations.active_operation() if admin
                 else self.operations.active_operation(user_id)
@@ -12629,6 +12631,8 @@ class MainWindow(QMainWindow):
         def show(result):
             if image:
                 self._show_map_image(image[-1])
+            if actions:
+                self._apply_map_actions(actions[-1])
             self._show_map_plots(result)
 
         if quiet and self._poll_lane():
@@ -12638,6 +12642,16 @@ class MainWindow(QMainWindow):
             return self._poll_latest("map-plots", load, show, "LOADING PLOTS",
                                      stale=lambda: getattr(self, "_user_actions", 0))
         return self._run(load, show, "LOADING PLOTS", quiet=quiet)
+
+    def _apply_map_actions(self, actions):
+        """Labels (with the real BP costs) and the disabled entries of the ACTION
+        combo from map_actions(); the selection stays where it was."""
+        for index, entry in enumerate(actions or ()):
+            if index >= self.map_action.count() or self.map_action.itemData(index) != entry["code"]:
+                continue
+            self.map_action.setItemText(index, entry["label"])
+            self.map_action.model().item(index).setEnabled(bool(entry["enabled"]))
+            self.map_action.setItemData(index, entry["reason"], Qt.ItemDataRole.ToolTipRole)
 
     def _toggle_view_as_player(self, enabled):
         self._view_as_player = bool(enabled)

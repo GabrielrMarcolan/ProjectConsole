@@ -11,14 +11,16 @@ from datetime import datetime, timezone, timedelta
 if __package__:
     from . import systems
     from .arsenal_icons import icon_for
-    from .map_rules import MANUAL_RECON_REASONS, announce_capture, map_actions_for
+    from .map_rules import MANUAL_RECON_REASONS, map_actions_for
+    from .map_rules import announce_capture as _post_capture
     from .database import is_admin_role
     from .battle import BattleService
     from .research import advance_research
 else:
     import systems
     from arsenal_icons import icon_for
-    from map_rules import MANUAL_RECON_REASONS, announce_capture, map_actions_for
+    from map_rules import MANUAL_RECON_REASONS, map_actions_for
+    from map_rules import announce_capture as _post_capture
     from database import is_admin_role
     from battle import BattleService
     from research import advance_research
@@ -3273,10 +3275,12 @@ class OperationService:
         """The map ACTION list this person sees (the PC combo, for phones too):
         [{"code","label","cost","enabled","reason"}]. COMPLETE MISSION is
         disabled, with the PC's tooltip as reason, unless the person is an
-        active administrator."""
+        active administrator. CONQUER / DEFEND / EXTRACT cost (and say in
+        their label) what the GM's settings charge."""
         with self.db.connect() as con:
             user = con.execute("SELECT role, active FROM users WHERE id=?", (int(user_id),)).fetchone()
-        return map_actions_for(bool(user and user["active"] and is_admin_role(user["role"])))
+            settings = self._settings(con)
+        return map_actions_for(bool(user and user["active"] and is_admin_role(user["role"])), settings)
 
     def announce_capture(self, result, plot_before, actor_id=None, on_error=None):
         """After a CONQUER: post the capture to Discord when LSH gained the
@@ -3287,7 +3291,7 @@ class OperationService:
         if not isinstance(result, dict) or not result.get("success"):
             return False
         plot_before = plot_before or {}
-        return announce_capture(
+        return _post_capture(
             result.get("name") or plot_before.get("name"),
             plot_before.get("actual_owner") or plot_before.get("owner"), "LSH",
             result.get("plot_id") or plot_before.get("id"), on_error=on_error,
