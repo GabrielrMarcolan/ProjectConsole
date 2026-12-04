@@ -11335,19 +11335,21 @@ class MainWindow(QMainWindow):
         user_id = int(self.user["id"])
         # The GM also sees deactivated items so they can be edited back on.
         include_inactive = is_admin_role(self.user["role"])
-        self._run(
-            lambda: (
+
+        def load():
+            # 12.x: why an item is locked / over budget comes from the logic (the phone shows the same).
+            offer = self.operations.arsenal_offer(user_id, include_inactive=include_inactive)
+            return (
                 self.operations.economy_balances(user_id),
-                self.operations.arsenal_items(include_inactive=include_inactive),
+                offer,
                 self.operations.user_loadout(user_id),
                 self.operations.standard_loadout(user_id),
-                self.operations.arsenal_tier_grade_requirements(),
+                offer["tier_grades"],
                 self.operations.arsenal_limits_for(user_id),
                 self._own_fichas(user_id),
-            ),
-            self._show_resources,
-            "LOADING RESOURCES",
-        )
+            )
+
+        self._run(load, self._show_resources, "LOADING RESOURCES")
 
     def _own_fichas(self, user_id):
         """The viewer's own fichas (★ first), for BUY FOR."""
@@ -11363,7 +11365,7 @@ class MainWindow(QMainWindow):
         return " · ".join(parts) or "FREE"
 
     def _show_resources(self, result):
-        balance, items, loadout, preset = result[:4]
+        balance, offer, loadout, preset = result[:4]
         balance = _plain(balance)
         tier_grades = result[4] if len(result) > 4 else {}
         limits = result[5] if len(result) > 5 else {"caps": {}, "used": {}}
@@ -11378,44 +11380,32 @@ class MainWindow(QMainWindow):
         self._rows["arsenal"] = None
         self.arsenal_list.clear()
         admin = is_admin_role(self.user["role"])
+        if not isinstance(offer, dict):
+            # (plain arsenal rows, e.g. from a test: the logic still decides the locks)
+            offer = self.operations.arsenal_offer_for(
+                offer, own_grade, have_r, have_d, tier_grades, limits["caps"], limits["used"], admin)
         self._arsenal_records = {}
-        for row in items:
-            item = _plain(row)
+        for item in offer["items"]:
             item_id = int(item["id"])
             self._arsenal_records[item_id] = item
             category = str(item.get("category") or "UTILIDADES").upper()
             active = bool(item.get("active", True))
             tier = int(item.get("tier") or 1)
-            required = (
-                self.operations.required_grade_for(item, tier_grades) if tier_grades
-                else str(item.get("required_grade") or "RECRUTA").upper()
-            )
-            # Items you can't get right now stay listed but dimmed, with why.
-            # (10.24: money doesn't lock an item: the cart is free; BUY checks the total.)
-            locked = ""
-            if active and not admin:
-                tier_full = self.operations.tier_limit_reason(
-                    item.get("tier"), own_grade, limits["caps"], limits["used"]
-                )
-                if self.operations._grade_index(own_grade) < self.operations._grade_index(required):
-                    locked = f"NEEDS GRADE {required}"
-                elif tier_full:
-                    locked = tier_full
+            # Items you can't get right now stay listed but dimmed, with why
+            # (arsenal_offer: 10.24 money doesn't lock an item, the cart is free; BUY checks the total).
+            required, locked = item["required_grade"], item["locked"]
             durability = int(item.get("durability_ops") or 0)
             uses = int(item.get("uses") or 0)
-            cap = limits["caps"].get(tier)
             details = "  ·  ".join([
                 f"{category}",
                 f"GRADE {required}",
                 f"LASTS {durability} OPERATION{'S' if durability != 1 else ''}" if durability else "PERMANENT",
                 *([f"{uses} USE{'S' if uses != 1 else ''}"] if uses else []),
-                *([f"YOU HAVE {limits['used'].get(tier, 0)}/{cap} OF TIER {ROMAN.get(tier, tier)}"]
-                  if cap is not None and not admin else []),
+                *([f"YOU HAVE {item['tier_used']}/{item['tier_cap']} OF TIER {ROMAN.get(tier, tier)}"]
+                  if item["tier_cap"] is not None else []),
                 *([] if active else ["INACTIVE"]),
                 *([f"LOCKED: {locked}"] if locked else []),
-                *(["MORE THAN YOU HAVE"] if not locked and not admin and (
-                    int(item.get("resource_cost") or 0) > have_r or int(item.get("data_cost") or 0) > have_d)
-                  else []),
+                *(["MORE THAN YOU HAVE"] if item["over_budget"] else []),
             ])
             effect = ""
             if item.get("item_kind"):

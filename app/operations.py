@@ -575,6 +575,60 @@ class OperationService:
             return f"{grade} CAN'T HOLD RAMIFICAÇÃO {_ROMAN.get(tier, tier)} ITEMS"
         return f"RAMIFICAÇÃO {_ROMAN.get(tier, tier)} FULL ({held}/{cap} FOR {grade})"
 
+    def arsenal_offer(self, user_id, include_inactive=False):
+        """12.x phones: the ARSENAL as ``user_id`` sees it (the PC RESOURCES
+        page and the phone show this): {'grade', 'resources', 'data',
+        'items': [item + 'required_grade', 'locked' ('' = free, else why),
+        'over_budget' ("MORE THAN YOU HAVE"), 'tier_used', 'tier_cap' (None =
+        no limit shown)], 'tier_grades': {tier: grade}}. An admin (role read
+        here) sees nothing locked or over budget."""
+        with self.db.connect() as con:
+            user = con.execute("SELECT role FROM users WHERE id=?", (int(user_id),)).fetchone()
+        if not user:
+            raise ValueError("The operator is unavailable.")
+        balance = self.economy_balances(user_id)
+        limits = self.arsenal_limits_for(user_id)
+        return self.arsenal_offer_for(
+            self.arsenal_items(include_inactive=include_inactive), balance["credit_grade"],
+            balance["resources_balance"], balance["data_balance"], self.arsenal_tier_grade_requirements(),
+            limits["caps"], limits["used"], is_admin_role(user["role"]),
+        )
+
+    def arsenal_offer_for(self, items, grade, resources, data, tier_grades, caps, used, admin):
+        """``arsenal_offer`` from already-loaded pieces (no database):
+        the grade needed, why an item is locked (grade first, then the tier
+        limit; inactive items never), and "MORE THAN YOU HAVE" (not locked
+        and a cost above the balance: money doesn't lock, the cart is free)."""
+        grade = str(grade or "RECRUTA").upper()
+        resources, data = int(resources or 0), int(data or 0)
+        caps, used = caps or {}, used or {}
+        offered = []
+        for row in items:
+            item = dict(row)
+            tier = int(item.get("tier") or 1)
+            required = (
+                self.required_grade_for(item, tier_grades) if tier_grades
+                else str(item.get("required_grade") or "RECRUTA").upper()
+            )
+            locked = ""
+            if bool(item.get("active", True)) and not admin:
+                tier_full = self.tier_limit_reason(item.get("tier"), grade, caps, used)
+                if self._grade_index(grade) < self._grade_index(required):
+                    locked = f"NEEDS GRADE {required}"
+                elif tier_full:
+                    locked = tier_full
+            cap = None if admin else caps.get(tier)
+            over_budget = not locked and not admin and (
+                int(item.get("resource_cost") or 0) > resources or int(item.get("data_cost") or 0) > data)
+            item.update(
+                required_grade=required, locked=locked, over_budget=bool(over_budget),
+                tier_used=None if cap is None else int(used.get(tier, 0)),
+                tier_cap=None if cap is None else int(cap),
+            )
+            offered.append(item)
+        return {"grade": grade, "resources": resources, "data": data, "items": offered,
+                "tier_grades": dict(tier_grades or {})}
+
     def user_loadout(self, user_id):
         """10.24: the CART (the loadout being put together: free until BUY)."""
         with self.db.connect() as con:
