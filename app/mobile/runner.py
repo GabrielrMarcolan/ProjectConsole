@@ -12,8 +12,8 @@ import threading
 import time
 
 try:
-    from .. import db_guard, db_registry, hosting, process_env
-    from . import config
+    from .. import db_guard, db_registry, hosting, process_env, systems
+    from . import PHONE_SYSTEMS, config
     from .events import EventBus
     from .server import GameBinding, make_app
     from .sessions import default_store
@@ -22,7 +22,8 @@ except ImportError:
     import db_registry
     import hosting
     import process_env
-    from mobile import config
+    import systems
+    from mobile import PHONE_SYSTEMS, config
     from mobile.events import EventBus
     from mobile.server import GameBinding, make_app
     from mobile.sessions import default_store
@@ -31,6 +32,13 @@ log = logging.getLogger("lsh.mobile.runner")
 
 
 # ------------------------------------------------------------ opening games
+def phone_supports(info) -> bool:
+    """Whether the phone app has screens for this game's system (an unknown or missing
+    system is Motus Ultimatum, like ``systems.system_of``)."""
+    key = info.get("system") if isinstance(info, dict) else None
+    return (systems.get_system(key) or systems.DEFAULT).key in PHONE_SYSTEMS
+
+
 def open_game(entry_id: str) -> GameBinding:
     """The binding for a saved game; its state says whether phones may use it."""
     entry = db_registry.get_entry(entry_id)
@@ -48,7 +56,7 @@ def open_game(entry_id: str) -> GameBinding:
         info = db.instance_info() or {}
         name = info.get("name") or name
         system = info.get("system") or system
-        if refusal:
+        if refusal or not phone_supports(info):
             _close_db(db)
             return GameBinding(entry_id, name, system, None, "system_unsupported")
         return GameBinding(entry_id, name, system, db, "ready")

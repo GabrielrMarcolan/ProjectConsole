@@ -534,6 +534,29 @@ class PeerTests(unittest.TestCase):
         self.assertFalse(server.peer_allowed("8.8.8.8", ["garbage"]))
 
 
+class AllowedNetworksTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_vpn_logs_one_line_and_keeps_the_list(self):
+        answers = [["100.64.0.0/10"], ValueError("The network adapter 'Tailscale' was not found."),
+                   ValueError("The network adapter 'Tailscale' was not found."), ["10.0.0.0/8"]]
+
+        def compute():
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        networks = server.AllowedNetworks(compute)
+        with self.assertLogs("lsh.mobile.server", "INFO") as logs:
+            for _ in range(4):
+                await networks.refresh()
+                if len(answers) == 1:
+                    self.assertEqual(networks.current(), ["100.64.0.0/10"])
+        self.assertEqual(networks.current(), ["10.0.0.0/8"])
+        warnings = [line for line in logs.output if line.startswith("WARNING")]
+        self.assertEqual(len(warnings), 1)                 # (not one per refresh)
+        self.assertNotIn("Traceback", "\n".join(logs.output))
+        self.assertTrue(any("can be read again" in line for line in logs.output))
+
+
 def _free_port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -751,6 +774,38 @@ class RunnerTests(unittest.TestCase):
         ready = FakeDb()
         binding = run(ready)
         self.assertEqual((binding.state, ready.closed), ("ready", 0))
+
+    def test_open_game_refuses_systems_the_phone_lacks(self):
+        """A D&D game opens fine on a dev PC, but the phone app only has Motus Ultimatum
+        screens: phones are told the system isn't on the phone yet (spec section 2)."""
+        class FakeDb:
+            closed = 0
+
+            def __init__(self, system):
+                self.system = system
+
+            def close(self):
+                self.closed += 1
+
+            def instance_info(self):
+                return {"name": "N", "system": self.system}
+        reg, guard = self.runner.db_registry, self.runner.db_guard
+
+        def run(db):
+            entry = {"id": "x", "name": "Mine", "system": db.system}
+            with mock.patch.object(reg, "get_entry", return_value=entry), \
+                    mock.patch.object(reg, "entry_database", return_value=db), \
+                    mock.patch.object(guard, "foreign_database", return_value=False), \
+                    mock.patch.object(guard, "system_refusal", return_value=None):
+                return self.runner.open_game("x")
+        dnd = FakeDb("dnd5e")
+        binding = run(dnd)
+        self.assertEqual((binding.state, binding.system, binding.db, dnd.closed),
+                         ("system_unsupported", "dnd5e", None, 1))
+        motus = FakeDb("motus")
+        self.assertEqual(run(motus).state, "ready")
+        old = FakeDb(None)                         # (before 11.0.0 every game was Motus)
+        self.assertEqual(run(old).state, "ready")
 
     def test_service_closes_databases_at_shutdown(self):
         class FakeDb:

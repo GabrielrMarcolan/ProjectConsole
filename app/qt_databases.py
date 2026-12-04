@@ -263,7 +263,8 @@ class InviteDialog(QDialog):
         info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(info)
         if firewall_text:
-            note = QLabel("Windows didn't let LSH open the firewall (the administrator prompt was refused). "
+            note = QLabel("Windows didn't let LSH open the firewall (the administrator prompt was refused, "
+                          "or the firewall rule failed). "
                           "Players on other PCs can't connect until these lines run in an administrator "
                           "terminal:")
             note.setWordWrap(True)
@@ -695,7 +696,8 @@ class DatabasePicker(QDialog):
         host.clicked.connect(self._host)
         more.addWidget(host)
         self.phones_button = QPushButton("PHONES...")
-        self.phones_button.setToolTip("Let phones join the chosen game, and see their invite.")
+        self.phones_button.setToolTip("Let phones join the chosen game, and see their invite "
+                                      "(choose a saved game in the list first).")
         self.phones_button.clicked.connect(self._phones)
         more.addWidget(self.phones_button)
         if channel.is_dev():

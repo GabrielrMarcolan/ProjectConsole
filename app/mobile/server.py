@@ -245,6 +245,7 @@ class AllowedNetworks:
     def __init__(self, compute: Callable[[], list[str]]):
         self._compute = compute
         self._cidrs: list[str] = list(LOOPBACK)
+        self._problem: str | None = None
 
     def current(self) -> list[str]:
         return self._cidrs
@@ -252,8 +253,20 @@ class AllowedNetworks:
     async def refresh(self) -> None:
         try:
             self._cidrs = list(await asyncio.to_thread(self._compute) or ())
+        except ValueError as exc:
+            # An expected state (the VPN adapter is gone while Tailscale reconnects): one
+            # warning line when it starts, not a traceback every CIDR_REFRESH_S.
+            if str(exc) != self._problem:
+                log.warning("phone service: could not read the allowed networks (keeping the last list): %s", exc)
+            self._problem = str(exc)
+            return
         except Exception:
             log.exception("phone service: could not read the allowed networks (keeping the last list)")
+            self._problem = None
+            return
+        if self._problem is not None:
+            log.info("phone service: the allowed networks can be read again")
+        self._problem = None
 
 
 NETWORKS_KEY = web.AppKey("lsh_networks", AllowedNetworks)

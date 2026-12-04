@@ -467,6 +467,23 @@ class PhonesDialogTests(unittest.TestCase):
         self.assertEqual((got.game_id, got.port, got.hosts, got.name, got.system),
                          (self.entry["id"], 5470, ("100.101.102.103",), "Mesa", "motus"))
 
+    def test_dialog_says_when_phones_lack_the_system(self):
+        from unittest.mock import patch
+        import db_registry
+        import hosting
+        import qt_phones
+        import mobile.config as mc
+        dnd = db_registry.save_entry({"name": "Masmorra", "system": "dnd5e", "host": "127.0.0.1", "port": 5432,
+                                      "database": "lsh_dnd", "username": "u", "kind": "hosted"}, "pw")
+        with patch.object(hosting, "list_adapters", return_value=[]), \
+                patch.object(mc, "start_with_windows", return_value=False):
+            motus = qt_phones.PhonesDialog(self.entry["id"])
+            self.assertTrue(motus.system_note.isHidden())
+            dialog = qt_phones.PhonesDialog(dnd["id"])
+            self.assertFalse(dialog.system_note.isHidden())
+            self.assertIn("only Motus Ultimatum", dialog.system_note.text())
+            self.assertTrue(dialog.autostart.toolTip())
+
     def test_dialog_builds_offscreen(self):
         from unittest.mock import patch
         import hosting

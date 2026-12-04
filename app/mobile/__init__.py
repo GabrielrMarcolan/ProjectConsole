@@ -7,3 +7,6 @@ except ImportError:
 API_LEVEL = 1
 MIN_API = 1
 SERVICE_PORT = 5470 if channel.is_dev() else 5460
+# The game systems the phone app has screens for (spec section 2: no D&D 5e on the phone while
+# it is a work in progress on the PC). Any other game is "system_unsupported" for phones.
+PHONE_SYSTEMS = ("motus",)

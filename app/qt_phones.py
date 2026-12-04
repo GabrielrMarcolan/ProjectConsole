@@ -18,13 +18,14 @@ from PySide6.QtWidgets import (
 )
 
 try:
-    from . import db_guard, db_registry, hosting
+    from . import db_guard, db_registry, hosting, systems
     from .mobile import config, control, runner, sessions
     from .mobile.phone_invite import PhoneInvite, encode_phone_invite
 except ImportError:
     import db_guard
     import db_registry
     import hosting
+    import systems
     from mobile import config, control, runner, sessions
     from mobile.phone_invite import PhoneInvite, encode_phone_invite
 
@@ -101,6 +102,15 @@ class PhonesDialog(QDialog):
         layout.addWidget(QLabel(f"THIS GAME // {db_registry.label(self.entry)}"))
         self.allow = QCheckBox("ALLOW PHONES TO JOIN THIS GAME")
         layout.addWidget(self.allow)
+        system = str(self.entry.get("system") or "motus")
+        self.system_note = QLabel("")
+        self.system_note.setObjectName("status")
+        self.system_note.setWordWrap(True)
+        if not runner.phone_supports({"system": system}):
+            self.system_note.setText(f"The phone app can't play {systems.label(system)} games yet "
+                                     "(only Motus Ultimatum): phones will be told so.")
+        self.system_note.setVisible(bool(self.system_note.text()))
+        layout.addWidget(self.system_note)
         self.invite_box = QWidget()
         box = QVBoxLayout(self.invite_box)
         box.setContentsMargins(0, 0, 0, 0)
@@ -158,6 +168,8 @@ class PhonesDialog(QDialog):
         reach.addWidget(self.port)
         layout.addLayout(reach)
         self.autostart = QCheckBox("START WITH WINDOWS")
+        self.autostart.setToolTip("Start the phone service when Windows starts, so phones can reach "
+                                  "the games without anyone opening LSH on this PC.")
         layout.addWidget(self.autostart)
         self.status = QLabel("")
         self.status.setObjectName("status")
@@ -317,7 +329,8 @@ class PhonesDialog(QDialog):
         if result["note"]:
             parts.append(f"{result['note']} The firewall was not changed.")
         if not result["firewall"]:
-            parts.append("Windows didn't let LSH open the firewall (the administrator prompt was refused): "
+            parts.append("Windows didn't let LSH open the firewall (the administrator prompt was refused, "
+                         "or the firewall rule failed): "
                          "phones on other devices can't connect until these lines run in an administrator terminal.")
         parts.append("The phone service is running." if result["service"] else "The phone service could not be started.")
         if result["service"] and not result["reload"]:
