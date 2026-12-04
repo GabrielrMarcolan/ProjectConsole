@@ -78,13 +78,13 @@ def add_resource_routes(app: web.Application, games: dict) -> None:
 
         def load():
             offer = ops.arsenal_offer(uid, include_inactive=include_inactive)
-            cart = [dict(row) for row in ops.user_loadout(uid)]
+            # line prices, TOTAL and NOT ENOUGH (short: BUY off) as the RESOURCES page shows them
+            summary = ops.cart_summary(ops.user_loadout(uid), offer["resources"], offer["data"])
             standard = [dict(row) for row in ops.standard_loadout(uid)]
-            cart_r, cart_d = ops.cart_total(cart)
             std_r, std_d = ops.cart_total(standard)
             return jsonable({
-                "offer": offer, "cart": cart, "cart_total": {"resources": cart_r, "data": cart_d},
-                "standard": standard, "standard_total": {"resources": std_r, "data": std_d},
+                "offer": offer, "cart": summary["rows"], "cart_total": summary["total"],
+                "cart_short": summary["short"], "standard": standard, "standard_total": {"resources": std_r, "data": std_d},
                 "limits": ops.arsenal_limits_for(uid), "fichas": own_fichas()})
         return web.json_response(await logic(load))
 
@@ -185,7 +185,12 @@ def add_resource_routes(app: web.Application, games: dict) -> None:
     @route
     async def storage(request):
         _, service, uid = context(request)
-        return web.json_response(jsonable(await logic(service.storage, uid)))
+
+        def load():
+            # + the fichas TAKE can put items in, as the PC's STORAGE page lists them
+            # (qt_app.refresh_storage: my_fichas, the GM gets every ficha in name order)
+            return {**service.storage(uid), "fichas": service.my_fichas(uid)}
+        return web.json_response(jsonable(await logic(load)))
 
     @route
     async def take(request):

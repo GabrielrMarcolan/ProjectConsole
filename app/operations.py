@@ -594,24 +594,65 @@ class OperationService:
             limits["caps"], limits["used"], is_admin_role(user["role"]),
         )
 
-    def _arsenal_offer_for(self, items, grade, resources, data, tier_grades, caps, used, admin):
+    NEW_ITEM_DAYS = 7
+
+    @staticmethod
+    def is_new_arsenal_item(created_at, now=None, days=NEW_ITEM_DAYS):
+        """Items the GM added in the last week get a NEW badge (the RESOURCES
+        page's "★ NEW" and the phone's)."""
+        if not created_at:
+            return False
+        try:
+            moment = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        if now is None:
+            now = datetime.now(moment.tzinfo) if moment.tzinfo else datetime.now()
+        elif (now.tzinfo is None) != (moment.tzinfo is None):
+            # (one naive, one aware: compare both as UTC wall clocks)
+            now = now.replace(tzinfo=None) if moment.tzinfo is None else now.replace(tzinfo=timezone.utc)
+        return (now - moment).days < days
+
+    @staticmethod
+    def arsenal_effect_text(item):
+        """What an arsenal item does, from its catalog item (``item_kind``,
+        ``item_slot``, ``item_spec``): 'ARMA: hit ..., damage ...'; '' without
+        one. Uses and duration are left out (the detail line shows them)."""
+        kind = item.get("item_kind")
+        if not kind:
+            return ""
+        try:
+            spec = json.loads(item.get("item_spec") or "{}")
+        except (TypeError, ValueError):
+            spec = {}
+        if not isinstance(spec, dict):
+            spec = {}
+        spec = {key: value for key, value in spec.items() if key not in ("usos", "duracao")}
+        text = _inv("spec_text")(kind, item.get("item_slot") or "", spec)
+        parts = text.split(" · ", 1)
+        return parts[0] + (": " + parts[1] if len(parts) > 1 else "")    # 'ARMA: hit ..., damage ...'
+
+    def _arsenal_offer_for(self, items, grade, resources, data, tier_grades, caps, used, admin, now=None):
         """``arsenal_offer`` from already-loaded pieces (no database):
         the grade needed, why an item is locked (grade first, then the tier
         limit; inactive items never), and "MORE THAN YOU HAVE" (not locked
-        and a cost above the balance: money doesn't lock, the cart is free)."""
+        and a cost above the balance: money doesn't lock, the cart is free).
+        ``active`` is a bool; ``effect`` is what it does (``arsenal_effect_text``)
+        and ``is_new`` the NEW badge (active and added in the last week)."""
         grade = str(grade or "RECRUTA").upper()
         resources, data = int(resources or 0), int(data or 0)
         caps, used = caps or {}, used or {}
         offered = []
         for row in items:
             item = dict(row)
+            item["active"] = bool(item.get("active", True))
             tier = int(item.get("tier") or 1)
             required = (
                 self.required_grade_for(item, tier_grades) if tier_grades
                 else str(item.get("required_grade") or "RECRUTA").upper()
             )
             locked = ""
-            if bool(item.get("active", True)) and not admin:
+            if item["active"] and not admin:
                 tier_full = self.tier_limit_reason(item.get("tier"), grade, caps, used)
                 if self._grade_index(grade) < self._grade_index(required):
                     locked = f"NEEDS GRADE {required}"
@@ -624,6 +665,8 @@ class OperationService:
                 required_grade=required, locked=locked, over_budget=bool(over_budget),
                 tier_used=None if cap is None else int(used.get(tier, 0)),
                 tier_cap=None if cap is None else int(cap),
+                effect=self.arsenal_effect_text(item),
+                is_new=bool(item["active"] and self.is_new_arsenal_item(item.get("created_at"), now)),
             )
             offered.append(item)
         return {"grade": grade, "resources": resources, "data": data, "items": offered,
@@ -648,6 +691,25 @@ class OperationService:
         resources = sum(int(row.get("resource_cost") or 0) * int(row.get("quantity") or 0) for row in rows)
         data = sum(int(row.get("data_cost") or 0) * int(row.get("quantity") or 0) for row in rows)
         return resources, data
+
+    @staticmethod
+    def cart_summary(rows, resources, data):
+        """The cart as the RESOURCES page shows it (no database): {'rows': [row +
+        'line_resources', 'line_data' (unit price × quantity)], 'total':
+        {'resources', 'data'}, 'short': the cart is not empty and its TOTAL is
+        more than ``resources`` / ``data`` ("NOT ENOUGH": BUY is off)}. Rows no
+        longer sold still count (BUY refuses them by name)."""
+        lines = []
+        for row in rows:
+            line = dict(row)
+            quantity = int(line.get("quantity") or 0)
+            line["line_resources"] = int(line.get("resource_cost") or 0) * quantity
+            line["line_data"] = int(line.get("data_cost") or 0) * quantity
+            lines.append(line)
+        total_r = sum(line["line_resources"] for line in lines)
+        total_d = sum(line["line_data"] for line in lines)
+        short = bool(lines) and (total_r > int(resources or 0) or total_d > int(data or 0))
+        return {"rows": lines, "total": {"resources": total_r, "data": total_d}, "short": short}
 
     def clear_cart(self, user_id):
         with self.db.connect() as con:

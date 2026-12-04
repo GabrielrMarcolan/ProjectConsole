@@ -124,6 +124,85 @@ class ArsenalOfferTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ops.arsenal_offer(9999)
 
+    def test_active_is_a_bool_even_from_integer_rows(self):
+        # arsenal_items.active is INTEGER 0/1: the offer says true / false (the phone tests `=== false`)
+        offer = self.by_id(self.ops.arsenal_offer(self.gm, include_inactive=True))
+        self.assertIs(offer[self.old]["active"], False)
+        self.assertIs(offer[self.kit]["active"], True)
+        raw = self.ops._arsenal_offer_for(
+            [{"id": 1, "tier": 1, "required_grade": "", "active": 0},
+             {"id": 2, "tier": 1, "required_grade": "", "active": 1},
+             {"id": 3, "tier": 1, "required_grade": ""}],
+            "RECRUTA", 0, 0, TIER_GRADES, {}, {}, False)
+        self.assertEqual([item["active"] for item in raw["items"]], [False, True, True])
+        self.assertTrue(all(type(item["active"]) is bool for item in raw["items"]))
+
+    def test_effect_text_from_the_catalog_item(self):
+        from inventory import InventoryService
+        knife = InventoryService(self.db).save_item_type(self.gm, "Faca", "ARMA", spec={"ataque": {"expr": "1d4"}})
+        blade = self.ops.save_arsenal_item("Blade", "", 1, "", True, 1, 0, 5, self.gm, item_type_id=knife)
+        offer = self.by_id(self.ops.arsenal_offer(self.kai))
+        # (the arsenal item takes the catalog item's name: what qt_app showed as the effect line)
+        self.assertEqual(offer[blade]["effect"], "ARMA: hit 1d20, damage 1d4")
+        self.assertEqual(offer[self.chip]["effect"], "APETRECHO")      # (its own catalog item: just the kind)
+        self.assertEqual(OperationService.arsenal_effect_text({"name": "X"}), "")   # no catalog item: no line
+        # uses / duration are left out of the effect (the detail line shows them)
+        self.assertEqual(OperationService.arsenal_effect_text(
+            {"item_kind": "CONSUMIVEL", "item_spec": '{"uso": {"vida": "1"}, "usos": 3, "duracao": 2}'}),
+            "CONSUMÍVEL: use: +1 VIDA")
+        self.assertEqual(OperationService.arsenal_effect_text({"item_kind": "ARMA", "item_spec": "{bad"}), "ARMA")
+
+    def test_new_badge_for_active_items_added_this_week(self):
+        from datetime import datetime, timedelta, timezone
+        now = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+        rows = [
+            {"id": 1, "tier": 1, "required_grade": "", "active": 1, "created_at": "2026-12-01T09:00:00+00:00"},   # 3 days old
+            {"id": 2, "tier": 1, "required_grade": "", "active": 1, "created_at": "2026-11-20T09:00:00+00:00"},   # 14 days old
+            {"id": 3, "tier": 1, "required_grade": "", "active": 0, "created_at": "2026-12-03T09:00:00+00:00"},   # inactive: no badge
+            {"id": 4, "tier": 1, "required_grade": "", "active": 1, "created_at": ""},
+            {"id": 5, "tier": 1, "required_grade": "", "active": 1, "created_at": "2026-12-04T08:00:00-03:00"},   # other offset
+        ]
+        offer = self.ops._arsenal_offer_for(rows, "RECRUTA", 0, 0, TIER_GRADES, {}, {}, False, now=now)
+        self.assertEqual([item["is_new"] for item in offer["items"]], [True, False, False, False, True])
+        self.assertTrue(OperationService.is_new_arsenal_item((now - timedelta(days=6, hours=23)).isoformat(), now))
+        self.assertFalse(OperationService.is_new_arsenal_item((now - timedelta(days=7)).isoformat(), now))
+        self.assertFalse(OperationService.is_new_arsenal_item("not a date", now))
+        # (just saved = new, from the database's own created_at)
+        self.assertTrue(self.by_id(self.ops.arsenal_offer(self.kai))[self.kit]["is_new"])
+
+
+class CartSummaryTests(unittest.TestCase):
+    """``OperationService.cart_summary``: the cart's line prices, TOTAL and NOT ENOUGH (no database)."""
+
+    ROWS = [
+        {"id": 1, "name": "Kit", "resource_cost": 10, "data_cost": 2, "quantity": 3, "active": 1},
+        {"id": 2, "name": "Chip", "resource_cost": 0, "data_cost": 5, "quantity": 1, "active": 0},
+    ]
+
+    def test_lines_are_unit_price_times_quantity_and_inactive_rows_count(self):
+        summary = OperationService.cart_summary(self.ROWS, 100, 100)
+        self.assertEqual([(row["line_resources"], row["line_data"]) for row in summary["rows"]], [(30, 6), (0, 5)])
+        self.assertEqual(summary["rows"][0]["name"], "Kit")                  # the row's own fields stay
+        self.assertEqual(summary["total"], {"resources": 30, "data": 11})
+        self.assertEqual(OperationService.cart_total(self.ROWS), (30, 11))   # same TOTAL as cart_total
+        self.assertFalse(summary["short"])
+        self.assertNotIn("line_resources", self.ROWS[0])                     # the caller's rows untouched
+
+    def test_short_when_either_total_is_above_the_balance(self):
+        self.assertFalse(OperationService.cart_summary(self.ROWS, 30, 11)["short"])   # exactly enough
+        self.assertTrue(OperationService.cart_summary(self.ROWS, 29, 11)["short"])
+        self.assertTrue(OperationService.cart_summary(self.ROWS, 30, 10)["short"])
+        self.assertTrue(OperationService.cart_summary(self.ROWS, None, None)["short"])
+
+    def test_an_empty_cart_is_never_short(self):
+        self.assertEqual(OperationService.cart_summary([], 0, 0),
+                         {"rows": [], "total": {"resources": 0, "data": 0}, "short": False})
+
+    def test_free_rows_and_missing_quantities(self):
+        summary = OperationService.cart_summary([{"id": 3, "resource_cost": None, "data_cost": 4}], 0, 0)
+        self.assertEqual((summary["rows"][0]["line_resources"], summary["rows"][0]["line_data"]), (0, 0))
+        self.assertFalse(summary["short"])
+
 
 class _Auth:
     status = "DATABASE ONLINE"

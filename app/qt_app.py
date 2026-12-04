@@ -11407,18 +11407,10 @@ class MainWindow(QMainWindow):
                 *([f"LOCKED: {locked}"] if locked else []),
                 *(["MORE THAN YOU HAVE"] if item["over_budget"] else []),
             ])
-            effect = ""
-            if item.get("item_kind"):
-                try:
-                    spec = json.loads(item.get("item_spec") or "{}")
-                except ValueError:
-                    spec = {}
-                spec = {key: value for key, value in spec.items() if key not in ("usos", "duracao")}
-                effect = item_spec_text(item["item_kind"], item.get("item_slot") or "", spec)
-                kind = effect.split(" · ", 1)
-                effect = kind[0] + (": " + kind[1] if len(kind) > 1 else "")    # 'ARMA: hit ..., damage ...'
+            # (what it does and the NEW badge come from the logic: the phone shows the same)
+            effect = item["effect"]
             title = str(item.get("name", "Unnamed item"))
-            if active and self._is_new_item(item.get("created_at")):
+            if item["is_new"]:
                 title = f"★ NEW  ·  {title}"
             self._add_economy_list_item(
                 self.arsenal_list, item_id, title,
@@ -11441,7 +11433,9 @@ class MainWindow(QMainWindow):
         self._apply_arsenal_filter()
         self._rows["loadout"] = None
         self.loadout_list.clear()
-        cart = [_plain(row) for row in loadout]
+        # line prices, TOTAL and NOT ENOUGH come from the logic (the phone shows the same)
+        summary = self.operations.cart_summary([_plain(row) for row in loadout], have_r, have_d)
+        cart = summary["rows"]
         for item in cart:
             category = str(item.get("category") or "UTILIDADES").upper()
             tier = int(item.get("tier") or 1)
@@ -11461,11 +11455,10 @@ class MainWindow(QMainWindow):
                 icon=arsenal_icon(icon_for(item), ARSENAL_CATEGORY_COLORS.get(category, GREEN), 32),
                 extra_actions=(("+", self.acquire_item),),
                 badge=(ROMAN.get(tier, str(tier)), TIER_COLORS.get(tier, GREEN)),
-                price=money_html(int(item.get("resource_cost") or 0) * quantity,
-                                 int(item.get("data_cost") or 0) * quantity, size=13),
+                price=money_html(item["line_resources"], item["line_data"], size=13),
             )
-        total_r, total_d = self.operations.cart_total(cart)
-        short = total_r > have_r or total_d > have_d
+        total_r, total_d = summary["total"]["resources"], summary["total"]["data"]
+        short = summary["short"]
         self.cart_total_label.setTextFormat(Qt.TextFormat.RichText)
         if cart:
             self.cart_total_label.setText(
@@ -11624,15 +11617,8 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _is_new_item(created_at, days=7):
-        """Items the GM added in the last week get a NEW badge."""
-        if not created_at:
-            return False
-        try:
-            moment = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
-        except ValueError:
-            return False
-        now = datetime.now(moment.tzinfo) if moment.tzinfo else datetime.now()
-        return (now - moment).days < days
+        """Items the GM added in the last week get a NEW badge (the rule lives in the logic)."""
+        return OperationService.is_new_arsenal_item(created_at, days=days)
 
     @staticmethod
     def _fit_economy_rows(list_widget):

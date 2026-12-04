@@ -112,8 +112,8 @@ class ResourceTests(unittest.IsolatedAsyncioTestCase):
     # ------------------------------------------------------------ arsenal + cart
     async def test_arsenal_offer_cart_and_total(self):
         body = await self._call("ana", "GET", "arsenal")
-        self.assertEqual(set(body), {"offer", "cart", "cart_total", "standard", "standard_total", "limits",
-                                     "fichas"})
+        self.assertEqual(set(body), {"offer", "cart", "cart_total", "cart_short", "standard", "standard_total",
+                                     "limits", "fichas"})
         expected = jsonable(self.ops.arsenal_offer(self.ana))
         self.assertEqual(body["offer"], expected)
         self.assertEqual((body["offer"]["grade"], body["offer"]["resources"], body["offer"]["data"]),
@@ -122,7 +122,8 @@ class ResourceTests(unittest.IsolatedAsyncioTestCase):
         names = [item["name"] for item in body["offer"]["items"]]
         self.assertNotIn("Old", names)                       # a player doesn't see inactive items
         self.assertIn("Old", [item["name"] for item in (await self._call("gm", "GET", "arsenal"))["offer"]["items"]])
-        self.assertEqual((body["cart"], body["cart_total"]), ([], {"resources": 0, "data": 0}))
+        self.assertEqual((body["cart"], body["cart_total"], body["cart_short"]),
+                         ([], {"resources": 0, "data": 0}, False))
         self.assertEqual(body["fichas"], [{"id": self.ana_sheet, "name": "Ana1", "main": True}])
         # ADD / REMOVE / CLEAR (free)
         for item in (self.medkit, self.medkit, self.badge):
@@ -132,6 +133,12 @@ class ResourceTests(unittest.IsolatedAsyncioTestCase):
         body = await self._call("ana", "GET", "arsenal")
         self.assertEqual([(row["name"], row["quantity"]) for row in body["cart"]], [("Medkit", 2)])
         self.assertEqual(body["cart_total"], {"resources": 20, "data": 4})
+        # line prices (unit × quantity) and NOT ENOUGH come from the logic (cart_summary), as on the PC
+        self.assertEqual((body["cart"][0]["line_resources"], body["cart"][0]["line_data"]), (20, 4))
+        self.assertFalse(body["cart_short"])
+        summary = jsonable(self.ops.cart_summary(self.ops.user_loadout(self.ana), 100, 20))
+        self.assertEqual((body["cart"], body["cart_total"], body["cart_short"]),
+                         (summary["rows"], summary["total"], summary["short"]))
         self.assertEqual(self._balance(self.ana), (100, 20))                 # nothing paid yet
         await self._call("ana", "POST", "arsenal/cart/clear", status=204)
         self.assertEqual((await self._call("ana", "GET", "arsenal"))["cart"], [])
@@ -168,8 +175,10 @@ class ResourceTests(unittest.IsolatedAsyncioTestCase):
                                 "The cart costs RESOURCES 30 · DATA 6; you have RESOURCES 100 · DATA 5. "
                                 "REMOVE something."})
         self.assertEqual(self._balance(self.ana), (100, 5))
-        self.assertEqual([(row["name"], row["quantity"]) for row in (await self._call("ana", "GET", "arsenal"))["cart"]],
-                         [("Medkit", 3)])
+        body = await self._call("ana", "GET", "arsenal")
+        self.assertEqual([(row["name"], row["quantity"], row["line_resources"], row["line_data"])
+                          for row in body["cart"]], [("Medkit", 3, 30, 6)])
+        self.assertEqual((body["cart_total"], body["cart_short"]), ({"resources": 30, "data": 6}, True))
         self.assertEqual(self._items(self.ana_sheet), [])
 
     async def test_buy_into_storage_another_ficha_or_without_a_ficha(self):
@@ -274,7 +283,7 @@ class ResourceTests(unittest.IsolatedAsyncioTestCase):
         for bad in ({"quantity": 1}, {"quantity": 1, "shared": "no"}, {"shared": False}):
             await self._call("ana", "POST", f"inventory/{kits}/store", status=400, json=bad)
         storage = await self._call("ana", "GET", "storage")
-        self.assertEqual(storage, jsonable(self.inv.storage(self.ana)))
+        self.assertEqual(storage, jsonable({**self.inv.storage(self.ana), "fichas": self.inv.my_fichas(self.ana)}))
         mine, shared = storage["mine"][0], storage["shared"][0]
         self.assertEqual((mine["quantity"], shared["quantity"]), (2, 1))
         self.assertEqual((await self._call("bia", "GET", "storage"))["mine"], [])
@@ -289,9 +298,28 @@ class ResourceTests(unittest.IsolatedAsyncioTestCase):
         result = (await self._call("ana", "POST", f"storage/{mine['id']}/take",
                                    json={"sheet_id": self.ana_sheet, "quantity": 2}))["result"]
         self.assertEqual(result, "Kit ×2: into Ana1's INVENTÁRIO")
-        self.assertEqual(await self._call("ana", "GET", "storage"), {"mine": [], "shared": []})
+        self.assertEqual(await self._call("ana", "GET", "storage"),
+                         {"mine": [], "shared": [], "fichas": [{"id": self.ana_sheet, "name": "Ana1", "main": True}]})
         for bad in ({"quantity": 1}, {"sheet_id": self.ana_sheet}, {"sheet_id": "1", "quantity": 1}):
             await self._call("ana", "POST", f"storage/{mine['id']}/take", status=400, json=bad)
+
+    async def test_storage_lists_the_fichas_take_can_use(self):
+        # as qt_app.refresh_storage: InventoryService.my_fichas (the GM: every ficha, in name order)
+        self.assertEqual((await self._call("ana", "GET", "storage"))["fichas"],
+                         [{"id": self.ana_sheet, "name": "Ana1", "main": True}])
+        self.assertEqual((await self._call("caio", "GET", "storage"))["fichas"], [])
+        gm = (await self._call("gm", "GET", "storage"))["fichas"]
+        self.assertEqual(gm, jsonable(self.inv.my_fichas(self.gm)))
+        self.assertEqual([f["name"] for f in gm], ["Ana1", "Bia1"])
+        self.assertEqual([f["name"] for f in gm], sorted((f["name"] for f in gm), key=str.lower))
+
+    async def test_arsenal_items_say_active_effect_and_new(self):
+        gm = {item["name"]: item for item in (await self._call("gm", "GET", "arsenal"))["offer"]["items"]}
+        self.assertIs(gm["Old"]["active"], False)               # (INTEGER 0 in the table)
+        self.assertIs(gm["Medkit"]["active"], True)
+        self.assertEqual(gm["Medkit"]["effect"], "CONSUMÍVEL: use: +1 VIDA")
+        self.assertIs(gm["Medkit"]["is_new"], True)             # added just now
+        self.assertIs(gm["Old"]["is_new"], False)               # inactive: no NEW badge
 
     async def test_another_players_rows_are_forbidden(self):
         knife = self.inv.give_item(self.ana_sheet, self.knife, 1, self.gm)

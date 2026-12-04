@@ -20,7 +20,7 @@ TYPING_WINDOW_S = 8            # (OperationService.typing_users shows the same 8
 _RECENT_MESSAGES = 500         # (messages remembered to find a notification's chat)
 _CHAT_CATEGORIES = ("MESSAGE", "SQUAD")
 # What the arsenal / cart / economy / inventory / storage / research screens read: one statement
-# of scalar subqueries (one round trip, one snapshot), then two small tables hashed in Python.
+# of scalar subqueries (one round trip, one snapshot), then a few small tables hashed in Python.
 # (state_json writers all bump updated_at, so the JSON itself is not measured.)
 _RESOURCE_AGGREGATES = (
     ("economy_ledger", ("COUNT(*)", "COALESCE(MAX(id),0)")),
@@ -41,6 +41,16 @@ _RESOURCES_SQL = "SELECT " + ", ".join(
 _RESEARCH_SQL = ("SELECT user_id, node_key, status, ops_left, data_spent, choice, completed_at "
                  "FROM user_research ORDER BY user_id, node_key")
 _ARSENAL_SQL = "SELECT * FROM arsenal_items ORDER BY id"
+# (what decides prices, locks and research availability without touching the tables above: the
+# operators' grade / role / active, the tier grade requirements, the research tree and the catalog)
+_HASHED_SQL = (
+    _RESEARCH_SQL,
+    _ARSENAL_SQL,
+    "SELECT id, credit_grade, role, active FROM users ORDER BY id",
+    "SELECT tier, required_grade FROM arsenal_tier_grade_requirements ORDER BY tier",
+    "SELECT * FROM research_nodes ORDER BY node_key",
+    "SELECT * FROM item_types ORDER BY id",
+)
 
 
 def publish_all(bus, game_id: str, events) -> None:
@@ -118,7 +128,7 @@ class GameWatcher:
         row = con.execute(_RESOURCES_SQL).fetchone()
         aggregates = tuple(row[i] for i in range(len(_RESOURCES_SQL.split(" AS a")) - 1))
         digest = hashlib.sha1()
-        for sql in (_RESEARCH_SQL, _ARSENAL_SQL):
+        for sql in _HASHED_SQL:
             for item in con.execute(sql).fetchall():
                 digest.update(json.dumps([item[i] for i in range(len(item))], default=str).encode("utf-8"))
                 digest.update(b";")

@@ -387,6 +387,38 @@ class ResourceEventTests(unittest.TestCase):
             con.execute("UPDATE user_research SET choice=? WHERE user_id=?", ("mente", self.ana))
         self._once()
 
+    def test_gm_credit_grade_change(self):
+        # (only the users table changes: prices / locks / tier limits read the grade)
+        with self.db.connect() as con:
+            row = con.execute("SELECT display_name, rank, division, clearance FROM users WHERE id=?",
+                              (self.ana,)).fetchone()
+        self.db.update_user(self.ana, row["display_name"], row["rank"], "AGENTE ESPECIAL", row["division"],
+                            row["clearance"], self.gm)
+        self._once()
+
+    def test_user_role_and_active_changes(self):
+        with self.db.connect() as con:
+            con.execute("UPDATE users SET role='ADMIN' WHERE id=?", (self.ana,))
+        self._once()
+        with self.db.connect() as con:
+            con.execute("UPDATE users SET active=0 WHERE id=?", (self.ana,))
+        self._once()
+
+    def test_research_node_edit(self):
+        node = next(n for n in self.research.research_state(self.ana)["nodes"])
+        self.research.save_node(node["node_key"], node["name"], "Another perk", 3, self.gm)
+        self._once()
+        self.research.save_node(node["node_key"], node["name"], "Another perk", 4, self.gm)    # same length
+        self._once()
+
+    def test_tier_grade_requirement_edit(self):
+        self.ops.set_arsenal_tier_grade_requirement(1, "AGENTE", self.gm)
+        self._once()
+
+    def test_catalog_item_edit(self):
+        self.inv.save_item_type(self.gm, "Faca", "ARMA", spec={"ataque": {"expr": "1d6"}}, type_id=self.knife)
+        self._once()
+
     def test_token_reads_postgres_style_rows(self):
         from database import _DatabaseRow
         real = self.db.connect
