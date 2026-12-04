@@ -6,9 +6,10 @@ TLS and the listening socket belong to the runner; this module only builds the a
 
 Request pipeline (aiohttp middlewares, outermost first): JSON errors -> peer filter
 (loopback + allowed CIDRs) -> body size (MAX_BODY with a Content-Length, except the upload
-route) -> API level (``X-LSH-API`` on ``/api/*``) -> admin / bearer auth.
+routes) -> API level (``X-LSH-API`` on ``/api/*``) -> admin / bearer auth.
 Every route under ``/api/g/`` needs a bearer session unless its handler is marked public.
-The chat routes (stage 2) live in ``chat.py`` and are mounted by ``make_app``.
+The chat routes (stage 2) live in ``chat.py`` and the sheet routes (stage 3) in ``sheets.py``;
+``make_app`` mounts both.
 Blocking database and session-store calls run in ``asyncio.to_thread``; the event bus is
 only touched from the event loop. The allowed networks are computed off the loop too
 (``AllowedNetworks``): requests only read the cached list.
@@ -68,6 +69,8 @@ class GameBinding:
     db: Any            # LSHDatabase | None
     state: str         # "ready" | "offline" | "refused" | "system_unsupported"
     ops: Any = None    # the game's OperationService, made on first use (chat.operations_for)
+    sheets: Any = None  # its SheetService (player requests on), made on first use (sheets.sheets_for)
+    battle: Any = None  # its battle service (rolls go to Discord), made on first use (sheets.battle_for)
 
 
 def _clock() -> float:
@@ -289,9 +292,9 @@ def make_app(games: dict[str, GameBinding], sessions, bus, cidrs: Callable[[], l
     """``cidrs`` computes the allowed networks; it is called in a worker thread at startup
     (before the site listens), every CIDR_REFRESH_S and on /admin/reload, never per request."""
     try:
-        from . import chat          # (chat.py imports this module: load it once both exist)
+        from . import chat, sheets  # (they import this module: load them once it exists)
     except ImportError:
-        from mobile import chat
+        from mobile import chat, sheets
     max_upload = chat.MAX_UPLOAD
     limiter = _LoginLimiter()
     networks = AllowedNetworks(cidrs)
@@ -344,13 +347,17 @@ def make_app(games: dict[str, GameBinding], sessions, bus, cidrs: Callable[[], l
     @web.middleware
     async def body_size(request, handler):
         # Small JSON bodies everywhere, with a Content-Length; only a handler flagged
-        # _lsh_upload (sending a chat message with files) may be larger or chunked, up to
-        # max_upload (client_max_size: aiohttp's own 413 for a chunked body over it).
+        # _lsh_upload may be larger or chunked: True (sending a chat message with files) up
+        # to max_upload, a number (a pin picture) up to that many bytes. A chunked body is
+        # held to it by client_max_size (aiohttp's own 413 when the handler reads past it).
         if request.body_exists:
             upload = getattr(request.match_info.handler, "_lsh_upload", False)
+            limit = max_upload if upload is True else min(int(upload), max_upload) if upload else MAX_BODY
             size = request.content_length
-            if (size is None and not upload) or (size is not None and size > (max_upload if upload else MAX_BODY)):
+            if (size is None and not upload) or (size is not None and size > limit):
                 return _error(413, "too_large", "That is too large to send.")
+            if upload and limit < max_upload:
+                request = request.clone(client_max_size=limit)
         return await handler(request)
 
     @web.middleware
@@ -610,4 +617,5 @@ def make_app(games: dict[str, GameBinding], sessions, bus, cidrs: Callable[[], l
     app.router.add_post("/admin/reload", admin_reload)
     app.router.add_post("/admin/notice", admin_notice)
     chat.add_chat_routes(app, games)
+    sheets.add_sheet_routes(app, games)
     return app

@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "app"))
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
 from database import LSHDatabase  # noqa: E402
+from mobile import API_LEVEL, MIN_API  # noqa: E402
 from mobile import server  # noqa: E402
 from mobile import chat  # noqa: E402
 from mobile.events import EventBus  # noqa: E402
@@ -331,12 +332,12 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(first.db, self.db)
 
     async def test_api_level_two(self):
-        for level in ("2", "1"):
+        for level in ("2", "1"):                 # (a stage-2 phone keeps working)
             resp = await self.client.get("/api/hello", headers={"X-LSH-API": level})
             self.assertEqual(resp.status, 200, level)
         body = await resp.json()
-        self.assertEqual((body["api"], body["min_api"]), (2, 1))
-        resp = await self.client.get("/api/hello", headers={"X-LSH-API": "3"})
+        self.assertEqual((body["api"], body["min_api"]), (API_LEVEL, MIN_API))
+        resp = await self.client.get("/api/hello", headers={"X-LSH-API": str(API_LEVEL + 1)})
         self.assertEqual(resp.status, 426)
         self.assertEqual((await resp.json())["error"], "service_too_old")
 

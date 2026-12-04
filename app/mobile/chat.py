@@ -4,14 +4,13 @@ Each route calls the same ``OperationService`` method the PC's chat screen calls
 with the signed-in user's id; the logic layer checks who may do what. This module only reads
 the request, converts rows to plain dicts and maps the logic's errors to JSON:
 ``PermissionError`` -> 403 ``forbidden``, ``ValueError`` -> 400 ``invalid`` (both carry the
-logic's player-facing message). Every database call runs in ``asyncio.to_thread``.
+logic's player-facing message). Every database call runs in ``asyncio.to_thread``
+(the helpers for that are shared with sheets.py in ``routes.py``).
 """
 from __future__ import annotations
 
-import asyncio
 import base64
 import binascii
-import functools
 import math
 
 from aiohttp import web
@@ -22,9 +21,13 @@ except ImportError:
     import operations
 
 try:
-    from .server import USER_KEY, _error, _flag, _json_object, _ready, _state_error
+    from .routes import (MAX_ID_DIGITS, body as _body, game as _game, invalid as _invalid,
+                         json_id as _json_id, logic as _logic, route as _route, text_id as _text_id)
+    from .server import _flag
 except ImportError:
-    from mobile.server import USER_KEY, _error, _flag, _json_object, _ready, _state_error
+    from mobile.routes import (MAX_ID_DIGITS, body as _body, game as _game, invalid as _invalid,
+                               json_id as _json_id, logic as _logic, route as _route, text_id as _text_id)
+    from mobile.server import _flag
 
 MAX_THUMB_CHARS = 200_000          # (send_message keeps this much of a preview)
 # The one route that takes files (send a message): room for the most files the logic allows,
@@ -34,7 +37,6 @@ MAX_UPLOAD = (operations.MAX_ATTACHMENTS
               + 1024 * 1024)
 MAX_TEXT = 4000
 MAX_AVATAR_IDS = 500
-MAX_ID_DIGITS = 18
 PRESENCE_STALE_S = 15
 NOTIFICATION_LIMIT = 50
 USER_FIELDS = ("id", "username", "display_name", "rank", "division", "role")
@@ -49,66 +51,10 @@ def operations_for(binding) -> "operations.OperationService":
     return ops
 
 
-class _Refused(Exception):
-    """Raised inside a handler to answer with ``response`` instead."""
-
-    def __init__(self, response: web.Response):
-        super().__init__(response.status)
-        self.response = response
-
-
-def _invalid(message: str) -> _Refused:
-    return _Refused(_error(400, "invalid", message))
-
-
-def _route(fn):
-    @functools.wraps(fn)
-    async def handler(request):
-        try:
-            return await fn(request)
-        except _Refused as refused:
-            return refused.response
-    return handler
-
-
-async def _logic(fn, *args, **kwargs):
-    """Run a logic call off the loop; its PermissionError / ValueError become JSON answers."""
-    try:
-        return await asyncio.to_thread(fn, *args, **kwargs)
-    except PermissionError as exc:
-        raise _Refused(_error(403, "forbidden", str(exc))) from None
-    except ValueError as exc:
-        raise _Refused(_error(400, "invalid", str(exc))) from None
-
-
-def _json_id(value, what: str) -> int:
-    """A positive int from a JSON body (not a bool, not a string)."""
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0 or value.bit_length() > 63:
-        raise _invalid(f"{what} is not valid.")
-    return value
-
-
-def _text_id(value: str, what: str) -> int:
-    """A positive int from a path or query string (digits only)."""
-    if not (value.isascii() and value.isdigit() and len(value) <= MAX_ID_DIGITS):
-        raise _invalid(f"{what} is not valid.")
-    return _json_id(int(value), what)
-
-
 def _id_list(value, what: str) -> list[int]:
     if not isinstance(value, list):
         raise _invalid(f"{what} must be a list of ids.")
     return [_json_id(item, what) for item in value]
-
-
-async def _body(request) -> dict:
-    """The request's JSON object ({} when there is no body)."""
-    if not request.body_exists:
-        return {}
-    body = await _json_object(request)
-    if body is None:
-        raise _invalid("Send a JSON object.")
-    return body
 
 
 def _plain(row) -> dict:
@@ -171,12 +117,8 @@ def add_chat_routes(app: web.Application, games: dict) -> None:
 
     def context(request):
         """(OperationService, signed-in user id) for the request's game."""
-        binding = games.get(request.match_info["game"])
-        if binding is None:
-            raise _Refused(_error(404, "unknown_game", "There is no such game on this PC."))
-        if not _ready(binding):      # (it went offline after the auth check)
-            raise _Refused(_state_error(binding))
-        return operations_for(binding), int(request[USER_KEY]["id"])
+        binding, uid = _game(games, request)
+        return operations_for(binding), uid
 
     @_route
     async def meta(request):
