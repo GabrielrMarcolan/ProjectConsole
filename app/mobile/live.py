@@ -7,6 +7,8 @@ on the event loop thread (the EventBus is not thread-safe)."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 from collections import deque
 from datetime import datetime, timedelta, timezone
@@ -17,26 +19,28 @@ POLL_S = 1.0
 TYPING_WINDOW_S = 8            # (OperationService.typing_users shows the same 8 seconds)
 _RECENT_MESSAGES = 500         # (messages remembered to find a notification's chat)
 _CHAT_CATEGORIES = ("MESSAGE", "SQUAD")
-# One cheap aggregate per table the arsenal / cart / economy / inventory / storage / research
-# screens read (a single statement each, so a table's own numbers always agree).
-_RESOURCE_QUERIES = (
-    "SELECT COUNT(*), COALESCE(MAX(id),0) FROM economy_ledger",
-    "SELECT COUNT(*), COALESCE(SUM(resources_balance),0), COALESCE(SUM(data_balance),0), MAX(updated_at) "
-    "FROM user_economy",
-    "SELECT COUNT(*), COALESCE(SUM(quantity),0), MAX(updated_at) FROM user_loadout",
-    "SELECT COUNT(*), COALESCE(SUM(quantity),0), MAX(updated_at) FROM user_loadout_presets",
-    "SELECT COUNT(*), COALESCE(MAX(id),0), COALESCE(SUM(quantity),0), COALESCE(SUM(equipped),0), "
-    "MAX(updated_at), COALESCE(SUM(LENGTH(state_json)),0) FROM sheet_items",
-    "SELECT COUNT(*), COALESCE(MAX(id),0), COALESCE(SUM(quantity),0), COALESCE(SUM(uses_left),0), "
-    "COALESCE(SUM(ops_left),0), MAX(updated_at), COALESCE(SUM(LENGTH(state_json)),0) FROM storage_items",
-    "SELECT status, COUNT(*), COALESCE(SUM(ops_left),0), COALESCE(SUM(data_spent),0), MAX(started_at), "
-    "MAX(completed_at), COALESCE(SUM(LENGTH(choice)),0) FROM user_research GROUP BY status ORDER BY status",
-    "SELECT COUNT(*), COALESCE(MAX(id),0), COALESCE(SUM(active),0), COALESCE(SUM(tier),0), "
-    "COALESCE(SUM(resource_cost),0), COALESCE(SUM(data_cost),0), COALESCE(SUM(max_per_user),0), "
-    "COALESCE(SUM(LENGTH(name)+LENGTH(description)+LENGTH(required_grade)),0) FROM arsenal_items",
-    "SELECT COUNT(*), COALESCE(SUM(max_items),0) FROM arsenal_tier_limits",
-    "SELECT COUNT(*), COALESCE(SUM(max_items),0) FROM arsenal_grade_tier_limits",
+# What the arsenal / cart / economy / inventory / storage / research screens read: one statement
+# of scalar subqueries (one round trip, one snapshot), then two small tables hashed in Python.
+# (state_json writers all bump updated_at, so the JSON itself is not measured.)
+_RESOURCE_AGGREGATES = (
+    ("economy_ledger", ("COUNT(*)", "COALESCE(MAX(id),0)")),
+    ("user_economy", ("COUNT(*)", "COALESCE(SUM(resources_balance),0)", "COALESCE(SUM(data_balance),0)",
+                      "MAX(updated_at)")),
+    ("user_loadout", ("COUNT(*)", "COALESCE(SUM(quantity),0)", "MAX(updated_at)")),
+    ("user_loadout_presets", ("COUNT(*)", "COALESCE(SUM(quantity),0)", "MAX(updated_at)")),
+    ("sheet_items", ("COUNT(*)", "COALESCE(MAX(id),0)", "COALESCE(SUM(quantity),0)",
+                     "COALESCE(SUM(equipped),0)", "MAX(updated_at)")),
+    ("storage_items", ("COUNT(*)", "COALESCE(MAX(id),0)", "COALESCE(SUM(quantity),0)",
+                       "COALESCE(SUM(uses_left),0)", "COALESCE(SUM(ops_left),0)", "MAX(updated_at)")),
+    ("arsenal_tier_limits", ("COUNT(*)", "COALESCE(SUM(max_items),0)")),
+    ("arsenal_grade_tier_limits", ("COUNT(*)", "COALESCE(SUM(max_items),0)")),
 )
+_RESOURCES_SQL = "SELECT " + ", ".join(
+    f"(SELECT {expr} FROM {table}) AS a{index}"
+    for index, (table, expr) in enumerate((t, e) for t, exprs in _RESOURCE_AGGREGATES for e in exprs))
+_RESEARCH_SQL = ("SELECT user_id, node_key, status, ops_left, data_spent, choice, completed_at "
+                 "FROM user_research ORDER BY user_id, node_key")
+_ARSENAL_SQL = "SELECT * FROM arsenal_items ORDER BY id"
 
 
 def publish_all(bus, game_id: str, events) -> None:
@@ -110,7 +114,16 @@ class GameWatcher:
 
     @staticmethod
     def _resources_token(con) -> tuple:
-        return tuple(tuple(tuple(row) for row in con.execute(sql).fetchall()) for sql in _RESOURCE_QUERIES)
+        # (rows are read by index: a PostgreSQL row is a dict whose iteration yields column names)
+        row = con.execute(_RESOURCES_SQL).fetchone()
+        aggregates = tuple(row[i] for i in range(len(_RESOURCES_SQL.split(" AS a")) - 1))
+        digest = hashlib.sha1()
+        for sql in (_RESEARCH_SQL, _ARSENAL_SQL):
+            for item in con.execute(sql).fetchall():
+                digest.update(json.dumps([item[i] for i in range(len(item))], default=str).encode("utf-8"))
+                digest.update(b";")
+            digest.update(b"|")
+        return aggregates + (digest.hexdigest(),)
 
     def prime(self) -> None:
         """Start from the database as it is now: nothing that already happened is published."""

@@ -355,6 +355,68 @@ class ResourceEventTests(unittest.TestCase):
         self._once()
 
 
+    def test_standard_loadout_save(self):
+        self.ops.acquire_arsenal_item(self.ana, self.badge)
+        self._once()
+        self.ops.save_standard_loadout(self.ana)
+        self._once()
+
+    def test_storage_store_and_take(self):
+        self.inv.store_item(self.row, 1, self.ana)
+        self._once()
+        stored = self.inv.storage(self.ana)
+        entry = (stored["mine"] if isinstance(stored, dict) and "mine" in stored else stored)[0]
+        self.inv.take_from_storage(entry["id"], self.sheet, 1, self.ana)
+        self._once()
+
+    def test_gm_arsenal_edit(self):
+        self.ops.save_arsenal_item("Bagde", "x", 1, "", True, 5, 0, 5, self.gm, item_id=self.badge)   # same length
+        self._once()
+        self.ops.save_arsenal_item("Bagde", "x", 1, "", True, 5, 0, 5, self.gm, item_id=self.badge,
+                                   durability_ops=3)
+        self._once()
+
+    def test_research_choice_change_same_length(self):
+        node = next(n for n in self.research.research_state(self.ana)["nodes"] if n["status"] == "OPEN" and not n.get("reason"))
+        self.research.start_research(self.ana, node["node_key"])
+        self._once()
+        with self.db.connect() as con:
+            con.execute("UPDATE user_research SET choice=? WHERE user_id=?", ("vigor", self.ana))
+        self._once()
+        with self.db.connect() as con:
+            con.execute("UPDATE user_research SET choice=? WHERE user_id=?", ("mente", self.ana))
+        self._once()
+
+    def test_token_reads_postgres_style_rows(self):
+        from database import _DatabaseRow
+        real = self.db.connect
+
+        class Con:
+            def __init__(self, con):
+                self.con = con
+
+            def execute(self, sql, *a):
+                cur = self.con.execute(sql, *a)
+
+                class Cur:
+                    def fetchone(_s):
+                        r = cur.fetchone()
+                        return None if r is None else _DatabaseRow(list(r.keys()), [r[i] for i in range(len(r.keys()))])
+
+                    def fetchall(_s):
+                        return [_DatabaseRow(list(r.keys()), [r[i] for i in range(len(r.keys()))]) for r in cur.fetchall()]
+                return Cur()
+
+        with real() as con:
+            plain = live.GameWatcher._resources_token(con)
+            wrapped = live.GameWatcher._resources_token(Con(con))
+        self.assertEqual(plain, wrapped)
+        self.assertGreater(len(set(map(str, wrapped))), 3)
+        self.ops.adjust_economy(self.ana, "DATA", 1, "x", self.gm)
+        with real() as con:
+            self.assertNotEqual(live.GameWatcher._resources_token(Con(con)), wrapped)
+
+
 class RunTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
