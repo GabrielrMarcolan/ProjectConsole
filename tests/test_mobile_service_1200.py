@@ -694,6 +694,21 @@ class RunnerTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(json.loads(self._get("/api/g/x/hello")[1])["state"], "ready")
 
+    def test_service_bus_keeps_a_big_ring(self):
+        """Chat adds several events per message: the phone's reconnect ring must hold thousands."""
+        self.assertEqual(self.runner.EVENT_RING, 5000)
+        seen = []
+        real = self.runner.EventBus
+
+        def spy(*args, **kwargs):
+            seen.append(kwargs.get("capacity"))
+            return real(*args, **kwargs)
+
+        with mock.patch.object(self.runner, "EventBus", spy):
+            self._start(lambda game_id: self._binding("ready", LSHDatabase(self.tmp / "x.sqlite3")))
+            self._get("/api/g/x/hello")
+        self.assertEqual(seen, [5000])
+
     def test_second_instance_exits(self):
         handle = self.runner.acquire_service_lock()
         self.assertIsNotNone(handle)

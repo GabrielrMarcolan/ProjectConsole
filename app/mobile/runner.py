@@ -30,6 +30,10 @@ except ImportError:
 
 log = logging.getLogger("lsh.mobile.runner")
 
+# Events kept for a phone that reconnects: chat adds several per message (message, one notification
+# per recipient, typing), so 500 filled after ~60 messages in a big group.
+EVENT_RING = 5000
+
 
 # ------------------------------------------------------------ opening games
 def phone_supports(info) -> bool:
@@ -142,7 +146,7 @@ def _setup_log():
 # ------------------------------------------------------------ the service
 async def _serve(version: str, stop: threading.Event, retry_every: float, cfg) -> None:
     games: dict[str, GameBinding] = {}
-    bus = EventBus(start_id=int(time.time() * 1000))
+    bus = EventBus(capacity=EVENT_RING, start_id=int(time.time() * 1000))
     sessions = default_store()
     open_lock = asyncio.Lock()
     loop = asyncio.get_running_loop()
