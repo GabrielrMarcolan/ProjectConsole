@@ -180,6 +180,79 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual({u for e in chats for u in e[2]}, {self.caio})
 
 
+class SheetEventTests(unittest.TestCase):
+    def setUp(self):
+        from fichas import SheetService
+        self.folder = tempfile.TemporaryDirectory()
+        self.db = LSHDatabase(Path(self.folder.name) / "x.sqlite3")
+        self.gm = self.db.create_user("gm", "GM", "secure-password-000", rank="AGENTE", role="ADMIN", clearance=5)
+        self.ana = self.db.create_user("ana", "Ana", "secure-password-111", rank="AGENTE", role="AGENT", clearance=2)
+        self.logic = SheetService(self.db)
+        self.logic.set_discord_id(self.ana, "111", self.gm)
+        self.sheet = self.logic.create_sheet("Ana1", 2, 1, 1, 1, self.gm, owner_discord_id="111")
+        self.player = SheetService(self.db, player_requests=True)
+        self.bus = EventBus()
+        self.watcher = live.GameWatcher(G, self.db, self.bus)
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def _pass(self, kind=None):
+        events = self.watcher.poll_once()
+        live.publish_all(self.bus, G, events)
+        return [e for e in events if kind is None or e[0] == kind]
+
+    def _request(self):
+        return self.player.update_sheet(self.sheet, self.ana, attributes={"vigor": 3})["request_id"]
+
+    def test_prime_skips_history_and_quiet_pass(self):
+        self._request()
+        self.watcher.prime()
+        self.assertEqual(self._pass(), [])
+        self.assertEqual(self._pass(), [])
+
+    def test_sheet_update_emits_sheets_once(self):
+        self.watcher.prime()
+        self.logic.update_sheet(self.sheet, self.gm, attributes={"vigor": 4})
+        self.assertEqual(self._pass("sheets"), [("sheets", {}, None, None)])
+        self.assertEqual(self._pass(), [])
+
+    def test_request_and_decision(self):
+        self.watcher.prime()
+        rid = self._request()
+        self.assertEqual(self._pass("sheets"), [("sheets", {}, None, None)])      # (a request waits now)
+        row = self.logic.sheet_requests(self.gm)["pending"][0]
+        self.logic.decide_request(rid, True, self.gm)
+        events = self._pass()
+        self.assertEqual([e[0] for e in events if e[0] == "sheets"], ["sheets"])
+        (kind, data, users, notify), = [e for e in events if e[0] == "sheet_request"]
+        self.assertEqual(users, [self.ana])
+        self.assertEqual(data, {"id": rid, "status": "ACCEPTED", "summary": row["summary"]})
+        self.assertEqual(notify, {"title": "FICHA", "body": f"ACCEPTED: {row['summary']}", "tag": f"sheet:{rid}",
+                                  "open": "lsh://ficha"})
+        self.assertEqual(self._pass(), [])
+
+    def test_denied_and_cancelled(self):
+        self.watcher.prime()
+        first = self._request()
+        self._pass()
+        self.logic.decide_request(first, False, self.gm)
+        (event,) = self._pass("sheet_request")
+        self.assertEqual(event[1]["status"], "DENIED")
+        second = self.player.update_sheet(self.sheet, self.ana, attributes={"vigor": 4})["request_id"]
+        self._pass()
+        self.player.cancel_request(second, self.ana)
+        events = [e for e in self._pass() if e[0] != "notification"]
+        self.assertEqual([e[0] for e in events], ["sheets"])               # (cancelled: nobody is told)
+
+    def test_request_decided_within_one_pass(self):
+        self.watcher.prime()
+        rid = self._request()
+        self.logic.decide_request(rid, False, self.gm)
+        events = self._pass("sheet_request")
+        self.assertEqual([e[1]["id"] for e in events], [rid])
+
+
 class RunTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()

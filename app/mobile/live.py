@@ -43,6 +43,9 @@ class GameWatcher:
         self._chats: dict[int, tuple] = {}        # user -> (memberships, newest conversation)
         self._typing: dict[int, frozenset] = {}   # conversation -> users typing
         self._reactions: dict[int, tuple] = {}    # conversation -> (reactions, newest created_at)
+        self._sheets: tuple = (0, 0)              # (count, sum of versions) of character_sheets
+        self._pending: frozenset = frozenset()    # ids of the sheet requests waiting
+        self._last_request = 0                    # newest sheet request id seen
         self._recent: deque = deque(maxlen=_RECENT_MESSAGES)   # (message, conversation, sender)
 
     # ------------------------------------------------------------ the snapshots
@@ -73,6 +76,15 @@ class GameWatcher:
                        FROM message_reactions r JOIN user_messages m ON m.id=r.message_id
                        GROUP BY m.conversation_id""").fetchall()}
 
+    @staticmethod
+    def _sheet_tokens(con) -> tuple:
+        """(sheets token, ids waiting, newest request id): two small queries."""
+        row = con.execute("SELECT COUNT(*) AS n, COALESCE(SUM(version),0) AS v FROM character_sheets").fetchone()
+        pending = frozenset(int(r["id"]) for r in
+                            con.execute("SELECT id FROM sheet_requests WHERE status='PENDING'").fetchall())
+        newest = int(con.execute("SELECT COALESCE(MAX(id),0) FROM sheet_requests").fetchone()[0])
+        return (int(row["n"]), int(row["v"] or 0)), pending, newest
+
     def prime(self) -> None:
         """Start from the database as it is now: nothing that already happened is published."""
         with self.db.connect() as con:
@@ -82,6 +94,7 @@ class GameWatcher:
             self._chats = self._chat_tokens(con)
             self._typing = {cid: frozenset(users) for cid, users in self._typing_rows(con).items()}
             self._reactions = self._reaction_tokens(con)
+            self._sheets, self._pending, self._last_request = self._sheet_tokens(con)
         self._recent.clear()
         self._primed = True
 
@@ -104,6 +117,16 @@ class GameWatcher:
             chats = self._chat_tokens(con)
             typing = self._typing_rows(con)
             reactions = self._reaction_tokens(con)
+            sheets, pending, newest_request = self._sheet_tokens(con)
+            # requests decided since the last pass: no longer waiting, or born decided in between
+            gone = sorted(self._pending - pending)
+            decided = []
+            if gone or newest_request > self._last_request:
+                marks = ",".join("?" for _ in gone) or "NULL"
+                decided = con.execute(
+                    f"SELECT id, requester_id, status, summary FROM sheet_requests "
+                    f"WHERE status IN ('ACCEPTED','DENIED') AND (id IN ({marks}) OR id>?) ORDER BY id",
+                    (*gone, self._last_request)).fetchall()
 
             newest: dict[int, tuple] = {}             # conversation -> (message, sender)
             seen = [(int(row["id"]), int(row["conversation_id"]), int(row["sender_id"])) for row in messages]
@@ -162,6 +185,16 @@ class GameWatcher:
 
         for note in notes:
             events.append(self._notification(note, members))
+
+        if sheets != self._sheets or pending != self._pending:
+            events.append(("sheets", {}, None, None))
+        self._sheets, self._pending, self._last_request = sheets, pending, max(self._last_request, newest_request)
+        for req in decided:
+            rid, status, summary = int(req["id"]), str(req["status"]), str(req["summary"] or "")
+            events.append(("sheet_request", {"id": rid, "status": status, "summary": summary},
+                           [int(req["requester_id"])],
+                           {"title": "FICHA", "body": f"{status}: {summary}", "tag": f"sheet:{rid}",
+                            "open": "lsh://ficha"}))
         return events
 
     def _notification(self, note, members: dict) -> tuple:
