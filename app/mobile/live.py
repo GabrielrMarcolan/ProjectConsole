@@ -17,6 +17,26 @@ POLL_S = 1.0
 TYPING_WINDOW_S = 8            # (OperationService.typing_users shows the same 8 seconds)
 _RECENT_MESSAGES = 500         # (messages remembered to find a notification's chat)
 _CHAT_CATEGORIES = ("MESSAGE", "SQUAD")
+# One cheap aggregate per table the arsenal / cart / economy / inventory / storage / research
+# screens read (a single statement each, so a table's own numbers always agree).
+_RESOURCE_QUERIES = (
+    "SELECT COUNT(*), COALESCE(MAX(id),0) FROM economy_ledger",
+    "SELECT COUNT(*), COALESCE(SUM(resources_balance),0), COALESCE(SUM(data_balance),0), MAX(updated_at) "
+    "FROM user_economy",
+    "SELECT COUNT(*), COALESCE(SUM(quantity),0), MAX(updated_at) FROM user_loadout",
+    "SELECT COUNT(*), COALESCE(SUM(quantity),0), MAX(updated_at) FROM user_loadout_presets",
+    "SELECT COUNT(*), COALESCE(MAX(id),0), COALESCE(SUM(quantity),0), COALESCE(SUM(equipped),0), "
+    "MAX(updated_at), COALESCE(SUM(LENGTH(state_json)),0) FROM sheet_items",
+    "SELECT COUNT(*), COALESCE(MAX(id),0), COALESCE(SUM(quantity),0), COALESCE(SUM(uses_left),0), "
+    "COALESCE(SUM(ops_left),0), MAX(updated_at), COALESCE(SUM(LENGTH(state_json)),0) FROM storage_items",
+    "SELECT status, COUNT(*), COALESCE(SUM(ops_left),0), COALESCE(SUM(data_spent),0), MAX(started_at), "
+    "MAX(completed_at), COALESCE(SUM(LENGTH(choice)),0) FROM user_research GROUP BY status ORDER BY status",
+    "SELECT COUNT(*), COALESCE(MAX(id),0), COALESCE(SUM(active),0), COALESCE(SUM(tier),0), "
+    "COALESCE(SUM(resource_cost),0), COALESCE(SUM(data_cost),0), COALESCE(SUM(max_per_user),0), "
+    "COALESCE(SUM(LENGTH(name)+LENGTH(description)+LENGTH(required_grade)),0) FROM arsenal_items",
+    "SELECT COUNT(*), COALESCE(SUM(max_items),0) FROM arsenal_tier_limits",
+    "SELECT COUNT(*), COALESCE(SUM(max_items),0) FROM arsenal_grade_tier_limits",
+)
 
 
 def publish_all(bus, game_id: str, events) -> None:
@@ -46,6 +66,7 @@ class GameWatcher:
         self._sheets: tuple = (0, 0)              # (count, sum of versions) of character_sheets
         self._pending: frozenset = frozenset()    # ids of the sheet requests waiting
         self._last_request = 0                    # newest sheet request id seen
+        self._resources: tuple = ()               # token over the arsenal / economy / inventory / research tables
         self._recent: deque = deque(maxlen=_RECENT_MESSAGES)   # (message, conversation, sender)
 
     # ------------------------------------------------------------ the snapshots
@@ -87,6 +108,10 @@ class GameWatcher:
                             con.execute("SELECT id FROM sheet_requests WHERE status='PENDING'").fetchall())
         return (int(row["n"]), int(row["v"] or 0)), pending, newest
 
+    @staticmethod
+    def _resources_token(con) -> tuple:
+        return tuple(tuple(tuple(row) for row in con.execute(sql).fetchall()) for sql in _RESOURCE_QUERIES)
+
     def prime(self) -> None:
         """Start from the database as it is now: nothing that already happened is published."""
         with self.db.connect() as con:
@@ -97,6 +122,7 @@ class GameWatcher:
             self._typing = {cid: frozenset(users) for cid, users in self._typing_rows(con).items()}
             self._reactions = self._reaction_tokens(con)
             self._sheets, self._pending, self._last_request = self._sheet_tokens(con)
+            self._resources = self._resources_token(con)
         self._recent.clear()
         self._primed = True
 
@@ -120,6 +146,7 @@ class GameWatcher:
             typing = self._typing_rows(con)
             reactions = self._reaction_tokens(con)
             sheets, pending, newest_request = self._sheet_tokens(con)
+            resources = self._resources_token(con)
             # requests decided since the last pass: no longer waiting, or born decided in between
             gone = sorted(self._pending - pending)
             decided = []
@@ -191,6 +218,9 @@ class GameWatcher:
         if sheets != self._sheets or pending != self._pending:
             events.append(("sheets", {}, None, None))
         self._sheets, self._pending, self._last_request = sheets, pending, max(self._last_request, newest_request)
+        if resources != self._resources:
+            events.append(("resources", {}, None, None))
+        self._resources = resources
         for req in decided:
             rid, status, summary = int(req["id"]), str(req["status"]), str(req["summary"] or "")
             events.append(("sheet_request", {"id": rid, "status": status, "summary": summary},

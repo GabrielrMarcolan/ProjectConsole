@@ -291,6 +291,70 @@ class SheetEventTests(unittest.TestCase):
         self.assertEqual([e[1]["id"] for e in events], [rid])
 
 
+class ResourceEventTests(unittest.TestCase):
+    def setUp(self):
+        from fichas import SheetService
+        from inventory import InventoryService
+        from research import ResearchService
+        self.folder = tempfile.TemporaryDirectory()
+        self.db = db = LSHDatabase(Path(self.folder.name) / "x.sqlite3")
+        self.gm = db.create_user("gm", "GM", "secure-password-000", rank="AGENTE", role="ADMIN", clearance=5)
+        self.ana = db.create_user("ana", "Ana", "secure-password-111", rank="AGENTE", role="AGENT",
+                                  clearance=2, credit_grade="AGENTE")
+        sheets = SheetService(db)
+        sheets.set_discord_id(self.ana, "111", self.gm)
+        self.sheet = sheets.create_sheet("Ana1", 2, 1, 1, 1, self.gm, owner_discord_id="111")
+        sheets.set_principal(self.sheet, self.ana)
+        self.ops, self.inv, self.research = OperationService(db), InventoryService(db), ResearchService(db)
+        self.knife = self.inv.save_item_type(self.gm, "Faca", "ARMA", spec={"ataque": {"expr": "1d4"}})
+        self.badge = self.ops.save_arsenal_item("Badge", "x", 1, "", True, 5, 0, 5, self.gm)
+        self.ops.set_arsenal_grade_tier_limit("AGENTE", 1, None, self.gm)
+        self.ops.adjust_economy(self.ana, "RESOURCES", 100, "Grant", self.gm)
+        self.ops.adjust_economy(self.ana, "DATA", 500, "Grant", self.gm)
+        self.row = self.inv.give_item(self.sheet, self.knife, 1, self.gm)
+        self.watcher = live.GameWatcher(G, db, EventBus())
+        self.watcher.prime()
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def _pass(self):
+        return [e for e in self.watcher.poll_once() if e[0] == "resources"]
+
+    def _once(self):
+        self.assertEqual(self._pass(), [("resources", {}, None, None)])
+        self.assertEqual(self._pass(), [])
+
+    def test_prime_skips_history_and_quiet_pass(self):
+        self.assertEqual(self._pass(), [])
+        fresh = live.GameWatcher(G, self.db, EventBus())
+        fresh.prime()
+        self.assertEqual([e for e in fresh.poll_once() if e[0] == "resources"], [])
+
+    def test_cart_add(self):
+        self.ops.acquire_arsenal_item(self.ana, self.badge)
+        self._once()
+
+    def test_buy(self):
+        self.ops.acquire_arsenal_item(self.ana, self.badge)
+        self._once()
+        self.ops.buy_cart(self.ana)
+        self._once()
+
+    def test_equip(self):
+        self.inv.equip(self.row, self.ana, True)
+        self._once()
+
+    def test_research_start(self):
+        node = next(n for n in self.research.research_state(self.ana)["nodes"] if n["status"] == "OPEN" and not n.get("reason"))
+        self.research.start_research(self.ana, node["node_key"])
+        self._once()
+
+    def test_economy_adjustment(self):
+        self.ops.adjust_economy(self.ana, "DATA", 7, "Bonus", self.gm)
+        self._once()
+
+
 class RunTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
