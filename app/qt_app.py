@@ -76,6 +76,7 @@ from datetime import datetime
 try:
     from .database import CLEARANCES, CREDIT_GRADES, DIVISIONS, DOC_TYPES, USER_RANKS, is_admin_role
     from .operations import MAP_HEIGHT, MAP_WIDTH, MAX_ATTACHMENT_BYTES, REACTIONS, OperationService, OWNERS, SETTING_LABELS, setting_range
+    from .map_rules import MANUAL_RECON_REASONS, announce_capture, map_actions_for
     from .template_samples import ALL_FIELDS_TEST_NAME, all_fields_test_template
     from .postgres_connection import (
         LIVE_HOST, default_connection_settings, load_app_preferences, save_app_preferences,
@@ -121,6 +122,7 @@ try:
 except ImportError:
     from database import CLEARANCES, CREDIT_GRADES, DIVISIONS, DOC_TYPES, USER_RANKS, is_admin_role
     from operations import MAP_HEIGHT, MAP_WIDTH, MAX_ATTACHMENT_BYTES, REACTIONS, OperationService, OWNERS, SETTING_LABELS, setting_range
+    from map_rules import MANUAL_RECON_REASONS, announce_capture, map_actions_for
     from template_samples import ALL_FIELDS_TEST_NAME, all_fields_test_template
     from postgres_connection import (
         LIVE_HOST, default_connection_settings, load_app_preferences, save_app_preferences,
@@ -765,16 +767,6 @@ def _branch(tier):
         return f"RAMIFICAÇÃO {ROMAN.get(int(tier), tier)}"
     except (TypeError, ValueError):
         return "RAMIFICAÇÃO ?"
-
-
-MANUAL_RECON_REASONS = {
-    "AVAILABLE": "Available // 1 BP, once per operation",
-    "NO_OPERATION": "No active operation",
-    "USED": "Already used this operation",
-    "EXISTING_MANUAL": "A manual-recon mission is still active on the map",
-    "SELECT_PLOT": "Select a plot",
-    "PLOT_UNAVAILABLE": "Plot must border LSH territory",
-}
 
 
 class SmoothScroller(QObject):
@@ -4161,22 +4153,12 @@ class MainWindow(QMainWindow):
         controls = QHBoxLayout()
         controls.addWidget(QLabel("ACTION"))
         self.map_action = QComboBox()
-        for label, code in (
-            ("MANUAL RECON // 1 BP", "manual_recon"),
-            ("RECON GOVERNMENT // 1 BP total", "recon_government"),
-            ("RECON ENEMY ORG // 1 BP total", "recon_enemy"),
-            ("COMPLETE MISSION // free", "complete_mission"),
-            ("CONQUER // 1 BP", "conquer"),
-            ("DEFEND // 1 BP", "defend"),
-            ("EXTRACT // 1 BP", "extract"),
-        ):
-            self.map_action.addItem(label, code)
-        if not is_admin_role(self.user["role"]):
-            self.map_action.model().item(3).setEnabled(False)
-            self.map_action.setItemData(
-                3, "Mission completion is reserved for administrators/DMs.",
-                Qt.ItemDataRole.ToolTipRole,
-            )
+        # 12.x phones: the list and its admin-only entry are map_rules' (shared with phones).
+        for index, entry in enumerate(map_actions_for(is_admin_role(self.user["role"]))):
+            self.map_action.addItem(entry["label"], entry["code"])
+            if not entry["enabled"]:
+                self.map_action.model().item(index).setEnabled(False)
+                self.map_action.setItemData(index, entry["reason"], Qt.ItemDataRole.ToolTipRole)
         controls.addWidget(self.map_action, 1)
         self.map_npc = QComboBox()
         self.map_npc.addItem("PLAYER BP", None)
@@ -13177,14 +13159,8 @@ class MainWindow(QMainWindow):
         )
 
     def _announce_capture(self, plot_name, before, after, plot_id=None):
-        before, after = str(before or "").upper(), str(after or "").upper()
-        if before == after or "LSH" not in (before, after):
-            return
-        try:
-            from .discord_webhooks import send_capture
-        except ImportError:
-            from discord_webhooks import send_capture
-        if send_capture(plot_name, after == "LSH", on_error=self.webhookError.emit, plot_id=plot_id):
+        # The rule (only LSH gains / losses) is map_rules', shared with phones.
+        if announce_capture(plot_name, before, after, plot_id, on_error=self.webhookError.emit):
             self.app_status_bar.showMessage("CAPTURE POSTED TO DISCORD", 4000)
 
     @staticmethod
@@ -13667,12 +13643,12 @@ class MainWindow(QMainWindow):
                 plot_id, int(self.user["id"]), npc_id=npc_id
             )
         def completed(result):
-            if action == "conquer" and isinstance(result, dict) and result.get("success"):
-                # The conquest renames the plot after its mission: post the new name.
-                self._announce_capture(
-                    result.get("name") or plot.get("name"),
-                    plot.get("actual_owner") or plot.get("owner"), "LSH", result.get("plot_id") or plot_id,
-                )
+            # The conquest renames the plot after its mission: the hook posts the new
+            # name (the same call the phone service makes after its conquests).
+            if action == "conquer" and self.operations.announce_capture(
+                result, dict(plot, id=plot_id), int(self.user["id"]), on_error=self.webhookError.emit,
+            ):
+                self.app_status_bar.showMessage("CAPTURE POSTED TO DISCORD", 4000)
             self._action_complete(result)
 
         self._run(

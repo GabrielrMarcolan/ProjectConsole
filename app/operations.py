@@ -11,12 +11,14 @@ from datetime import datetime, timezone, timedelta
 if __package__:
     from . import systems
     from .arsenal_icons import icon_for
+    from .map_rules import MANUAL_RECON_REASONS, announce_capture, map_actions_for
     from .database import is_admin_role
     from .battle import BattleService
     from .research import advance_research
 else:
     import systems
     from arsenal_icons import icon_for
+    from map_rules import MANUAL_RECON_REASONS, announce_capture, map_actions_for
     from database import is_admin_role
     from battle import BattleService
     from research import advance_research
@@ -3265,6 +3267,30 @@ class OperationService:
                 operation_id, int(actor_id), int(plot_id), mission_id, action,
                 cost, f"acting_npc={npc['name']}; {details}", now_iso(),
             ),
+        )
+
+    def map_actions(self, user_id):
+        """The map ACTION list this person sees (the PC combo, for phones too):
+        [{"code","label","cost","enabled","reason"}]. COMPLETE MISSION is
+        disabled, with the PC's tooltip as reason, unless the person is an
+        active administrator."""
+        with self.db.connect() as con:
+            user = con.execute("SELECT role, active FROM users WHERE id=?", (int(user_id),)).fetchone()
+        return map_actions_for(bool(user and user["active"] and is_admin_role(user["role"])))
+
+    def announce_capture(self, result, plot_before, actor_id=None, on_error=None):
+        """After a CONQUER: post the capture to Discord when LSH gained the
+        plot (the PC's rule; result = perform_territory_action's answer,
+        plot_before = the plot as the actor saw it). The post uses the plot's
+        new name. True when queued; never raises (on_error, default: logged).
+        actor_id is accepted for the callers' symmetry; it is not used."""
+        if not isinstance(result, dict) or not result.get("success"):
+            return False
+        plot_before = plot_before or {}
+        return announce_capture(
+            result.get("name") or plot_before.get("name"),
+            plot_before.get("actual_owner") or plot_before.get("owner"), "LSH",
+            result.get("plot_id") or plot_before.get("id"), on_error=on_error,
         )
 
     def manual_recon_availability(self, user_id, plot_id=None):
