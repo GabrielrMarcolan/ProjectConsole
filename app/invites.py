@@ -40,36 +40,55 @@ class Invite:
     fingerprint: str
 
 
-def encode_invite(invite: Invite) -> str:
-    data = {"v": 1, "n": invite.name, "s": invite.system, "h": list(invite.hosts), "p": int(invite.port),
-            "d": invite.database, "u": invite.username, "w": invite.password, "f": invite.fingerprint}
+def pack(data: dict, prefix: str) -> str:
+    """JSON -> zlib(9) -> base32 without padding, groups of 5 joined by '-', prefix first."""
     packed = zlib.compress(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), 9)
     text = base64.b32encode(packed).decode("ascii").rstrip("=")
-    return "-".join([PREFIX] + [text[i:i + 5] for i in range(0, len(text), 5)])
+    return "-".join([prefix] + [text[i:i + 5] for i in range(0, len(text), 5)])
 
 
-def decode_invite(text: str) -> Invite:
+def clean(text: str, prefix: str) -> str:
+    """Tolerant cleaning: whitespace/dashes removed, upper-cased, junk before the prefix and trailing non-base32 dropped."""
     raw = "".join(str(text or "").split()).replace("-", "").upper()
     # 11.0.10: pasted from a chat (`code`, ```code```, "here is the code: ...", a quote) it was "damaged"
-    start = raw.find(PREFIX)
+    start = raw.find(prefix)
     if start > 0:
         raw = raw[start:]
-    raw = re.sub(r"[^A-Z2-7]+$", "", raw)
-    if not raw.startswith(PREFIX) or len(raw) <= len(PREFIX):
+    return re.sub(r"[^A-Z2-7]+$", "", raw)
+
+
+def unpack(text: str, prefix: str) -> dict:
+    """The inverse of pack(); raises ValueError(DAMAGED) when the text is not a code with that prefix."""
+    raw = clean(text, prefix)
+    if not raw.startswith(prefix) or len(raw) <= len(prefix):
         raise ValueError(DAMAGED)
-    body = raw[len(PREFIX):]
+    body = raw[len(prefix):]
     try:
         packed = base64.b32decode(body + "=" * (-len(body) % 8))
         data = json.loads(zlib.decompress(packed).decode("utf-8"))
+    except (binascii.Error, zlib.error, ValueError, TypeError, UnicodeDecodeError):
+        raise ValueError(DAMAGED) from None
+    if not isinstance(data, dict):
+        raise ValueError(DAMAGED)
+    return data
+
+
+def encode_invite(invite: Invite) -> str:
+    return pack({"v": 1, "n": invite.name, "s": invite.system, "h": list(invite.hosts), "p": int(invite.port),
+                 "d": invite.database, "u": invite.username, "w": invite.password, "f": invite.fingerprint}, PREFIX)
+
+
+def decode_invite(text: str) -> Invite:
+    data = unpack(text, PREFIX)
+    try:
         if data.get("v") != 1:
             raise ValueError("version")
-        if not isinstance(data["h"], list) or isinstance(data["p"], bool) \
-                or not all(isinstance(host, str) and host.strip() for host in data["h"]):
+        if not isinstance(data["h"], list) or isinstance(data["p"], bool)                 or not all(isinstance(host, str) and host.strip() for host in data["h"]):
             raise ValueError("addresses")
         invite = Invite(name=str(data["n"]), system=str(data["s"]), hosts=tuple(str(h) for h in data["h"]),
                         port=int(data["p"]), database=str(data["d"]), username=str(data["u"]),
                         password=str(data["w"]), fingerprint=str(data["f"]))
-    except (binascii.Error, zlib.error, ValueError, KeyError, TypeError, UnicodeDecodeError):
+    except (ValueError, KeyError, TypeError):
         raise ValueError(DAMAGED) from None
     if not invite.hosts or not invite.database or not invite.username or not 1 <= invite.port <= 65535:
         raise ValueError(DAMAGED)

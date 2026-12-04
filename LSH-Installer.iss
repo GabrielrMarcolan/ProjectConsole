@@ -61,6 +61,7 @@ Filename: "{app}\LSH.exe"; Flags: postinstall nowait skipifnotsilent
 [UninstallRun]
 ; 11.0.0: stop this PC's LSH host (an upgrade's new version starts it again).
 Filename: "{app}\LSH.exe"; Parameters: "--host-stop"; Flags: runhidden waituntilterminated; RunOnceId: "StopLSHHost"
+Filename: "{app}\LSH.exe"; Parameters: "--mobile-service-stop"; Flags: runhidden waituntilterminated; RunOnceId: "StopLSHPhones"
 
 [Code]
 // 11.0.17: an update started from LSH used to leave nothing on screen between LSH

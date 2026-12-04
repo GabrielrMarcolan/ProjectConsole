@@ -47,7 +47,18 @@ def _resume_hosting_in_background():
         except Exception:                # (never stops the app from opening)
             pass
 
+    def resume_phones():
+        try:
+            try:
+                from .mobile import runner
+            except ImportError:
+                from mobile import runner
+            runner.resume_mobile_service()
+        except Exception:                # (never stops the app from opening)
+            pass
+
     threading.Thread(target=resume, daemon=True).start()
+    threading.Thread(target=resume_phones, daemon=True).start()
 
 
 def _auto_updater_class():
@@ -109,6 +120,15 @@ def main() -> int:
         except ImportError:
             import hosting
         return hosting.run_host() if "--host" in sys.argv else hosting.stop_hosting()
+    # 12.0.0: the headless phone service (Android app) and its uninstall counterpart: no window.
+    if "--mobile-service" in sys.argv or "--mobile-service-stop" in sys.argv:
+        try:
+            from .mobile import runner
+        except ImportError:
+            from mobile import runner
+        if "--mobile-service" in sys.argv:
+            return runner.run_mobile_service(version=version_label())
+        return 0 if runner.stop_mobile_service() else 1
     # 11.0.17: opened while an update installs: it would start a second update over the
     # first one. And every LSH window holds the window lock: the setup waits for it.
     if _setup_running():

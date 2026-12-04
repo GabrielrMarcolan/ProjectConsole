@@ -4,9 +4,9 @@ from __future__ import annotations
 from PySide6.QtCore import QObject, Property, QRunnable, Signal, Slot, QThreadPool, QCoreApplication, QTimer
 
 try:
-    from . import channel, db_registry, discord_webhooks, host_repair, hosting, systems
+    from . import channel, db_registry, discord_webhooks, host_repair, hosting
     from .database import LSHDatabase, is_admin_role
-    from .migrations import current_version
+    from .db_guard import foreign_database, system_refusal
     from .test_copy import (copy_info, hold_window_lock, make_test_copy, open_test_copy, pending_upgrade,
                             redeem_ticket, release_window_lock)
     from .postgres_connection import (
@@ -22,9 +22,8 @@ except ImportError:  # direct script execution
     import discord_webhooks
     import host_repair
     import hosting
-    import systems
     from database import LSHDatabase, is_admin_role
-    from migrations import current_version
+    from db_guard import foreign_database, system_refusal
     from test_copy import (copy_info, hold_window_lock, make_test_copy, open_test_copy, pending_upgrade,
                            redeem_ticket, release_window_lock)
     from postgres_connection import (
@@ -39,29 +38,6 @@ except ImportError:  # direct script execution
 USER_PRIORITY = 10    # QThreadPool priority of the user's own request (refreshes: 0)
 FOREIGN_STATUS = ("THIS DATABASE BELONGS TO THE PUBLISHED LSH // the dev build can only copy it: CHOOSE DATABASE > "
                   "MAKE A COPY FOR TESTING")
-
-
-def foreign_database(db):
-    """11.0.0: True when this (dev) build must not initialize, sign in to or
-    write to ``db``: it is a database the published build made, e.g. the
-    players' live one. Reads only; a failed read raises (never "empty").
-    The published build has nothing to guard and reads nothing here."""
-    if not channel.is_dev():
-        return False
-    with db.connect() as con:
-        version = current_version(con)
-    info = db.instance_info() if version else None
-    return not channel.may_open((info or {}).get("created_by_channel"), version)
-
-
-def system_refusal(db):
-    """11.0.0 Phase 2: why this build can't open ``db``'s game system (a
-    system it doesn't know, or one not available yet), else None. Reads only."""
-    with db.connect() as con:
-        version = current_version(con)
-    if version < 45:                          # (before lsh_instance: Motus Ultimatum)
-        return None
-    return systems.refusal(db.instance_info())
 
 
 class _WorkerSignals(QObject):

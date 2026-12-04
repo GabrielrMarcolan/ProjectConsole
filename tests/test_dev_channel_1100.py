@@ -344,7 +344,7 @@ class FailClosedTests(unittest.TestCase):
         db = LSHDatabase(path, initialize=False)
         never = AssertionError("the published build read the version for the dev guard")
         with patch.object(channel, "CHANNEL", "stable"), \
-                patch("qt_auth.current_version", side_effect=never), \
+                patch("db_guard.current_version", side_effect=never), \
                 patch("database.current_version", side_effect=never):
             self.assertFalse(foreign_database(db))          # no read at all in the published build
             db.initialize()                                  # no extra version read either

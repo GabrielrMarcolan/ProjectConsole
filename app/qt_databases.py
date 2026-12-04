@@ -694,6 +694,10 @@ class DatabasePicker(QDialog):
         host = QPushButton("HOST ON THIS PC...")
         host.clicked.connect(self._host)
         more.addWidget(host)
+        self.phones_button = QPushButton("PHONES...")
+        self.phones_button.setToolTip("Let phones join the chosen game, and see their invite.")
+        self.phones_button.clicked.connect(self._phones)
+        more.addWidget(self.phones_button)
         if channel.is_dev():
             self.copy_button = QPushButton("MAKE A COPY FOR TESTING...")
             self.copy_button.setToolTip("Dev build only: a copy of the chosen database, to try things on it.")
@@ -812,6 +816,7 @@ class DatabasePicker(QDialog):
         self.open_button.setEnabled(kind is not None)
         self.standard_button.setEnabled(kind == "entry")
         self.forget_button.setEnabled(kind == "entry")
+        self.phones_button.setEnabled(kind == "entry")
         self.delete_button.setEnabled(kind == "copy" or self._selected_game() is not None)
 
     def _open(self):
@@ -884,6 +889,15 @@ class DatabasePicker(QDialog):
         self.refresh()
         if wanted:
             self._create()
+
+    def _phones(self):
+        entry_id = self._selected_id()
+        if entry_id:
+            try:
+                from . import qt_phones
+            except ImportError:
+                import qt_phones
+            qt_phones.PhonesDialog(entry_id, self).exec()
 
     def _set_standard(self):
         entry_id = self._selected_id()

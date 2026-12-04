@@ -32,6 +32,8 @@ a = Analysis(
         # 11.0.12: updates from GitHub Releases (imported when LSH opens)
         'github_updates', 'qt_auto_update',
         'process_env',     # 11.0.19: programs LSH starts get their own _MEI folder
+        # 12.x: phones
+        'db_guard', 'mobile', 'mobile.phone_invite', 'mobile.sessions', 'mobile.events', 'mobile.config', 'mobile.server', 'mobile.runner', 'mobile.control', 'qt_phones', 'aiohttp', 'segno',
     ],
     hookspath=[],
     hooksconfig={},
