@@ -12,6 +12,7 @@ import asyncio
 import base64
 import binascii
 import functools
+import math
 
 from aiohttp import web
 
@@ -25,7 +26,12 @@ try:
 except ImportError:
     from mobile.server import USER_KEY, _error, _flag, _json_object, _ready, _state_error
 
-MAX_UPLOAD = 40 * 1024 * 1024      # the one route that takes files (send a message)
+MAX_THUMB_CHARS = 200_000          # (send_message keeps this much of a preview)
+# The one route that takes files (send a message): room for the most files the logic allows,
+# each at its largest in base64 with its preview, plus 1 MiB for the text and the JSON.
+MAX_UPLOAD = (operations.MAX_ATTACHMENTS
+              * (4 * math.ceil(operations.MAX_ATTACHMENT_BYTES / 3) + MAX_THUMB_CHARS)
+              + 1024 * 1024)
 MAX_TEXT = 4000
 MAX_AVATAR_IDS = 500
 MAX_ID_DIGITS = 18
@@ -229,9 +235,11 @@ def add_chat_routes(app: web.Application, games: dict) -> None:
             0 if raw_after == "0" else _text_id(raw_after, "That message"))
 
         def load():
-            # as the PC's _load_conversation_messages: read, then mark the chat read
+            # as the PC: opening a chat marks it read (_load_conversation_messages); a poll
+            # only when it brought messages (one arriving in between stays unread)
             rows = ops.messages(cid, uid) if after is None else ops.messages_after(cid, uid, after)
-            ops.mark_conversation_read(cid, uid)
+            if after is None or rows:
+                ops.mark_conversation_read(cid, uid)
             return rows
         rows = await _logic(load)
         return web.json_response({"messages": [_plain(row) for row in rows]})

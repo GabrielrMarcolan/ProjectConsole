@@ -2,6 +2,8 @@
 import _sandbox  # noqa: F401  (temp LOCALAPPDATA + memory keyring)
 import base64
 import io
+import json
+import math
 import sys
 import tempfile
 import unittest
@@ -115,6 +117,14 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         newer = (await self._call("bia", "GET", f"chat/c/{cid}/messages?after={sent['id']}"))["messages"]
         self.assertEqual([m["id"] for m in newer], [second])
         self.assertEqual((await self._unread("bia", cid))["unread_count"], 0)
+        # a poll that brings nothing doesn't mark the chat read (as the PC: a message that
+        # arrives between the read and the mark stays unread)
+        ops = chat.operations_for(self.games["g1"])
+        with mock.patch.object(ops, "mark_conversation_read", wraps=ops.mark_conversation_read) as marked:
+            empty = await self._call("bia", "GET", f"chat/c/{cid}/messages?after={second}")
+            self.assertEqual((empty["messages"], marked.call_count), ([], 0))
+            await self._call("bia", "GET", f"chat/c/{cid}/messages")
+            self.assertEqual(marked.call_count, 1)                     # (opening the chat does)
         # read / typing
         read = await self._call("ana", "POST", f"chat/c/{cid}/read")
         self.assertEqual(read, {"last_read_message_id": second})
@@ -232,6 +242,26 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         body = await self._call("ana", "POST", f"chat/c/{cid}/messages", status=413, data=io.BytesIO(over),
                                 headers={**self._auth("ana"), "Content-Type": "application/json"})
         self.assertEqual(body["error"], "too_large")
+
+    def test_upload_limit_covers_the_largest_message(self):
+        """MAX_UPLOAD follows the logic's limits: the most files, each at its largest in base64
+        with a full preview, plus the JSON around them."""
+        largest = MAX_ATTACHMENTS * (4 * math.ceil(MAX_ATTACHMENT_BYTES / 3) + 200_000)
+        self.assertGreaterEqual(chat.MAX_UPLOAD, largest + 64 * 1024)
+        self.assertLess(chat.MAX_UPLOAD, largest + 4 * 1024 * 1024)
+
+    async def test_four_full_size_files_fit(self):
+        cid = await self._dm()
+        size = MAX_ATTACHMENT_BYTES - MAX_ATTACHMENT_BYTES % 3      # (the largest the logic takes)
+        one = {"file_name": "f.bin", "mime_type": "x", "thumb_b64": "YWJj" * 50_000,
+               "data_b64": base64.b64encode(b"" * size).decode()}
+        payload = json.dumps({"text": "x" * 4000, "attachments": [one] * MAX_ATTACHMENTS}).encode()
+        self.assertGreater(len(payload), 40 * 1024 * 1024)              # (over the old 40 MiB limit)
+        sent = await self._call("ana", "POST", f"chat/c/{cid}/messages", data=io.BytesIO(payload),
+                                headers={**self._auth("ana"), "Content-Type": "application/json"})
+        messages = (await self._call("bia", "GET", f"chat/c/{cid}/messages"))["messages"]
+        self.assertEqual(messages[-1]["id"], sent["id"])
+        self.assertEqual([a["size_bytes"] for a in messages[-1]["attachments"]], [size] * MAX_ATTACHMENTS)
 
     async def test_upload_over_limit_without_length(self):
         """A chunked upload is read up to MAX_UPLOAD, then aiohttp's 413 becomes JSON too_large."""
