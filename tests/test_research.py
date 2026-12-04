@@ -122,6 +122,22 @@ class ResearchServiceTests(unittest.TestCase):
         self.assertEqual(tier4 - set(ATTRIBUTE_COST), set())
         self.assertFalse({node[0] for node in RESEARCH_NODES if node[3] < 4} & set(ATTRIBUTE_COST))
 
+    def test_state_says_which_nodes_need_a_choice_and_the_options(self):
+        node, _state = self._node("bsh_hereditario")
+        self.assertEqual(node["needs_choice"], "atributo")
+        self.assertEqual([o["value"] for o in node["choice_options"]], ["vigor", "tecnica", "mente", "nucleo"])
+        self.assertEqual([o["label"] for o in node["choice_options"]], ["VIGOR", "TÉCNICA", "MENTE", "NÚCLEO"])
+        node, _state = self._node("pod_alternativa")
+        self.assertEqual((node["needs_choice"], node["choice_options"]), ("poder", []))   # no ficha: no powers
+        plain, _state = self._node("bio")
+        self.assertEqual((plain["needs_choice"], plain["choice_options"]), (None, []))
+        sheets = SheetService(self.db)
+        sheets.set_discord_id(self.player, "78", self.gm)
+        sheet = sheets.create_sheet("Kai", 0, 2, 1, 1, self.player)
+        sheets.update_sheet(sheet, self.player, custom_dice={"raio": {"expr": "1d6", "categoria": "poder"}})
+        node, state = self._node("pod_alternativa")
+        self.assertEqual(node["choice_options"], [{"value": "raio", "label": "raio"}])
+
     def test_migration_finishes_running_projects_and_keeps_the_gms_texts(self):
         with self.db.connect() as con:
             con.execute("UPDATE research_nodes SET name=?, effect=? WHERE node_key='bio'", TEXTS_10_12["bio"])

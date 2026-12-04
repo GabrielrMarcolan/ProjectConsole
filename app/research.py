@@ -354,6 +354,16 @@ class ResearchService:
         powers = sorted(name for name, spec in custom.items() if isinstance(spec, dict) and spec.get("categoria") == "poder")
         return {"name": row["name"], "atributos": dict(row["data"]["atributos"]), "poderes": powers}
 
+    @staticmethod
+    def _choice_options(kind, ficha):
+        """What a node that asks for a choice offers (the PC dialog's list): the four attributes, or the
+        main ficha's PODER dice; [] for a node that asks nothing (or a ficha without powers)."""
+        if kind == "atributo":
+            return [{"value": key, "label": ATTRIBUTE_LABELS[key]} for key in ATTRIBUTES]
+        if kind == "poder":
+            return [{"value": name, "label": name} for name in (ficha or {}).get("poderes") or []]
+        return []
+
     # ------------------------------------------------------------ reads
     def research_state(self, user_id):
         """Every node with this user's status, plus balance and the running project."""
@@ -372,6 +382,8 @@ class ResearchService:
             node["choice"] = state.get("choice") or ""
             node["attr_cost"] = self.attribute_cost(node)
             node["reason"] = self.block_reason(node, progress, by_key, data, active is not None, ficha)
+            node["needs_choice"] = needs_choice(node["node_key"]) or None
+            node["choice_options"] = self._choice_options(node["needs_choice"], ficha)
             parent = node.get("parent_key")
             if node["status"] == "OPEN" and parent and progress.get(parent, {}).get("status") != "DONE":
                 node["status"] = "LOCKED"
