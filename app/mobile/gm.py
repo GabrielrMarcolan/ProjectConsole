@@ -44,8 +44,7 @@ MAX_TEXT = 4000
 MAX_KEY = 60
 MAX_PASSWORD = 1024
 # (the db's texts for a target that cannot be reached: a manager must not tell them from a missing one)
-_UNREACHABLE = ("User not found.", "Only an administrator may manage administrator accounts.",
-                "You may manage users only up to your own clearance level.")
+_UNREACHABLE = ("User not found.",)
 
 
 def _gone(message: str) -> Refused:
@@ -126,9 +125,10 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
         return text_id(request.match_info[key], what)
 
     def reachable(db, user, target_id):
-        """The target's row, or the uniform refusal when it is missing / out of reach."""
+        """The target's row, or the uniform refusal when it is missing (an account out of a
+        manager's reach is no secret, USERS lists everyone: the db refuses it in its own words)."""
         target = db.get_user(target_id)
-        if target is None or not in_reach(user, target):
+        if target is None:
             raise _gone(USER_GONE)
         return target
 

@@ -192,9 +192,8 @@ class GmEndpointMixin:
         edit = await self._call("mgr", "GET", "gm/users/form", params={"target": str(self.fx.ana)})
         self.assertEqual(edit["defaults"]["display_name"], "Ana")
         self.assertEqual(edit["roles"], ["AGENT"])
-        for target in (99999, self.fx.gm):          # missing, or an admin a manager cannot reach
-            body = await self._call("mgr", "GET", "gm/users/form", status=403, params={"target": str(target)})
-            self.assertEqual(body["message"], UNAVAILABLE)
+        body = await self._call("mgr", "GET", "gm/users/form", status=403, params={"target": "99999"})
+        self.assertEqual(body["message"], UNAVAILABLE)
         await self._call("mgr", "GET", "gm/users/form", status=400, params={"target": "x"})
         await self._call("ana", "GET", "gm/users/form", status=403)
 
@@ -228,12 +227,15 @@ class GmEndpointMixin:
             body = await self._call("mgr", "PUT", f"gm/users/{self.fx.ana}", status=403, json={**self.EDIT, **change})
             self.assertIn(text, body["message"].lower(), change)
         self.assertEqual(self._user(self.fx.ana)["clearance"], 2)
-        # an admin (or an account above the manager) is out of reach: the uniform message, nothing changed
-        for target in (self.fx.gm, 99999):
-            for method, path, kwargs in (("PUT", f"gm/users/{target}", {"json": self.EDIT}),
-                                         ("POST", f"gm/users/{target}/deactivate", {})):
-                body = await self._call("mgr", method, path, status=403, **kwargs)
-                self.assertEqual(body["message"], UNAVAILABLE, (method, target))
+        # an admin is out of reach: the db's own message; a missing id: the uniform one; nothing changed
+        for method, path, kwargs in (("PUT", f"gm/users/{self.fx.gm}", {"json": self.EDIT}),
+                                     ("POST", f"gm/users/{self.fx.gm}/deactivate", {})):
+            body = await self._call("mgr", method, path, status=403, **kwargs)
+            self.assertEqual(body["message"], "Only an administrator may manage administrator accounts.", method)
+        for method, path, kwargs in (("PUT", "gm/users/99999", {"json": self.EDIT}),
+                                     ("POST", "gm/users/99999/deactivate", {})):
+            body = await self._call("mgr", method, path, status=403, **kwargs)
+            self.assertEqual(body["message"], UNAVAILABLE, method)
         self.assertEqual(self._user(self.fx.gm)["active"], 1)
         self.assertEqual(self._user(self.fx.gm)["display_name"], "GM")
 
