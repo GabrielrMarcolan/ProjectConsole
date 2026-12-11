@@ -515,6 +515,113 @@ class MapEventTests(unittest.TestCase):
         self._once()
 
 
+class BattleEventTests(unittest.TestCase):
+    RAIVA = "566326788955832331"
+
+    def setUp(self):
+        from battle import BattleService
+        from fichas import SheetService
+        self._missions = mock.patch.object(OperationService, "require_mission", False)
+        self._missions.start()
+        self.folder = tempfile.TemporaryDirectory()
+        self.db = db = LSHDatabase(Path(self.folder.name) / "x.sqlite3")
+        self.gm = db.create_user("gm", "GM", "secure-password-000", rank="AGENTE", role="ADMIN", clearance=5)
+        self.raiva = db.create_user("raiva", "Raiva", "secure-password-111", rank="AGENTE")
+        self.other = db.create_user("other", "Other", "secure-password-222", rank="AGENTE")
+        sheets = SheetService(db)
+        sheets.set_discord_id(self.raiva, self.RAIVA, self.gm)
+        sheets.import_fichas({"Raiva": {
+            "dono": int(self.RAIVA), "principal": True, "atributos": {"vigor": 5, "tecnica": 2, "mente": 4, "nucleo": 5},
+            "vida": 60, "vida_atual": 60, "forca_vontade": 50, "forca_vontade_atual": 50}}, self.gm)
+        sheet_id = sheets.list_sheets(self.gm)[0]["id"]
+        OperationService(db).start_operation("Op", [self.raiva, self.other], self.gm)
+        self.battle = battle = BattleService(db)
+        sid = self.sid = battle.create_session("Docas", 12, 10, self.gm)
+        self.pins = {
+            "raiva": battle.add_pin(sid, "PLAYER", "Raiva", self.gm, sheet_id=sheet_id, x=2, y=5),
+            "other": battle.add_pin(sid, "PLAYER", "Other", self.gm, user_id=self.other, x=1, y=1),
+            "thug": battle.add_pin(sid, "ENEMY", "Thug", self.gm, preset_initiative=1, x=4, y=5)}
+        battle.start_battle(sid, self.gm)
+        battle.roll_initiative_for_discord(self.RAIVA)
+        battle.roll_initiative(self.pins["other"], self.other)
+        self.watcher = live.GameWatcher(G, db, EventBus())
+        self.watcher.prime()
+
+    def tearDown(self):
+        self.folder.cleanup()
+        self._missions.stop()
+
+    def _pass(self):
+        return [e for e in self.watcher.poll_once() if e[0].startswith("battle")]
+
+    def _turn_pin(self):
+        return self.battle.session_state(self.sid, self.gm)["session"]["turn_pin_id"]
+
+    def _go_to(self, name):
+        for _ in range(12):
+            if self._turn_pin() == self.pins[name]:
+                return
+            self.battle.next_turn(self.sid, self.gm)
+        self.fail("no turn")
+
+    def test_prime_skips_history_and_quiet_pass(self):
+        self.assertEqual(self._pass(), [])
+        fresh = live.GameWatcher(G, self.db, EventBus())
+        fresh.prime()
+        self.assertEqual([e for e in fresh.poll_once() if e[0].startswith("battle")], [])
+
+    def test_move_emits_battle_to_everyone(self):
+        self._go_to("thug")
+        self._pass()
+        self.battle.move_pin(self.pins["thug"], 5, 5, self.gm)
+        self.assertEqual(self._pass(), [("battle", {"session_id": self.sid}, None, None)])
+        self.assertEqual(self._pass(), [])
+
+    def test_next_turn_notifies_the_owner_once(self):
+        self._go_to("thug")
+        self._pass()
+        for name, user in (("raiva", self.raiva), ("other", self.other)):
+            self._go_to(name)
+            events = self._pass()
+            turns = [e for e in events if e[0] == "battle_turn"]
+            self.assertEqual(len(turns), 1, events)
+            self.assertEqual(turns[0][2], [user])
+            self.assertEqual(turns[0][3], {"title": "BATALHA", "body": "Sua vez: " + name.capitalize(),
+                                           "tag": f"battle:{self.sid}", "open": "lsh://batalha"})
+            self.assertIn(("battle", {"session_id": self.sid}, None, None), events)
+            self.assertEqual(self._pass(), [])
+        self._go_to("thug")
+        self.assertEqual([e[0] for e in self._pass()], ["battle"])     # (nobody owns the enemy)
+
+    def test_reaction_request_notifies_the_defender_once(self):
+        self._go_to("thug")
+        self._pass()
+        self.battle.npc_attack(self.pins["thug"], self.pins["raiva"], "Faca", "30", "4", self.gm)
+        events = self._pass()
+        reacts = [e for e in events if e[0] == "battle_react"]
+        self.assertEqual(len(reacts), 1, events)
+        self.assertEqual(reacts[0][2], [self.raiva])
+        self.assertEqual(reacts[0][3], {"title": "BATALHA", "body": "Reaja: Thug → Raiva",
+                                        "tag": f"battle:{self.sid}", "open": "lsh://batalha"})
+        self.assertIn(("battle", {"session_id": self.sid}, None, None), events)
+        self.assertEqual(self._pass(), [])
+        self.assertEqual(len([n for n in events if n[3] is not None]), 1)
+
+    def test_token_reads_postgres_style_rows(self):
+        class Row(dict):
+            def __getitem__(self, key):
+                return super().__getitem__(key)      # (integer keys are not columns)
+
+        class Con:
+            def execute(inner, sql):
+                return inner
+            def fetchall(inner):
+                return [Row({0: 1, 1: 2, 2: 0, 3: "BATTLE", 4: 1, 5: 7, 6: 0, 7: 0, 8: 0, 9: 0, 10: 0})]
+        tokens, turns = live.GameWatcher._battle_tokens(Con())
+        self.assertEqual(turns, {1: (7, 1)})
+        self.assertEqual(tokens[1][3], "BATTLE")
+
+
 class RunTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()

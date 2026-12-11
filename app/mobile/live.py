@@ -64,6 +64,18 @@ _MAP_HASHED_SQL = tuple(f"SELECT * FROM {table} ORDER BY {order}" for table, ord
     ("operation_mission_reports", "1, 2, 3"), ("operation_points", "1"), ("operation_npcs", "1"),
     ("operation_npc_points", "1"), ("operation_squads", "1"), ("operation_squad_members", "1, 2"),
     ("squad_join_requests", "1"), ("operation_settings", "1")))
+# What the battle screen reads: one row per session (its version, the linked fichas' versions, the
+# turn, the requests waiting / filed and the newest log event) from one statement, read by index.
+_BATTLE_SQL = (
+    "SELECT s.id, s.version, s.background_version, s.status, s.battle_round, s.turn_pin_id, "
+    "(SELECT COALESCE(SUM(c.version),0) FROM character_sheets c WHERE c.id IN "
+    "(SELECT p.sheet_id FROM battle_pins p WHERE p.session_id=s.id)), "
+    "(SELECT COUNT(*) FROM battle_damage_requests r WHERE r.session_id=s.id), "
+    "(SELECT COALESCE(MAX(r.id),0) FROM battle_damage_requests r WHERE r.session_id=s.id), "
+    "(SELECT COUNT(*) FROM battle_damage_requests r WHERE r.session_id=s.id AND r.status='PENDING'), "
+    "(SELECT COALESCE(MAX(e.id),0) FROM battle_events e WHERE e.session_id=s.id) "
+    "FROM battle_sessions s ORDER BY s.id")
+_BATTLE_NOTIFY = {"tag": "battle:{sid}", "open": "lsh://batalha"}
 
 
 def publish_all(bus, game_id: str, events) -> None:
@@ -95,6 +107,9 @@ class GameWatcher:
         self._last_request = 0                    # newest sheet request id seen
         self._resources: tuple = ()               # token over the arsenal / economy / inventory / research tables
         self._map: tuple = ()                     # token over the map / operation / squad tables
+        self._battle: dict[int, tuple] = {}       # session -> change token
+        self._turns: dict[int, tuple] = {}        # session -> (turn pin, round) while it is fighting
+        self._waiting: frozenset = frozenset()    # ids of the requests waiting for a player's reaction
         self._recent: deque = deque(maxlen=_RECENT_MESSAGES)   # (message, conversation, sender)
 
     # ------------------------------------------------------------ the snapshots
@@ -161,6 +176,50 @@ class GameWatcher:
             digest.update(b"|")
         return aggregates + (digest.hexdigest(),)
 
+    @staticmethod
+    def _battle_tokens(con) -> tuple:
+        """({session: token}, {session: (turn pin, round)} of the fighting ones); rows read by index."""
+        tokens, turns = {}, {}
+        for row in con.execute(_BATTLE_SQL).fetchall():
+            values = tuple(row[i] for i in range(11))
+            sid = int(values[0])
+            tokens[sid] = values
+            if values[3] == "BATTLE" and int(values[4] or 0) >= 1 and values[5] is not None:
+                turns[sid] = (int(values[5]), int(values[4]))
+        return tokens, turns
+
+    @staticmethod
+    def _waiting_reactions(con) -> dict:
+        """request id -> (session, attacker pin, target pin, controller user) of the hits waiting for a player."""
+        found = {}
+        for row in con.execute("SELECT id, session_id, pin_id, target_pin_id, payload_json FROM battle_damage_requests "
+                               "WHERE status='PENDING' ORDER BY id").fetchall():
+            try:
+                info = (json.loads(row[4] or "{}") or {}).get("reacao") or {}
+                controller = int(info.get("controller") or 0)
+            except (ValueError, TypeError, AttributeError):
+                continue
+            if info.get("estado") == "AGUARDANDO" and controller:
+                found[int(row[0])] = (int(row[1]), int(row[2]), int(row[3]), controller)
+        return found
+
+    @staticmethod
+    def _pin_owners(con, pin_ids) -> dict:
+        """pin -> (session, name, hidden, {users who own it}): the linked user and the ficha's owner."""
+        ids = sorted(set(pin_ids))
+        if not ids:
+            return {}
+        marks = ",".join("?" for _ in ids)
+        owners = {}
+        for row in con.execute(
+                f"SELECT p.id, p.session_id, p.name, p.hidden, p.user_id, "
+                f"(SELECT u.id FROM users u WHERE u.discord_id=c.owner_discord_id AND u.active=1) "
+                f"FROM battle_pins p LEFT JOIN character_sheets c ON c.id=p.sheet_id WHERE p.id IN ({marks})",
+                ids).fetchall():
+            users = {int(row[i]) for i in (4, 5) if row[i] is not None}
+            owners[int(row[0])] = (int(row[1]), str(row[2]), bool(row[3]), users)
+        return owners
+
     def prime(self) -> None:
         """Start from the database as it is now: nothing that already happened is published."""
         with self.db.connect() as con:
@@ -173,6 +232,8 @@ class GameWatcher:
             self._sheets, self._pending, self._last_request = self._sheet_tokens(con)
             self._resources = self._resources_token(con)
             self._map = self._map_token(con)
+            self._battle, self._turns = self._battle_tokens(con)
+            self._waiting = frozenset(self._waiting_reactions(con))
         self._recent.clear()
         self._primed = True
 
@@ -198,6 +259,13 @@ class GameWatcher:
             sheets, pending, newest_request = self._sheet_tokens(con)
             resources = self._resources_token(con)
             map_token = self._map_token(con)
+            battle, turns = self._battle_tokens(con)
+            waiting = self._waiting_reactions(con)
+            fresh = {rid: info for rid, info in waiting.items() if rid not in self._waiting}
+            moved = {sid: turn for sid, turn in turns.items() if turn != self._turns.get(sid)}
+            owners = self._pin_owners(
+                con, [turn[0] for turn in moved.values()]
+                + [pin for info in fresh.values() for pin in info[1:3]])
             # requests decided since the last pass: no longer waiting, or born decided in between
             gone = sorted(self._pending - pending)
             decided = []
@@ -275,11 +343,31 @@ class GameWatcher:
         if map_token != self._map:
             events.append(("map", {}, None, None))
         self._map = map_token
+        for sid in sorted(set(battle) | set(self._battle)):
+            if battle.get(sid) != self._battle.get(sid):
+                events.append(("battle", {"session_id": sid}, None, None))
+        for sid in sorted(moved):
+            owned = owners.get(moved[sid][0])
+            if owned and not owned[2]:
+                for user in sorted(owned[3]):
+                    events.append(("battle_turn", {"session_id": sid, "pin_id": moved[sid][0], "name": owned[1]},
+                                   [user], self._battle_notify(sid, f"Sua vez: {owned[1]}")))
+        for rid in sorted(fresh):
+            sid, attacker, target, controller = fresh[rid]
+            if attacker in owners and target in owners:
+                events.append(("battle_react", {"session_id": sid, "request_id": rid, "pin_id": target},
+                               [controller], self._battle_notify(
+                                   sid, f"Reaja: {owners[attacker][1]} → {owners[target][1]}")))
+        self._battle, self._turns, self._waiting = battle, turns, frozenset(waiting)
         for req in decided:
             rid, status, summary = int(req["id"]), str(req["status"]), str(req["summary"] or "")
             events.append(("sheet_request", {"id": rid, "status": status, "summary": summary},
                            [int(req["requester_id"])], None))   # (no notify: the notification row has it)
         return events
+
+    @staticmethod
+    def _battle_notify(sid: int, body: str) -> dict:
+        return {"title": "BATALHA", "body": body, **{k: v.format(sid=sid) for k, v in _BATTLE_NOTIFY.items()}}
 
     def _notification(self, note, members: dict) -> tuple:
         nid, user = int(note["id"]), int(note["user_id"])
