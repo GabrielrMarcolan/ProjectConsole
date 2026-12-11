@@ -54,6 +54,13 @@ _HASHED_SQL = (
 # What the map / operation / squads screens read: the append-only operation_actions and the map
 # image stamp (campaign_assets token) as scalar subqueries, every other small table hashed whole
 # (SELECT *, so a column added later is covered too; ordinals sort by each table's primary key).
+# What the DOCUMENTS screens read: newest id, count, deleted count and newest version as scalar
+# subqueries (one statement), the templates hashed whole.
+_DOCUMENTS_SQL = ("SELECT (SELECT COALESCE(MAX(id),0) FROM documents) AS a0, "
+                  "(SELECT COUNT(*) FROM documents) AS a1, "
+                  "(SELECT COUNT(*) FROM documents WHERE deleted_at IS NOT NULL) AS a2, "
+                  "(SELECT COALESCE(MAX(id),0) FROM document_versions) AS a3")
+_DOCUMENTS_HASHED_SQL = "SELECT * FROM document_templates ORDER BY id"
 _MAP_SQL = ("SELECT (SELECT COUNT(*) FROM operation_actions) AS a0, "
             "(SELECT COALESCE(MAX(id),0) FROM operation_actions) AS a1, "
             "(SELECT MAX(token) FROM campaign_assets WHERE key='map_image') AS a2")
@@ -106,6 +113,7 @@ class GameWatcher:
         self._pending: frozenset = frozenset()    # ids of the sheet requests waiting
         self._last_request = 0                    # newest sheet request id seen
         self._resources: tuple = ()               # token over the arsenal / economy / inventory / research tables
+        self._documents: tuple = ()               # token over the documents / versions / templates tables
         self._map: tuple = ()                     # token over the map / operation / squad tables
         self._battle: dict[int, tuple] = {}       # session -> change token
         self._turns: dict[int, tuple] = {}        # session -> (turn pin, round) while it is fighting
@@ -163,6 +171,16 @@ class GameWatcher:
                 digest.update(json.dumps([item[i] for i in range(len(item))], default=str).encode("utf-8"))
                 digest.update(b";")
             digest.update(b"|")
+        return aggregates + (digest.hexdigest(),)
+
+    @staticmethod
+    def _documents_token(con) -> tuple:
+        row = con.execute(_DOCUMENTS_SQL).fetchone()
+        aggregates = tuple(row[i] for i in range(4))
+        digest = hashlib.sha1()
+        for item in con.execute(_DOCUMENTS_HASHED_SQL).fetchall():
+            digest.update(json.dumps([item[i] for i in range(len(item))], default=str).encode("utf-8"))
+            digest.update(b";")
         return aggregates + (digest.hexdigest(),)
 
     @staticmethod
@@ -254,6 +272,7 @@ class GameWatcher:
             self._sheets, self._pending, self._last_request = self._sheet_tokens(con)
             self._resources = self._resources_token(con)
             self._map = self._map_token(con)
+            self._documents = self._documents_token(con)
             self._battle, self._turns = self._battle_tokens(con)
             self._waiting = frozenset(self._waiting_reactions(con))
         self._recent.clear()
@@ -281,6 +300,7 @@ class GameWatcher:
             sheets, pending, newest_request = self._sheet_tokens(con)
             resources = self._resources_token(con)
             map_token = self._map_token(con)
+            documents = self._documents_token(con)
             battle, turns = self._battle_tokens(con)
             waiting = self._waiting_reactions(con)
             fresh = {rid: info for rid, info in waiting.items() if rid not in self._waiting}
@@ -367,6 +387,9 @@ class GameWatcher:
         if map_token != self._map:
             events.append(("map", {}, None, None))
         self._map = map_token
+        if documents != self._documents:
+            events.append(("documents", {}, None, None))
+        self._documents = documents
         for sid in sorted(set(battle) | set(self._battle)):
             if battle.get(sid) != self._battle.get(sid):
                 events.append(("battle", {"session_id": sid}, None, None))
