@@ -74,7 +74,7 @@ from PySide6.QtWidgets import (
 from datetime import datetime
 
 try:
-    from .database import CLEARANCES, CREDIT_GRADES, DIVISIONS, DOC_TYPES, USER_RANKS, is_admin_role
+    from .database import CLEARANCES, CREDIT_GRADES, DIVISIONS, DOC_TYPES, is_admin_role
     from .operations import MAP_HEIGHT, MAP_WIDTH, MAX_ATTACHMENT_BYTES, REACTIONS, OperationService, OWNERS, SETTING_LABELS, setting_range
     from .map_rules import MANUAL_RECON_REASONS, announce_capture, map_actions_for
     from .template_samples import ALL_FIELDS_TEST_NAME, all_fields_test_template
@@ -83,10 +83,10 @@ try:
         save_remembered_login, saved_connection_settings, saved_password,
     )
     from .crt_sounds import CRTSounds
-    from .migrations import suggested_arsenal_price
+    from . import gm_forms
     from .research import TIER_LABELS, ResearchService
     from . import easter_eggs
-    from .qt_icons import ICON_CHOICES, arsenal_icon, auto_icon, icon_for
+    from .qt_icons import arsenal_icon, auto_icon, icon_for
     from .battle import (
         ATTRIBUTE_BUTTONS, CONDITION_PRESETS, BattleService, clean_condition_config, condition_summary,
         players_view,
@@ -123,7 +123,7 @@ try:
         mission_ping_kind,
     )
 except ImportError:
-    from database import CLEARANCES, CREDIT_GRADES, DIVISIONS, DOC_TYPES, USER_RANKS, is_admin_role
+    from database import CLEARANCES, CREDIT_GRADES, DIVISIONS, DOC_TYPES, is_admin_role
     from operations import MAP_HEIGHT, MAP_WIDTH, MAX_ATTACHMENT_BYTES, REACTIONS, OperationService, OWNERS, SETTING_LABELS, setting_range
     from map_rules import MANUAL_RECON_REASONS, announce_capture, map_actions_for
     from template_samples import ALL_FIELDS_TEST_NAME, all_fields_test_template
@@ -132,10 +132,10 @@ except ImportError:
         save_remembered_login, saved_connection_settings, saved_password,
     )
     from crt_sounds import CRTSounds
-    from migrations import suggested_arsenal_price
+    import gm_forms
     from research import TIER_LABELS, ResearchService
     import easter_eggs
-    from qt_icons import ICON_CHOICES, arsenal_icon, auto_icon, icon_for
+    from qt_icons import arsenal_icon, auto_icon, icon_for
     from battle import (
         ATTRIBUTE_BUTTONS, CONDITION_PRESETS, BattleService, clean_condition_config, condition_summary,
         players_view,
@@ -748,10 +748,7 @@ def money_html(resources=0, data=0, words=False, size=None, free="FREE"):
 
 
 def _branch(tier):
-    try:
-        return f"RAMIFICAÇÃO {ROMAN.get(int(tier), tier)}"
-    except (TypeError, ValueError):
-        return "RAMIFICAÇÃO ?"
+    return gm_forms.branch_label(tier)
 
 
 class SmoothScroller(QObject):
@@ -9776,6 +9773,7 @@ class MainWindow(QMainWindow):
         node = self._selected_research()
         if node is None:
             return
+        choices = gm_forms.research_node_form()
         dialog = QDialog(self)
         dialog.setWindowTitle("Edit research")
         dialog.resize(520, 360)
@@ -9783,13 +9781,12 @@ class MainWindow(QMainWindow):
         name = QLineEdit(node["name"])
         effect = QPlainTextEdit(node["effect"] or "")
         cost = QSpinBox()
-        cost.setRange(0, 50)
-        cost.setSuffix(" DATA")
+        cost.setRange(*choices["cost_range"])
+        cost.setSuffix(choices["cost_suffix"])
         cost.setValue(int(node["data_cost"]))
         attribute = QComboBox()
-        attribute.addItem("none (DATA only)", "")
-        for key in ATTRIBUTES:
-            attribute.addItem(f"+ 1 {ATTRIBUTE_LABELS[key]} from the main ficha", key)
+        for choice in choices["attr_costs"]:
+            attribute.addItem(choice["label"], choice["key"])
         attribute.setCurrentIndex(max(0, attribute.findData(str(node.get("attr_cost") or ""))))
         for label, widget in (("Name", name), ("Perk", effect), ("Cost", cost), ("Also costs", attribute)):
             form.addRow(label, widget)
@@ -11448,6 +11445,7 @@ class MainWindow(QMainWindow):
                       "LOADING ITEMS")
             return
         existing = dict(existing or {})
+        choices = gm_forms.arsenal_item_form(self.operations, list(catalog or []))
         dialog = QDialog(self)
         dialog.setWindowTitle("Edit arsenal item" if existing else "New arsenal item")
         dialog.resize(520, 480)
@@ -11455,45 +11453,46 @@ class MainWindow(QMainWindow):
         name = QLineEdit(str(existing.get("name", "")))
         description = QPlainTextEdit(str(existing.get("description", "")))
         category = QComboBox()
-        for key, color in ARSENAL_CATEGORY_COLORS.items():
-            category.addItem(key, key)
-            category.setItemData(category.count() - 1, QColor(color), Qt.ItemDataRole.ForegroundRole)
-        category.setCurrentIndex(max(0, category.findData(str(existing.get("category") or "UTILIDADES").upper())))
+        for choice in choices["categories"]:
+            category.addItem(choice["label"], choice["key"])
+            category.setItemData(category.count() - 1, QColor(ARSENAL_CATEGORY_COLORS.get(choice["key"], GREEN)),
+                                 Qt.ItemDataRole.ForegroundRole)
+        category.setCurrentIndex(max(0, category.findData(
+            str(existing.get("category") or choices["defaults"]["category"]).upper())))
         branch = QComboBox()
-        for tier in range(1, 6):
-            branch.addItem(_branch(tier), tier)
+        for choice in choices["branches"]:
+            branch.addItem(choice["label"], choice["tier"])
         branch.setCurrentIndex(max(0, branch.findData(int(existing.get("tier", 1) or 1))))
         resources = QSpinBox()
-        resources.setRange(0, 1000000000)
+        resources.setRange(*choices["cost_range"])
         resources.setValue(int(existing.get("resource_cost", 0) or 0))
         data = QSpinBox()
-        data.setRange(0, 1000000000)
+        data.setRange(*choices["cost_range"])
         data.setValue(int(existing.get("data_cost", 0) or 0))
         active = QCheckBox("Available to operators")
         active.setChecked(bool(int(existing.get("active", 1) or 0)) if existing else True)
         durability = QSpinBox()
-        durability.setRange(0, 99)
-        durability.setSpecialValueText("forever")
-        durability.setSuffix(" operation(s)")
+        durability.setRange(choices["durability"]["min"], choices["durability"]["max"])
+        durability.setSpecialValueText(choices["durability"]["zero"])
+        durability.setSuffix(choices["durability"]["suffix"])
         durability.setValue(int(existing.get("durability_ops", 0) or 0))
         durability.setToolTip("How many operations the item lasts after it is acquired (0 = forever).")
         uses = QSpinBox()                                  # 10.23: in the ficha's INVENTÁRIO
-        uses.setRange(0, 99)
-        uses.setSpecialValueText("no limit")
-        uses.setSuffix(" use(s)")
+        uses.setRange(choices["uses"]["min"], choices["uses"]["max"])
+        uses.setSpecialValueText(choices["uses"]["zero"])
+        uses.setSuffix(choices["uses"]["suffix"])
         uses.setValue(int(existing.get("uses", 0) or 0))
         uses.setToolTip("Uses of each copy once it is in a ficha's INVENTÁRIO: a USE, or its attack in a "
                         "battle. The last one spends the copy (it leaves the loadout).")
         becomes = QComboBox()
-        becomes.addItem("— an APETRECHO made for it (no attack / bonus) —", None)
-        for item in catalog or []:
-            becomes.addItem(f"{item['name']}  ·  {item['text']}"[:90], item["id"])
+        for choice in choices["becomes"]:
+            becomes.addItem(choice["label"], choice["id"])
         becomes.setCurrentIndex(max(0, becomes.findData(existing.get("item_type_id"))))
         becomes.setToolTip("What it is in the ficha's INVENTÁRIO: an ITEM CATALOG item gives its attack and "
                            "bonuses (a weapon, armour...)")
         icon = QComboBox()
-        for key, label in ICON_CHOICES:
-            icon.addItem(label, key)
+        for choice in choices["icons"]:
+            icon.addItem(choice["label"], choice["key"])
         icon.setCurrentIndex(max(0, icon.findData(str(existing.get("icon") or ""))))
         preview = QLabel()
 
@@ -11514,7 +11513,7 @@ class MainWindow(QMainWindow):
         use_suggested.setToolTip("Fill the costs with the suggested price")
 
         def suggestion():
-            return suggested_arsenal_price(int(branch.currentData() or 1), durability.value())
+            return gm_forms.suggested_price(int(branch.currentData() or 1), durability.value())
 
         def update_suggestion(*_args):
             res, dat = suggestion()
@@ -11661,12 +11660,12 @@ class MainWindow(QMainWindow):
             return
         target = users[labels.index(selected)]
         currency, ok = QInputDialog.getItem(
-            self, "Adjust balance", "Currency", ["RESOURCES", "DATA"], 0, False
+            self, "Adjust balance", "Currency", list(gm_forms.ECONOMY_CURRENCIES), 0, False
         )
         if not ok:
             return
         amount, ok = QInputDialog.getInt(
-            self, "Adjust balance", "Signed amount (negative to subtract)", 1, -1000000, 1000000
+            self, "Adjust balance", "Signed amount (negative to subtract)", 1, *gm_forms.ECONOMY_RANGE
         )
         if not ok:
             return
@@ -11846,15 +11845,14 @@ class MainWindow(QMainWindow):
     def _grades_you_can_give(self, keep=None):
         """Credit grades this account may hand out: all for the GM, up to
         your own for a clearance-4 manager (plus the one being kept)."""
-        if is_admin_role(self.user["role"]):
-            return list(CREDIT_GRADES)
-        own = str(self.user.get("credit_grade") or CREDIT_GRADES[0]).upper()
-        grades = list(CREDIT_GRADES[:CREDIT_GRADES.index(own) + 1]) if own in CREDIT_GRADES else [CREDIT_GRADES[0]]
-        if keep in CREDIT_GRADES and keep not in grades:
-            grades.append(keep)
-        return grades
+        return gm_forms.grades_you_can_give(self.user, keep=keep)
 
     def create_user(self):
+        try:
+            choices = gm_forms.user_form(self.user)
+        except PermissionError as exc:          # (the USERS page is hidden from them anyway)
+            QMessageBox.warning(self, "Access denied", str(exc))
+            return
         dialog = QDialog(self)
         dialog.setWindowTitle("Create operator account")
         form = QFormLayout(dialog)
@@ -11863,15 +11861,15 @@ class MainWindow(QMainWindow):
         password = QLineEdit()
         password.setEchoMode(QLineEdit.EchoMode.Password)
         rank = QComboBox()
-        rank.addItems(["AGENTE", "AGENTE ESPECIAL", "COMANDANTE", "ESPECIALISTA", "TENENTE", "CAPITÃO"])
+        rank.addItems(choices["ranks"])
         grade = QComboBox()
-        grade.addItems(self._grades_you_can_give())
+        grade.addItems(choices["grades"])
         division = QComboBox()
-        division.addItems(["", *DIVISIONS])
+        division.addItems(choices["divisions"])
         clearance = QSpinBox()
-        clearance.setRange(1, 5 if is_admin_role(self.user["role"]) else int(self.user["clearance"]))
+        clearance.setRange(choices["clearance_min"], choices["clearance_max"])
         role = QComboBox()
-        role.addItems(["AGENT", "ADMIN", "MOON"] if is_admin_role(self.user["role"]) else ["AGENT"])
+        role.addItems(choices["roles"])
         for label, widget in (
             ("Username", username), ("Display name", display), ("Password (10+ characters)", password),
             ("Rank", rank), ("Credit grade", grade), ("Division", division),
@@ -11930,24 +11928,29 @@ class MainWindow(QMainWindow):
         if not target:
             QMessageBox.information(self, "Users", "That account is no longer available.")
             return
+        try:
+            choices = gm_forms.user_form(self.user, target)
+        except PermissionError as exc:          # (the USERS page is hidden from them anyway)
+            QMessageBox.warning(self, "Access denied", str(exc))
+            return
         dialog = QDialog(self)
         dialog.setWindowTitle(f"Edit account // {target['username']}")
         form = QFormLayout(dialog)
         display = QLineEdit(str(target["display_name"]))
         rank = QComboBox()
-        rank.addItems(USER_RANKS)
+        rank.addItems(choices["ranks"])
         rank.setCurrentText(str(target["rank"]))
         grade = QComboBox()
-        grade.addItems(self._grades_you_can_give(keep=str(target["credit_grade"])))
+        grade.addItems(choices["grades"])
         grade.setCurrentText(str(target["credit_grade"]))
         division = QComboBox()
-        division.addItems(["", *DIVISIONS])
+        division.addItems(choices["divisions"])
         division.setCurrentText(str(target["division"] or ""))
         clearance = QSpinBox()
-        clearance.setRange(1, 5 if is_admin_role(self.user["role"]) else int(self.user["clearance"]))
+        clearance.setRange(choices["clearance_min"], choices["clearance_max"])
         clearance.setValue(int(target["clearance"]))
         role = QComboBox()
-        role.addItems(["AGENT", "ADMIN", "MOON"] if is_admin_role(self.user["role"]) else ["AGENT"])
+        role.addItems(choices["roles"])
         role.setCurrentText(str(target["role"]))
         password = QLineEdit()
         password.setEchoMode(QLineEdit.EchoMode.Password)
