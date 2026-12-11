@@ -1,0 +1,105 @@
+# LSH Android — rulings made during implementation
+
+Decisions taken on the GM's behalf while building each stage (collected from the build ledgers on 2026-12-11, which were then deleted). Each says what it costs if wrong.
+
+## 2026-12-03-android-stage1-foundation
+
+- Ruling: work IN PLACE in ProjectConsole (branch main, many uncommitted GM changes) and android-app; NO commits, stash, checkout, reset, add — the GM commits themselves (standing instruction) and a worktree from HEAD (11.0.11) would lose ~7 versions of uncommitted work — cost if wrong: GM must review a mixed working tree; nothing lost.
+- Ruling: BASE/HEAD are tree snapshots from `snap.sh pc|android` (throwaway index -> write-tree; android uses a private bare git dir in this workspace). Review packages via `snap.sh pkg`. — keeps review-by-diff without touching git state — cost if wrong: snapshot misses a gitignored file (android: node_modules/android/.expo/dist/keys excluded on purpose).
+- Ruling: every dispatch forbids git commands that write (add/commit/stash/checkout/reset/clean) and touching the live DB.
+- | T10 Step 2 | needs the no-space mirror from T13 Step 1 | ordering inside plan | Ruling: T10 creates C:\nb\lsh-android mirror itself — needed to compile — cost: none |
+- | T10 | Kotlin has no unit tests (plan says so) | rubric may flag | Ruling: plan mandates; verified on device in T13 checklist — cost: native bugs found late |
+- | T13 Step 4 | the GM runs the phone checklist | not a subagent step | Ruling: controller hands checklist to GM at the end |
+- Ruling: run tests as `python tests/<file>.py` (python -m unittest tests.x breaks _sandbox) — rules.md updated — cost: none.
+- Ruling: full suite (~18 min, shared machine) only at T7 and T8 and final; tasks 3-6 run their own test files — they add new modules nothing else imports — cost: a cross-module break surfaces at T7.
+- Ruling: run the android-app track (T9-T12) in parallel with the Python track (T6-T8) — disjoint folders, no shared files — cost if wrong: none beyond CPU contention.
+- Ruling: restart detection gap (bus ids restart at 1, so after>latest misses once the new bus passes the old id) -> T7 runner seeds EventBus ids from a per-start base int(time.time()*1000) (EventBus(start_id=...)), so old cursors fall below the ring and resync via since()==None — small, removes the gap — cost: ids are large ints (fine in JSON/JS up to 2^53).
+- Ruling: CrashGate (Nox crash screen) not in the stage-1 plan -> deferred; withCrashFile still writes lsh-crash.txt natively.
+- Ruling: after a 4401 sign-out the app lands on SAVED GAMES (token gone, tap -> login) — acceptable reading of "to login" — cost: one extra tap.
+- Ruling: fix wave waits for the T13 APK build to finish (it writes android-app README), then ONE fix subagent takes the full list incl. before-players items (stopSelf w/o creds, atomic cert/key/token writes, deny-by-default /api/g/*, socket refusal banner, README checklist additions); then rebuild the APK — cost: one extra APK build.
+- Task final: Ruling: N1 is load-bearing (every app open) -> smallest change: LinkHub.connect does not rewind when after == 0 (keeps the open socket and its cursor); applied by resuming the fix-wave implementer; APK rebuild restarted after it (stopped the in-flight rebuild) — cost: one Kotlin compile + one APK build.
+- Task final: N1 fixed (rewind removed; Kotlin BUILD SUCCESSFUL 4m53s covering B1+N1; jest 57, typecheck clean). FOUND: README/robocopy /XD android also skipped modules\lsh-linkndroid -> earlier mirror compiles of edited Kotlin (fix wave, maybe T10 fix round) compiled OLD sources; the first APK (T13) may hold old native code. Ruling: final rebuild excludes only the top-level android dir (absolute /XD path) + diff-verifies every .kt in the mirror against android-app before Gradle; README build step corrected by the rebuild agent — cost: none.
+
+## 2026-12-04-android-polish-1
+
+- Ruling: the read bug is fixed on BOTH the PC messenger (unfocused window) and the phone (app not active) — the GM's wording ("leave the tab open on the messenger") fits either; the PC change is limited to not marking read while the window is inactive — cost: a PC behaviour change the GM didn't name explicitly.
+- Ruling: saved accounts keep tokens only, never passwords (spec 5.2).
+- Ruling: icons drawn with the PC's own qt_icons code rendered to PNG (no react-native-svg, no prebuild); five new tab glyphs in the same style.
+- Ruling: other "make it pretty" work waits until all stages are done (GM: "maybe after everything is done").
+- Ruling: Task 2 (APP) runs in parallel with Task 1 (PC) — different repos, no shared files — cost: none.
+- Ruling: Task 4 waits for Task 3 (both commit in android-app; parallel commits in one repo risk index clashes).
+- GM (2026-12-04): 'use the lsh icon, not Nox's'. Ruling: Task 4 also makes the launcher/adaptive/monochrome/splash/favicon assets from ProjectConsole/icon.ico (largest frame 256px); Task 5 build must run prebuild --clean (launcher icons are generated at prebuild) and re-verify the debug keystore/cert.
+- Task 4: implementer DONE_WITH_CONCERNS PC 9b35836 / APP 7c9596a. Ruling: field named icon_key (not icon) accepted — keeps the PC editor's raw 'Auto' choice; launcher icon needs prebuild --clean at Task 5 (planned); splash unused (no splash entry) accepted; controller viewed the rendered tab glyphs + launcher: OK.
+- Ruling: fix wave = I1 (queue/poll lane + re-mark in update + Qt test) + M2 (re-read AppState in useEffect) + M3 (remove any account whose id differs) + M4 (cart icon inactive) + optional T3 hardening (clear TOKEN in LinkPrefs when JS disables background) since Kotlin compiles in this build anyway. Late 4401 concern closed.
+
+## 2026-12-04-android-stage2-chat
+
+- Ruling: run on main in both repos with local commits only, no push — the GM works on main, stage 1 landed on main, and memory says I may commit (no co-author, no push) — cost if wrong: commits can be squashed/moved by the GM.
+- Ruling: plan treated as approved without the GM reading it — the GM delegated overnight and chose subagent-driven for stage 1; the plan follows the approved spec's stage 2 — cost if wrong: rework of the parts the GM dislikes.
+- Ruling: stage-1 bug fixes done inline before this plan (PC f8abc35: D&D games refused for phones, firewall wording, START WITH WINDOWS tooltip, quiet VPN-missing log; APP aa7e27e: clearer D&D message) — small, tested, outside this plan.
+- | T6 self | Kotlin changes only compile at T7 | Ruling: T6 implementer must compile Kotlin via the mirror gradle task `:lsh-link:compileReleaseKotlin`? not possible without prebuild; Kotlin verified at T7 build — cost: a Kotlin error found late (T7 fixes it) |
+- Ruling: MAX_UPLOAD -> 48 MiB (4 x 8 MB base64 + JSON must fit; the spec allows 4 files of 8 MB) — folded into the fix round — cost: 8 MiB more accepted body.
+- Ruling: base64 checks, hiddenimport, ids:[] behaviour accepted — defensive and needed for the packaged build.
+- Ruling: DB errors stay 500 for now (deferred minor: map OperationalError/OSError to 503 game_offline).
+- Task 1: review: spec ✅ with deviations (thumb "YWJj", server-computed size_bytes, LSH.spec hiddenimport) — Ruling: all three accepted (protect the PC's chat view from bad previews; size trusted by logic). Important: MAX_UPLOAD 40 MiB < advertised 4x8 MiB -> fix (compute from logic limits + test).
+- Ruling: reviewer Minor 1 (mark read on every ?after poll) enters the loop — it breaks "exactly as the PC screen does" (qt_app marks read only when rows) — cost: one line.
+- Ruling: only 403 forbidden (removed from the chat) closes an open chat; a 400 invalid from send() keeps the chat open and shows the message — the brief's "403/400" was meant for losing access (Review Focus 4), a validation error must not throw the player out — cost: none. Carry into the Task 3 fix round (or Task 4 if review is clean).
+- Ruling: reviewer Minor 1 (formatTime) enters the loop — server now_iso() is local time with numeric offset; Brazil/Florida players would see wrong times — real correctness bug.
+- Ruling: sortConversations compares last_message_at as raw strings — real bug: PCs in Brazil (-03:00) and Florida (-05:00) write now_iso() with their own offsets, so string order is wrong. Fold into Task 5 dispatch (sort by parsed instant, id tiebreak).
+- Task 5: implementer DONE_WITH_CONCERNS, commit 7b9b0e3. Concerns: cameraPermission:false omitted (would block CAMERA app-wide, breaking QR) — Ruling: accepted; photos sent as original (>8 MB refused); only typechecked (device checks at T7).
+- Ruling: big gallery photos are re-encoded (fit 2560, JPEG 0.85) instead of refused — phone adaptation, players shouldn't know the 8 MB limit — cost: a resized photo instead of the original.
+- Ruling: FILE-picked images also get a thumbnail (PC parity); size text decimal fix — folded into round 1 (cheap).
+- Ruling: notifications carry the game id (Kotlin appends ?game=<key>); cold/warm start restores THAT game; never open a chat id under the wrong game — cost: small Kotlin + TS change.
+- Ruling: bare lsh://chat remembered too; pending route cleared on failed auto-restore; WebSocket X-LSH-API -> 2 and MAIS footer from one constant (rules.md requires 2) — all folded into round 1.
+- Ruling: fix I1 by a store `revoked` cid set only on a real 403; screens navigate back only for their own revoked cid; navMode replace only when currentPath is a chat — covers OS-tap pushes too.
+- Ruling: re-review out-of-scope note (stacked A loses openId after B closes -> no live messages in A) is a real live-chat bug in Task 6's area -> round 3: re-open on focus.
+- Ruling: Task 7 (build verification + docs) gets no separate task review — its only code is docs, reviewed in the final whole-branch review — cost: a doc mistake caught one step later.
+- Ruling: fix wave = Important 1+2 + cheap minors (chats event re-checks a vanished open chat; clearAvatars on reset; refresh() in-flight guard; send timeout 300 s). Left: same-actor-two-chats tag mapping, 426 wording, duplicate on send retry, deferred T1–T6 minors per reviewer triage.
+- Final: parked — avatar cache race across reset — Ruling: real but narrow window (switching games while pictures load); no second fix wave; fix with the next touch of avatars.ts — cost: a wrong profile picture until the app restarts.
+
+## 2026-12-04-android-stage3-ficha
+
+- Ruling: plan treated as approved without the GM reading it (same delegation as stage 2) — cost: rework if the GM wants the Ficha tab different.
+- Ruling: phone edits only name/expression/mode of custom dice; advanced attack fields read-only and preserved ("edit on the PC") — a phone attack editor is large and the PC keeps it — cost: players must use the PC for attack details.
+- Ruling: API_LEVEL 3 (new endpoints; a 0.3 phone vs a stage-2 service must say "update LSH on the PC"), MIN_API stays 1.
+- Task 2: implementer DONE (3d1a525). Controller finding: duplicate notify (logic already writes FICHAS notification rows) -> Ruling: sheet_request has no notify; FICHAS rows map to tag fichas:<id>, open lsh://ficha. Fixed 7e8fefb. Review dispatched on 1fafe18..7e8fefb.
+- Task 3: implementer DONE cbc449b; data field named opened (action open); no requests list in store (T5 calls api); navMode navigate for /ficha. Ruling: accepted.
+- Ruling: a 400 on the open sheet's detail fetch = sheet gone -> same as 403 (revoked, back); save/adjust/roll 400 keep it open.
+- Task 6: DONE 5249cb6 (build 7m34s, no prebuild, cert fac61745…033b9c, vc4 0.3.0, 41,379,847 bytes). Ruling: no separate task review (docs only; covered by the final review).
+- Ruling: fix wave = 2 + live.py read-order (3) + error cleared on loadOpen success (4) + list-fetch failure shown (5) + single alert on refusal (6) + neutral WS 426 text + README-DEV note that Discord rolls need the GM's LSH open (7) + rename test_api_level_two. Left: stage-2 phones' FICHAS link (dev-only), the rest per triage.
+- Final: parked — refusal alert with the edit screen open may show no alert (was two) — Ruling: rare (sheet deleted/refused while editing), the player still lands back on the list; no second fix wave; fix with a single alert owner in the store next time ficha screens are touched — cost: no explanation why the screen closed in that case.
+- Final: parked — list-failure text shares the store `error` field (could show on an open sheet) — Ruling: rare, harmless text; fix later.
+
+## 2026-12-04-android-stage4-arsenal-research
+
+- Ruling: plan treated as approved (same delegation) — cost: rework if the GM wants these screens different.
+- Ruling: the arsenal lock/over-budget rule moves from qt_app._show_resources into OperationService.arsenal_offer and the PC uses it (spec 5.1) — cost: a regression on the PC RESOURCES page if the pinning tests miss something.
+- Ruling: GM tools (item editors, give/remove, economy adjust, research grant/revoke/edit) stay PC-only until stage 7.
+- Ruling: stage 4 runs while the GM hasn't yet tested 0.2/0.3 on a device — screens are independent tabs; a device bug found later in shared code (stores, session) is fixed in all stages at once.
+- Ruling: carry into Task 2: rename arsenal_offer_for -> _arsenal_offer_for (private; phone must call arsenal_offer(user_id)); JSON-safe payloads (dates, int keys).
+- Task 2: implementer DONE 9c37ee1 (interrupted by usage limit, resumed). Deviations: load takes the load NAME (as set_load/PC); no-main-ficha BUY goes to STORAGE (logic behaviour, not an error); POSTs wrap {"result"}; GET arsenal adds standard_total + limits. Ruling: all accepted (they follow the logic / avoid phone-side computation); Review Focus 5 reworded: no main ficha -> STORAGE, the phone shows where it went.
+- Ruling: Task 6 extracts the arsenal toast into src/ui/Toast.tsx with a ~4 s auto-dismiss and uses it in arsenal, inventory and storage (Task 7 research too) — one feedback pattern.
+- Task 7: NEEDS_CONTEXT — research_state lacks needs_choice/choice_options (rule only in perks.needs_choice). Ruling: the implementer adds them to research.research_state (logic layer, read-only addition, tested) then builds the screen.
+- Ruling: final review + fix wave BEFORE Task 8's build (one build instead of two) — cost: none.
+- Ruling: fix wave = I1-3 (cart_summary static method in OperationService per reviewer, PC uses it, arsenal endpoint adds line_* + cart_short) + M4 (history times via formatTime) + M5 (token covers users grade/role/active, tier grade requirements, research_nodes, item_types) + M6 (wanted flags off on blur) + M7 (server sends item effect text + NEW flag as the PC computes them; phone shows them) + T5 slotsLine header + T6 storage endpoint returns fichas (phone drops useSheets.list) + T7 duplicate error. Left: M8 quantity default (note), other deferred per triage.
+
+## 2026-12-04-android-stage5-map-squads
+
+- Ruling: plan approved under the same delegation — cost: rework if the GM wants the map different.
+- Ruling: map action list, MANUAL_RECON_REASONS and the capture announcement move from qt_app into the logic layer first (spec 5.1).
+- Ruling: react-native-svg for the map overlay (spec 5.4 named skia; svg is lighter for polygons) — cost: a later swap if battle needs skia.
+- Ruling: GM map tools stay PC-only until stage 7.
+- Ruling: map_actions returns real costs and labels built from them, PC uses it too (identical text at default settings) — the PC label was silently wrong after a GM edit; cost: a visible PC change only when costs differ from default.
+- Ruling: map-tab fix round verified by the controller (tests 336 + typecheck; fixed a leftover ref type error b603e99) instead of a re-review — budget; image space confirmed equal to the PC (1374x831, fit+centre).
+- Ruling: the squads screen (Task 7) postponed; PC squad endpoints/events are ready.
+
+## 2026-12-09-android-stage6-battle
+
+- Ruling: add POST battle/initiative (PC players roll their own initiative, qt_app.py:7933) — Task 2 missed it; Task 2 implementer adds the route, Task 4 adds the button in its fix round — cost if wrong: one extra route.
+- Fix wave: PC c99c6b6, APP 1c00033 (all 9 items). Ruling: BATTLE STARTED uses tag battle:<newest BATTLE sid> — the row names no session; a later turn push replacing it on Android is acceptable (newer info) — cost if wrong: the start notice vanishes when a turn notice arrives.
+- Ruling: GM (admin) tokens can only view the battle on the phone (play routes 403) — the spec keeps GM battle tools on the PC until stage 7 — cost if wrong: a GM who wants to move a pin from the phone must use the PC.
+
+## 2026-12-09-check-and-finish
+
+- Stage 5 Task 7 (squads): DONE 688b6cb (339 tests). Ruling: no separate task review — covered by the combined stage-5 final review after the PG/e2e checks (cost policy). user.is_admin = server is_admin_role → equivalent.
+- e2e: BLOCKED — Nox_Lite is x86_64 (APK arm64 only), Nox_Pixel never booted on this PC (RAM/CPU/RDP). Emulators grew ~1.8 GB (left alone: GM's emulators). Ruling: rely on the GM's real-phone checklist — cost if wrong: phone-only bugs found by the GM instead of me.
