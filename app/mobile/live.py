@@ -110,6 +110,7 @@ class GameWatcher:
         self._battle: dict[int, tuple] = {}       # session -> change token
         self._turns: dict[int, tuple] = {}        # session -> (turn pin, round) while it is fighting
         self._waiting: frozenset = frozenset()    # ids of the requests waiting for a player's reaction
+        self._open_battle = None                  # the newest session in BATTLE (the start notification names none)
         self._recent: deque = deque(maxlen=_RECENT_MESSAGES)   # (message, conversation, sender)
 
     # ------------------------------------------------------------ the snapshots
@@ -204,6 +205,26 @@ class GameWatcher:
         return found
 
     @staticmethod
+    def _unseen_attackers(con, fresh: dict) -> set:
+        """Attacker pins a player cannot see (hidden, or standing in the fog): the same rule as
+        the logic's ``_seen_name`` (``hidden`` or ``hidden_by_fog``)."""
+        try:
+            from ..battle import fog_of, hidden_by_fog
+        except ImportError:
+            from battle import fog_of, hidden_by_fog
+        unseen = set()
+        for info in fresh.values():
+            row = con.execute(
+                "SELECT p.id, p.kind, p.grid_x, p.grid_y, p.hidden, s.fog_json FROM battle_pins p "
+                "JOIN battle_sessions s ON s.id=p.session_id WHERE p.id=?", (info[1],)).fetchone()
+            if row is None:
+                continue
+            pin = {"kind": row[1], "grid_x": row[2], "grid_y": row[3]}
+            if bool(row[4]) or hidden_by_fog(fog_of({"fog_json": row[5]}), pin):
+                unseen.add(int(row[0]))
+        return unseen
+
+    @staticmethod
     def _pin_owners(con, pin_ids) -> dict:
         """pin -> (session, name, hidden, {users who own it}): the linked user and the ficha's owner."""
         ids = sorted(set(pin_ids))
@@ -264,6 +285,7 @@ class GameWatcher:
             waiting = self._waiting_reactions(con)
             fresh = {rid: info for rid, info in waiting.items() if rid not in self._waiting}
             moved = {sid: turn for sid, turn in turns.items() if turn != self._turns.get(sid)}
+            unseen = self._unseen_attackers(con, fresh)
             owners = self._pin_owners(
                 con, [turn[0] for turn in moved.values()]
                 + [pin for info in fresh.values() for pin in info[1:3]])
@@ -332,6 +354,7 @@ class GameWatcher:
                 events.append(("reactions", {"conversation_id": cid}, sorted(members[cid]), None))
         self._reactions = reactions
 
+        self._open_battle = max((sid for sid, token in battle.items() if token[3] == "BATTLE"), default=None)
         for note in notes:
             events.append(self._notification(note, members))
 
@@ -358,7 +381,7 @@ class GameWatcher:
             if attacker in owners and target in owners:
                 events.append(("battle_react", {"session_id": sid, "request_id": rid, "pin_id": target},
                                [controller], self._battle_notify(
-                                   sid, f"Reaja: {'?' if owners[attacker][2] else owners[attacker][1]} → {owners[target][1]}")))
+                                   sid, f"Reaja: {'?' if owners[attacker][2] or attacker in unseen else owners[attacker][1]} → {owners[target][1]}")))
         self._battle, self._turns, self._waiting = battle, turns, frozenset(waiting)
         for req in decided:
             rid, status, summary = int(req["id"]), str(req["status"]), str(req["summary"] or "")
@@ -383,6 +406,10 @@ class GameWatcher:
             notify = {"title": str(note["actor_name"] or title), "body": body, "tag": tag, "open": link}
         elif category == "FICHAS":
             notify = {"title": title, "body": body, "tag": f"fichas:{nid}", "open": "lsh://ficha"}
+        elif category == "BATTLE":
+            sid = self._open_battle           # (the start row names no session: the battle open now)
+            notify = {"title": title, "body": body, "tag": f"battle:{sid}" if sid else f"note:{nid}",
+                      "open": "lsh://batalha"}
         else:
             notify = {"title": title, "body": body, "tag": f"note:{nid}", "open": "lsh://notifications"}
         data = {"id": nid, "category": category, "title": title, "body": body, "actor_id": actor,

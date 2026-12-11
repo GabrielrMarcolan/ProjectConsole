@@ -15,10 +15,12 @@ from __future__ import annotations
 from aiohttp import web
 
 try:
-    from .routes import body, game, invalid, json_id, jsonable, logic, route, text_id
+    from .routes import Refused, body, game, invalid, is_admin, json_id, jsonable, logic, route, text_id
+    from .server import _error
     from .sheets import battle_for, sheets_for
 except ImportError:
-    from mobile.routes import body, game, invalid, json_id, jsonable, logic, route, text_id
+    from mobile.routes import Refused, body, game, invalid, is_admin, json_id, jsonable, logic, route, text_id
+    from mobile.server import _error
     from mobile.sheets import battle_for, sheets_for
 
 MAX_KEY = 60
@@ -86,9 +88,11 @@ def live_session(battle, uid: int) -> int:
     return int(live["id"])
 
 
-def check_aim(battle, uid: int, aim) -> None:
-    """The aim must be a cell inside the live battle's board (400 ``invalid`` otherwise)."""
-    state = battle.session_state(live_session(battle, uid), uid)
+def check_aim(battle, uid: int, aim, state=None) -> None:
+    """The aim must be a cell inside the live battle's board (400 ``invalid`` otherwise);
+    ``state`` is the viewer's ``session_state`` when the caller already built it."""
+    if state is None:
+        state = battle.session_state(live_session(battle, uid), uid)
     session = state["session"]
     if not (0 <= aim[0] < int(session["grid_cols"]) and 0 <= aim[1] < int(session["grid_rows"])):
         raise ValueError(AIM_OFF_BOARD)
@@ -121,9 +125,12 @@ def add_battle_routes(app: web.Application, games: dict) -> None:
     """Mount the battle routes under /api/g/{game}/battle (all need a bearer session: the auth
     middleware is deny-by-default and none of these is marked public)."""
 
-    def context(request):
-        """(the game's BattleService, signed-in user id, the binding)."""
+    def context(request, play=True):
+        """(the game's BattleService, signed-in user id, the binding). A GM is refused on every
+        route but the read of the board: the GM's powers stay on the PC (as the map routes do)."""
         binding, uid = game(games, request)
+        if play and is_admin(request):
+            raise Refused(_error(403, "forbidden", GM_ONLY))
         return battle_for(binding), uid, binding
 
     def pin_of(data: dict) -> int:
@@ -131,7 +138,7 @@ def add_battle_routes(app: web.Application, games: dict) -> None:
 
     @route
     async def get_battle(request):
-        battle, uid, binding = context(request)
+        battle, uid, binding = context(request, play=False)
         shown = request.query.get("version", "")[:200]
         known = _known(request.query.get("known", ""))
         found = await logic(battle_view, battle, sheets_for(binding), uid, known, shown)
@@ -158,9 +165,10 @@ def add_battle_routes(app: web.Application, games: dict) -> None:
 
         def work():
             session_id = live_session(battle, uid)
+            state = battle.session_state(session_id, uid)          # (built once: bounds check and preview)
             if aim is not None:
-                check_aim(battle, uid, aim)
-            return battle.preview(session_id, pin_id, key, aim, uid)
+                check_aim(battle, uid, aim, state)
+            return battle.preview(session_id, pin_id, key, aim, uid, state=state)
         return web.json_response(jsonable(await logic(work)))
 
     @route
@@ -201,16 +209,12 @@ def add_battle_routes(app: web.Application, games: dict) -> None:
         reaction = _text(data.get("reaction"), "That reaction")
         counter = data.get("counter_key")
         counter = None if counter is None else _text(counter, "That counter attack")
-        amount = data.get("counter_amount")
-        if amount is not None and (isinstance(amount, bool) or not isinstance(amount, int)
-                                   or not 0 <= amount <= 1_000_000):
-            raise invalid("The counter amount is not valid.")
         perks = data.get("perks", [])
         if not isinstance(perks, list) or len(perks) > MAX_PERKS:
             raise invalid("The perks must be a list.")
         perks = [_text(item, "That perk") for item in perks]
         found = await logic(battle.react, request_id, reaction, uid, counter_key=counter,
-                            counter_amount=amount, perks=perks)
+                            perks=perks)       # (never a typed counter damage: that is the GM's, on the PC)
         return web.json_response(jsonable(found))
 
     @route

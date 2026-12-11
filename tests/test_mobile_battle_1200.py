@@ -193,7 +193,9 @@ class MobileBattleTests(unittest.IsolatedAsyncioTestCase):
         reactions = body["pending"]["reactions"]
         self.assertEqual(len(reactions), 1, body["pending"])
         request_id = reactions[0]["request_id"] if "request_id" in reactions[0] else reactions[0]["id"]
-        self.assertNotIn("dano", json.dumps(reactions).lower().replace("dano_", ""))
+        # the prompt carries no ACERTO and no damage: only who/what/options
+        for key in ("acerto", "total", "dano"):
+            self.assertNotIn(key, reactions[0], key)
         # not the defender
         await self._call("other", "POST", "battle/react", status=403,
                          json={"request_id": request_id, "reaction": "NENHUMA"})
@@ -203,19 +205,53 @@ class MobileBattleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("texto", result)
         after = await self._call("raiva", "GET", "battle")
         self.assertEqual(after["pending"]["reactions"], [])
-        await self._call("raiva", "POST", "battle/react", status=400,
-                         json={"request_id": request_id, "reaction": "NENHUMA"}) if False else None
+        # reacting twice to the same attack: it was already answered
+        again = await self._call("raiva", "POST", "battle/react", status=400,
+                                 json={"request_id": request_id, "reaction": "NENHUMA"})
+        self.assertEqual(again["error"], "invalid")
+
+    async def test_player_cannot_type_the_strike_back_damage(self):
+        # a sheetless pin: the PC asks the GM for the damage; a typed amount from a player is ignored
+        self.battle.npc_attack(self.pins["thug"], self.pins["other"], "Faca", "30", "4", self.gm)
+        request_id = (await self._call("other", "GET", "battle"))["pending"]["reactions"][0]["id"]
+        hp = self._pin("thug")["hp"]
+        body = await self._call("other", "POST", "battle/react", status=400,
+                                json={"request_id": request_id, "reaction": "CONTRA", "counter_amount": 999})
+        self.assertEqual(body["error"], "invalid")
+        self.assertEqual(self._pin("thug")["hp"], hp)
+
+    async def test_gm_battle_powers_are_refused(self):
+        pin = self.pins["thug"]
+        for method, path, payload in (
+                ("POST", "battle/move", {"pin_id": pin, "x": 5, "y": 5}),
+                ("POST", "battle/attack", {"pin_id": pin, "key": "tiro"}),
+                ("POST", "battle/dash", {"pin_id": pin}),
+                ("POST", "battle/react", {"request_id": 1, "reaction": "NENHUMA"}),
+                ("POST", "battle/initiative", {"pin_id": pin}),
+                ("POST", "battle/roll", {"pin_id": pin, "key": "tiro"}),
+                ("POST", "battle/aura", {"pin_id": pin, "on": True}),
+                ("POST", "battle/reforco", {"pin_id": pin}),
+                ("POST", "battle/perk", {"pin_id": pin, "key": "x"}),
+                ("GET", f"battle/reach?pin={pin}", None),
+                ("GET", f"battle/preview?pin={pin}&key=tiro", None),
+                ("GET", f"battle/perks?pin={pin}", None)):
+            kwargs = {} if payload is None else {"json": payload}
+            body = await self._call("gm", method, path, status=403, **kwargs)
+            self.assertEqual(body["error"], "forbidden", path)
+            self.assertIn("GM tool", body["message"], path)
+        self.assertEqual((self._pin("thug")["grid_x"], self._pin("thug")["grid_y"]), (4, 5))
 
     async def test_roll_initiative_owner_and_non_owner(self):
         pin = self.pins["raiva"]
         await self._call("other", "POST", "battle/initiative", status=403, json={"pin_id": pin})
         await self._call("raiva", "POST", "battle/initiative", status=400, json={})
-        resp = await self.client.post(f"{G}/battle/initiative", json={"pin_id": pin},
-                                      headers={**API, "Authorization": f"Bearer {self.tokens['raiva']}"})
-        text = await resp.text()
-        self.assertIn(resp.status, (200, 400), text)          # (already rolled: the logic's own message)
-        if resp.status == 400:
-            self.assertEqual(json.loads(text)["error"], "invalid")
+        # setUp rolled it through the PC path: a second roll is refused with the logic's message ...
+        again = await self._call("raiva", "POST", "battle/initiative", status=400, json={"pin_id": pin})
+        self.assertEqual(again["error"], "invalid")
+        # ... and after the GM clears it, the owner's own roll works (exactly 200)
+        with self.db.connect() as con:
+            con.execute("UPDATE battle_pins SET initiative=NULL WHERE id=?", (pin,))
+        self.assertTrue(await self._call("raiva", "POST", "battle/initiative", json={"pin_id": pin}))
 
     async def test_other_player_routes_are_checked_by_the_logic(self):
         pin = self.pins["raiva"]

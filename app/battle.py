@@ -1222,14 +1222,16 @@ class BattleService:
         state = self.session_state(session_id, viewer_id)
         return battle_view.reach_json(state, self._board_pin(state, pin_id))
 
-    def preview(self, session_id, pin_id, key, aim, viewer_id):
-        """The tiles ``pin_id``'s die ``key`` may be aimed at and, with ``aim``
+    def preview(self, session_id, pin_id, key, aim, viewer_id, state=None):
+        """(``state``: the viewer's ``session_state`` when the caller already built it.)
+        The tiles ``pin_id``'s die ``key`` may be aimed at and, with ``aim``
         (x, y), what it would hit there, as the PC board shows it to this viewer."""
         try:
             from . import battle_view
         except ImportError:
             import battle_view
-        state = self.session_state(session_id, viewer_id)
+        if state is None:
+            state = self.session_state(session_id, viewer_id)
         pin = self._board_pin(state, pin_id)
         spec = battle_view.attack_spec(pin, key, bool(state.get("admin")))
         if aim is not None:
@@ -3517,6 +3519,8 @@ class BattleService:
             session = self._session(con, request["session_id"])
             if session["status"] != "BATTLE":
                 raise ValueError("The battle is over.")
+            if not admin:
+                counter_amount = None          # (the typed strike-back damage is the GM's call)
             done = self._do_react(con, session, request, reaction, counter_key, counter_amount, perks)
             result = {**done, "applied": False, "state": None}
             if info.get("auto"):

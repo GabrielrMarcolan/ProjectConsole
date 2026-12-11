@@ -617,6 +617,28 @@ class BattleEventTests(unittest.TestCase):
         self.assertEqual(len(reacts), 1)
         self.assertEqual(reacts[0][3]["body"], "Reaja: ? → Raiva")
 
+    def test_reaction_body_hides_an_attacker_in_the_fog(self):
+        self._go_to("thug")
+        self._pass()
+        self.battle.npc_attack(self.pins["thug"], self.pins["raiva"], "Faca", "30", "4", self.gm)
+        with self.db.connect() as con:       # (fog on, the attacker's tile not revealed)
+            con.execute("UPDATE battle_sessions SET fog_json=? WHERE id=?",
+                        ('{"on": true, "revealed": []}', self.sid))
+        reacts = [e for e in self._pass() if e[0] == "battle_react"]
+        self.assertEqual(len(reacts), 1)
+        self.assertEqual(reacts[0][3]["body"], "Reaja: ? → Raiva")
+
+    def test_battle_started_notification_opens_the_battle_once(self):
+        self.watcher.poll_once()
+        with self.db.connect() as con:
+            con.execute("INSERT INTO user_notifications(user_id,title,body,category,created_at) VALUES(?,?,?,?,?)",
+                        (self.raiva, "BATTLE STARTED: Docas", "The GM started a battle.", "BATTLE", "2026-01-01T00:00:00"))
+        notes = [e for e in self.watcher.poll_once() if e[0] == "notification"]
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0][3]["tag"], f"battle:{self.sid}")
+        self.assertEqual(notes[0][3]["open"], "lsh://batalha")
+        self.assertEqual([e for e in self.watcher.poll_once() if e[0] == "notification"], [])
+
     def test_token_reads_postgres_style_rows(self):
         class Row(dict):
             def __getitem__(self, key):
