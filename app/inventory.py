@@ -911,13 +911,26 @@ class InventoryService:
         return items
 
     def save_item_type(self, actor_id, name, kind, slot="", description="", spec=None, research_resources=0,
-                       research_data=0, active=True, type_id=None):
+                       research_data=0, active=True, type_id=None, keep_spec=False):
+        """``keep_spec`` (an edit only): ``spec`` is ignored and the stored one is kept, read inside this same
+        save (so a change made meanwhile on the PC is never overwritten by a stale copy)."""
         name = _text(name, MAX_NAME)
         if not name or not NAME_RE.match(name):
             raise ValueError(f"Give the item a name (up to {MAX_NAME} letters).")
         kind = str(kind or "").upper().replace("Í", "I")
         with self.db.connect() as con:
             self._admin(con, actor_id)
+            if keep_spec and type_id is not None:
+                sql = "SELECT spec_json FROM item_types WHERE id=?"
+                if getattr(self.db, "is_postgres", False):
+                    sql += " FOR UPDATE"
+                stored = con.execute(sql, (int(type_id),)).fetchone()
+                if not stored:
+                    raise ValueError("That item is no longer in the catalog.")
+                try:
+                    spec = json.loads(stored["spec_json"] or "{}")
+                except ValueError:
+                    spec = {}
             slot, clean = clean_spec(kind, slot, spec, con)
             resources = _whole(research_resources, 0, MAX_RESEARCH_VALUE, "RESOURCES for research")
             data = _whole(research_data, 0, MAX_RESEARCH_VALUE, "DATA for research")

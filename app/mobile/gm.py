@@ -18,9 +18,10 @@ import json
 from aiohttp import web
 
 try:
-    from .. import gm_forms
+    from .. import gm_forms, inventory
 except ImportError:
     import gm_forms
+    import inventory
 
 try:
     from .chat import operations_for
@@ -445,17 +446,36 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
 
         def load():
             admin(db, uid)
-            return jsonable({"items": inventory_for(binding).item_types(uid, include_inactive=True)})
+            return jsonable({"items": inventory_for(binding).item_types(uid, include_inactive=True),
+                             **_type_choices()})
         return web.json_response(await logic(load))
 
-    def _type(data: dict) -> dict:
+    def _type_choices() -> dict:
+        """The editor's choices (the PC's lists): kinds (+ whether a NEW one can be made without its spec,
+        which the phone never edits) and the slots an EQUIPAMENTO is worn on."""
+        def needs_spec(kind):
+            try:
+                inventory.clean_spec(kind, inventory.WEARABLE_SLOTS[0], {})
+            except ValueError:
+                return True
+            return False
+        return {
+            "kinds": [{"key": k, "label": inventory.KIND_LABELS[k], "needs_spec": needs_spec(k)}
+                      for k in inventory.KINDS],
+            "slots": [{"key": s, "label": inventory.SLOT_LABELS[s]} for s in inventory.WEARABLE_SLOTS],
+        }
+
+    def _type(data: dict, edit: bool = False) -> dict:
+        # (an edit without "spec" keeps the stored one; the phone never edits it)
+        keep = edit and "spec" not in data
         spec = data.get("spec", {})
         return {
+            "keep_spec": keep,
             "name": _text(data.get("name"), "The name"),
             "kind": _text(data.get("kind"), "The kind"),
             "slot": _text(data.get("slot", ""), "The slot", required=False),
             "description": _text(data.get("description", ""), "The description", required=False),
-            "spec": _object(spec, "The spec"),
+            "spec": {} if keep else _object(spec, "The spec"),
             "research_resources": _whole(data.get("research_resources", 0), "RESOURCES for research"),
             "research_data": _whole(data.get("research_data", 0), "DATA for research"),
             "active": _flag(data.get("active", True), "active"),
@@ -464,7 +484,8 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     def _save_type(binding, uid, fields, type_id=None):
         return inventory_for(binding).save_item_type(
             uid, fields["name"], fields["kind"], fields["slot"], fields["description"], fields["spec"],
-            fields["research_resources"], fields["research_data"], fields["active"], type_id=type_id)
+            fields["research_resources"], fields["research_data"], fields["active"], type_id=type_id,
+            keep_spec=fields["keep_spec"])
 
     @route
     async def item_type_create(request):
@@ -482,7 +503,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
         binding, db, uid = context(request)
         await logic(admin, db, uid)          # (who may come in is decided before the body is read)
         type_id = path_id(request, "id", "That item")
-        fields = _type(await body(request))
+        fields = _type(await body(request), edit=True)
 
         def save():
             admin(db, uid)

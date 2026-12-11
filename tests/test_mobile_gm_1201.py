@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "app"))
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
 import gm_forms  # noqa: E402
+import inventory  # noqa: E402
 from database import LSHDatabase  # noqa: E402
 from fichas import SheetService  # noqa: E402
 from inventory import InventoryService  # noqa: E402
@@ -426,6 +427,36 @@ class GmEndpointMixin:
         await self._call("gm", "POST", f"gm/inventory/{given['row']}/remove", status=400, json={"quantity": 1})
         self.assertEqual((await self._call("gm", "DELETE", f"gm/item-types/{made['id']}"))["result"], "deleted")
         await self._call("gm", "DELETE", f"gm/item-types/{made['id']}", status=200)
+
+    async def test_item_type_edit_keeps_the_spec(self):
+        """(fix wave I1/I2) The phone never edits the spec: the editor's lists come from the logic, an edit
+        without "spec" keeps the stored one (read inside the save), a create can't skip a needed spec."""
+        answer = await self._call("gm", "GET", "gm/item-types")
+        kinds = {k["key"]: k for k in answer["kinds"]}
+        self.assertEqual(list(kinds), list(inventory.KINDS))
+        self.assertEqual(kinds["CONSUMIVEL"]["label"], "CONSUMÍVEL")
+        self.assertEqual({k for k, v in kinds.items() if v["needs_spec"]}, {"ARMA", "CONSUMIVEL"})
+        self.assertEqual([s["key"] for s in answer["slots"]], list(inventory.WEARABLE_SLOTS))
+        vest = await self._call("gm", "POST", "gm/item-types", json={
+            "name": "Vest", "kind": "EQUIPAMENTO", "slot": "torso", "spec": {"bonus": {"vida": 2}}})
+        gun = await self._call("gm", "POST", "gm/item-types", json={
+            "name": "Gun", "kind": "ARMA", "spec": {"ataque": {"expr": "1d6"}}})
+
+        def spec_of(type_id):
+            return next(i for i in self.fx.inv.item_types(self.fx.gm) if i["id"] == type_id)["spec"]
+        before_vest, before_gun = spec_of(vest["id"]), spec_of(gun["id"])
+        self.assertTrue(before_vest.get("bonus"))
+        self.assertTrue(before_gun.get("ataque"))
+        await self._call("gm", "PUT", f"gm/item-types/{vest['id']}", json={
+            "name": "Vest 2", "kind": "EQUIPAMENTO", "slot": "torso", "description": "x"})
+        await self._call("gm", "PUT", f"gm/item-types/{gun['id']}", json={"name": "Gun 2", "kind": "ARMA"})
+        self.assertEqual(spec_of(vest["id"]), before_vest)
+        self.assertEqual(spec_of(gun["id"]), before_gun)
+        # a NEW weapon without its attack is refused with the logic's message
+        refused = await self._call("gm", "POST", "gm/item-types", status=400, json={"name": "G3", "kind": "ARMA"})
+        self.assertIn("attack", refused["message"])
+        # an edit of a type that vanished
+        await self._call("gm", "PUT", "gm/item-types/99999", status=400, json={"name": "N", "kind": "MATERIAL"})
 
     # ------------------------------------------------------------ research GM, Review Focus 5
     async def test_research_gm(self):
