@@ -244,7 +244,7 @@ class DocumentRulesTests(unittest.TestCase):
             documents.create_from_template(self.db, self.ana, "old", "T", "GENERAL", 1, "", {"a": "x"})
         self.assertEqual(str(caught.exception),
                          "The template uses a field it doesn't have: 'ghost'. Ask its author to fix it.")
-        with self.assertRaises(LookupError):
+        with self.assertRaises(ValueError):
             documents.create_from_template(self.db, self.ana, "NOPE", "T", "GENERAL", 1, "", {})
 
     def test_save_template_checks_unknown_fields_and_clearance(self):
@@ -268,6 +268,41 @@ class DocumentRulesTests(unittest.TestCase):
                                     "{a}")):
             with self.assertRaises(ValueError):
                 documents.save_template(self.db, int(self.gm["id"]), name, "GENERAL", fields, body)
+
+    def test_template_options_must_be_a_list(self):
+        gm = int(self.gm["id"])
+        for options in ("a,b", {"a": 1}, [["x"]], [None], 5):
+            with self.assertRaises(ValueError) as caught:
+                documents.save_template(self.db, gm, "T9", "GENERAL",
+                                        [{"key": "a", "label": "A", "options": options}], "{a}")
+            self.assertEqual(str(caught.exception), "Field a options must be a list.")
+        documents.save_template(self.db, gm, "T9", "GENERAL",
+                                [{"key": "a", "label": "A", "options": ["x", 2]}, {"key": "b", "label": "B"}],
+                                "{a}{b}")
+
+    def test_edit_delete_restore_wrappers_hide_the_reason(self):
+        gm = int(self.gm["id"])
+        other = self._doc("Elsewhere", division="CONQUISTA")
+        high = self._doc("High", clearance=5)
+        ok = self._doc("Mine")
+        for target in (other, high, 99999):
+            for call in (lambda t=target: documents.delete_document(self.db, self.ana, t),
+                         lambda t=target: documents.edit_document(self.db, self.ana, t, "x", "y", 1)):
+                with self.assertRaises(PermissionError) as caught:
+                    call()
+                self.assertEqual(str(caught.exception), documents.NOT_FOUND)
+        self.assertIsNone(documents.edit_document(self.db, self.ana, ok, "Mine", "v2", 1))
+        documents.delete_document(self.db, self.ana, ok)
+        with self.assertRaises(PermissionError) as caught:
+            documents.restore_document(self.db, self.ana, 99999)
+        self.assertEqual(str(caught.exception), documents.ADMIN_REQUIRED)
+        self.assertTrue(documents.restore_document(self.db, self.gm, ok))
+
+    def test_resolve_huge_numbers_is_not_found(self):
+        for ref in ("9" * 40, "T:" + "9" * 40):
+            with self.assertRaises(PermissionError) as caught:
+                documents.resolve_document_reference(self.db, self.gm, ref)
+            self.assertEqual(str(caught.exception), documents.NOT_FOUND)
 
     def test_can_manage_templates(self):
         self.assertTrue(documents.can_manage_templates(self.gm))

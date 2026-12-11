@@ -35,6 +35,17 @@ def saved_notice(overwritten):
             "VERSION HISTORY.")
 
 
+def _display_name(db, user_id):
+    """The display name behind a user-id column (updated_by, changed_by); None when unknown."""
+    if user_id is None:
+        return None
+    try:
+        row = db.get_user(int(user_id))
+    except (TypeError, ValueError):
+        return None
+    return None if row is None else str(row["display_name"])
+
+
 def _text(value, what: str, required: bool = True) -> str:
     if not isinstance(value, str) or (required and not value.strip()):
         raise invalid(f"{what} must be text.")
@@ -110,8 +121,11 @@ def add_document_routes(app: web.Application, games: dict) -> None:
     async def read(request):
         db, uid = context(request)
         did = doc_id(request)
-        return web.json_response({"document": jsonable(await logic(
-            lambda: rules.get_accessible_document(db, current(db, uid), did)))})
+        def load():
+            document = dict(rules.get_accessible_document(db, current(db, uid), did))
+            document["updated_by_name"] = _display_name(db, document.get("updated_by"))
+            return document
+        return web.json_response({"document": jsonable(await logic(load))})
 
     @route
     async def create(request):
@@ -144,23 +158,29 @@ def add_document_routes(app: web.Application, games: dict) -> None:
         created_at = created_at or None
         expected = expected or None
 
-        overwritten = await logic(lambda: (current(db, uid), db.edit_document(
-            did, title, text, clearance, uid, created_at, expected))[1])
+        overwritten = await logic(lambda: rules.edit_document(
+            db, current(db, uid), did, title, text, clearance, created_at, expected))
         return web.json_response({"overwritten": overwritten, "notice": saved_notice(overwritten)})
 
     @route
     async def remove(request):
         db, uid = context(request)
         did = doc_id(request)
-        await logic(lambda: (current(db, uid), db.delete_document(did, uid)))
+        await logic(lambda: rules.delete_document(db, current(db, uid), did))
         return web.Response(status=204)
 
     @route
     async def history(request):
         db, uid = context(request)
         did = doc_id(request)
-        return web.json_response({"history": jsonable(await logic(
-            lambda: rules.document_history(db, current(db, uid), did)))})
+        def load():
+            rows = []
+            for row in rules.document_history(db, current(db, uid), did):
+                item = dict(row)
+                item["changed_by_name"] = _display_name(db, item.get("changed_by"))
+                rows.append(item)
+            return rows
+        return web.json_response({"history": jsonable(await logic(load))})
 
     @route
     async def trash(request):
@@ -172,7 +192,8 @@ def add_document_routes(app: web.Application, games: dict) -> None:
     async def restore(request):
         db, uid = context(request)
         did = doc_id(request)
-        return web.json_response({"restored": bool(await logic(db.restore_document, did, uid))})
+        return web.json_response({"restored": bool(await logic(
+            lambda: rules.restore_document(db, current(db, uid), did)))})
 
     # ------------------------------------------------------------ templates
     def found(db, name):
@@ -183,8 +204,12 @@ def add_document_routes(app: web.Application, games: dict) -> None:
 
     @route
     async def templates(request):
-        db, _ = context(request)
-        return web.json_response({"templates": jsonable(await logic(db.list_templates))})
+        db, uid = context(request)
+
+        def load():
+            current(db, uid)
+            return db.list_templates()
+        return web.json_response({"templates": jsonable(await logic(load))})
 
     @route
     async def template_form(request):

@@ -108,16 +108,48 @@ def get_accessible_document(db, user, doc_id):
     return document
 
 
+def edit_document(db, user, doc_id, title, body, clearance, created_at=None, expected_updated_at=None):
+    """Save an edit. A hidden, other-division or missing document all answer NOT_FOUND."""
+    get_accessible_document(db, user, doc_id)
+    return db.edit_document(doc_id, title, body, clearance, int(_get(user, "id", 0)),
+                            created_at, expected_updated_at)
+
+
+def delete_document(db, user, doc_id):
+    """Move to the trash. A hidden, other-division or missing document all answer NOT_FOUND."""
+    get_accessible_document(db, user, doc_id)
+    return db.delete_document(doc_id, int(_get(user, "id", 0)))
+
+
+def restore_document(db, user, doc_id):
+    """Administrators only; checked before the id is looked at."""
+    _require_admin(user)
+    return db.restore_document(doc_id, int(_get(user, "id", 0)))
+
+
+def _reference_number(text):
+    """An int from digits, or None when absurdly long (not a document anyway)."""
+    if not (text.isascii() and text.isdigit()) or len(text) > 18:
+        return None
+    return int(text)
+
+
 def resolve_document_reference(db, user, reference):
     """An id, ``template:number``, a title or a legacy file name (case ignored)."""
     reference = str(reference).strip().strip("\"'")
     document = None
     if reference.isdigit():
-        document = db.get_document(int(reference))
+        number = _reference_number(reference)
+        document = db.get_document(number) if number is not None else None
+        if number is None:
+            raise PermissionError(NOT_FOUND)
     elif ":" in reference:
         template_name, separator, number = reference.rpartition(":")
         if separator and template_name.strip() and number.strip().isdigit():
-            document = db.get_template_document(template_name.strip(), int(number))
+            found = _reference_number(number.strip())
+            if found is None:
+                raise PermissionError(NOT_FOUND)
+            document = db.get_template_document(template_name.strip(), found)
     if document is None:
         candidates = db.list_documents(user, query=reference, limit=200)
         filename = reference if reference.lower().endswith(".txt") else f"{reference}.txt"
@@ -355,7 +387,7 @@ def _find_template(db, template):
         found = next((row for row in db.list_templates()
                       if str(row["name"]).casefold() == name.casefold()), None)
     if found is None:
-        raise LookupError("Template not found.")
+        raise ValueError("Template not found.")
     return found
 
 
@@ -495,6 +527,14 @@ def validate_template(name, fields, body_pattern):
             f"{', '.join(unknown)}. Use FIELD to insert an existing field.",
             "Unknown fields",
         )
+    for field in fields:
+        options = field.get("options", [])
+        if options is None:
+            options = []
+        if (not isinstance(options, list) or not all(
+                isinstance(o, (str, int, float)) and not isinstance(o, bool) for o in options)):
+            raise DocumentRuleError(f"Field {field.get('key', '')} options must be a list.",
+                                    "Template fields")
     if sum(field.get("type") == "document_number" for field in fields) > 1:
         raise DocumentRuleError("A template can contain only one document-number field.",
                                 "Document number")

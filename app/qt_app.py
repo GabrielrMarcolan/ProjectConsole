@@ -3004,9 +3004,7 @@ class MainWindow(QMainWindow):
             if argument.isdigit():
                 document_id = int(argument)
                 self._run(
-                    lambda: self.db.delete_document(
-                        document_id, int(self.user["id"])
-                    ),
+                    lambda: doc_rules.delete_document(self.db, self.user, document_id),
                     lambda _result: self.refresh_documents(),
                     "DELETING DOCUMENT",
                 )
@@ -3021,9 +3019,7 @@ class MainWindow(QMainWindow):
                 self.console_write("Usage: RESTORE <document ID>")
             else:
                 self._run(
-                    lambda: self.db.restore_document(
-                        int(argument), int(self.user["id"])
-                    ),
+                    lambda: doc_rules.restore_document(self.db, self.user, int(argument)),
                     lambda restored: self.console_write(
                         "Document restored." if restored else "No deleted document with that ID."
                     ),
@@ -10439,9 +10435,9 @@ class MainWindow(QMainWindow):
                     )
 
             self._run(
-                lambda: self.db.edit_document(
-                    int(existing["id"]), values[0], values[4], values[3],
-                    int(self.user["id"]), created_at=values[5], expected_updated_at=opened_version,
+                lambda: doc_rules.edit_document(
+                    self.db, self.user, int(existing["id"]), values[0], values[4], values[3],
+                    created_at=values[5], expected_updated_at=opened_version,
                 ),
                 saved,
                 "SAVING DOCUMENT",
@@ -10567,7 +10563,7 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self, "Delete document", f"Move '{doc['title']}' to trash?") != QMessageBox.StandardButton.Yes:
             return
         self._run(
-            lambda: self.db.delete_document(int(doc["id"]), int(self.user["id"])),
+            lambda: doc_rules.delete_document(self.db, self.user, int(doc["id"])),
             lambda _result: self.refresh_documents(),
             "DELETING DOCUMENT",
         )
@@ -10609,7 +10605,7 @@ class MainWindow(QMainWindow):
                 return
             doc_id = int(table.item(row, 0).text())
             self._run(
-                lambda: self.db.restore_document(doc_id, int(self.user["id"])),
+                lambda: doc_rules.restore_document(self.db, self.user, doc_id),
                 lambda restored: (load(), self.refresh_documents()) if restored else QMessageBox.information(
                     dialog, "Trash", "That document is no longer in the trash."
                 ),

@@ -135,8 +135,8 @@ class DocumentTests(unittest.IsolatedAsyncioTestCase):
         for method, path in (("GET", f"docs/{new}/history"), ("GET", "docs/trash"),
                              ("POST", f"docs/trash/{self.gone}/restore")):
             body = await self._call("ana", method, path, status=403)
-            self.assertEqual(body["message"], "Administrator privileges are required." if "restore" not in path
-                             else "Restoring documents requires administrator privileges.", path)
+            self.assertEqual(body["message"], "Administrator privileges are required.", path)
+        await self._call("ana", "POST", f"docs/trash/{self.open_doc}/restore", status=403)   # (not trashed: still 403)
         history = (await self._call("gm", "GET", f"docs/{new}/history"))["history"]
         self.assertEqual([h["title"] for h in history], ["Mine 2", "Mine"])   # (the current state, then v1)
         await self._call("ana", "DELETE", f"docs/{new}", status=204)
@@ -146,8 +146,28 @@ class DocumentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self._call("gm", "POST", f"docs/trash/{new}/restore"), {"restored": True})
         self.assertEqual(await self._call("gm", "POST", f"docs/trash/{new}/restore"), {"restored": False})
         await self._call("ana", "GET", f"docs/{new}")
-        await self._call("ana", "DELETE", f"docs/{self.other}", status=403)
-        await self._call("ana", "DELETE", "docs/99999", status=400)
+        # other division / higher clearance / missing / trashed: one and the same answer
+        hidden = "Document not found or access denied."
+        put = {"title": "x", "body": "y", "clearance": 1}
+        for target in (self.other, self.high, 99999, self.gone):
+            for method, kwargs in (("DELETE", {}), ("PUT", {"json": put})):
+                body = await self._call("ana", method, f"docs/{target}", status=403, **kwargs)
+                self.assertEqual(body["message"], hidden, (method, target))
+        # names next to the user ids
+        doc = (await self._call("ana", "GET", f"docs/{new}"))["document"]
+        self.assertEqual((doc["updated_by"], doc["updated_by_name"]), (self.gm, "GM"))
+        history = (await self._call("gm", "GET", f"docs/{new}/history"))["history"]
+        self.assertEqual([h["changed_by_name"] for h in history], ["GM", "Ana", "GM"][:len(history)])
+
+    async def test_huge_reference_numbers_are_not_found(self):
+        for ref in ("9" * 40, "template:" + "9" * 40, "CASE:" + "9" * 40):
+            body = await self._call("ana", "GET", "docs/resolve", status=403, params={"ref": ref})
+            self.assertEqual(body["message"], "Document not found or access denied.", ref)
+
+    async def test_templates_list_needs_an_active_user(self):
+        with self.db.connect() as con:
+            con.execute("UPDATE users SET active=0 WHERE id=?", (self.ana,))
+        await self._call("ana", "GET", "templates", status=401)   # (the session layer refuses first)
 
     async def test_typed_document(self):
         made = await self._call("ana", "POST", "docs", json={
@@ -184,6 +204,10 @@ class DocumentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(again, {"overwritten": None, "notice": None})
         await self._call("ana", "PUT", f"docs/{self.high}", status=403, json={
             "title": "High", "body": "mine", "clearance": 4})
+        # raising the clearance of a visible document keeps the database's own message
+        body = await self._call("ana", "PUT", f"docs/{self.open_doc}", status=403, json={
+            "title": "Open", "body": "up", "clearance": 5})
+        self.assertNotEqual(body["message"], "Document not found or access denied.")
 
     # ------------------------------------------------------------ templates
     async def test_templates(self):
