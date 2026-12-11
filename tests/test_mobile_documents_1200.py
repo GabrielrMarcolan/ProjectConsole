@@ -178,6 +178,10 @@ class DocumentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(versions), 3)       # (current, the phone's overwritten PC text, the original)
         await self._call("ana", "PUT", f"docs/{self.open_doc}", status=400, json={
             "title": "Open", "body": " ", "clearance": 1})
+        # an empty "expected_updated_at" / "created_at" counts as not sent: no notice, no crash
+        again = await self._call("ana", "PUT", f"docs/{self.open_doc}", json={
+            "title": "Open", "body": "third", "clearance": 1, "created_at": "", "expected_updated_at": ""})
+        self.assertEqual(again, {"overwritten": None, "notice": None})
         await self._call("ana", "PUT", f"docs/{self.high}", status=403, json={
             "title": "High", "body": "mine", "clearance": 4})
 
@@ -217,9 +221,11 @@ class DocumentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self._call("lead", "DELETE", "templates/New_One"), {"deleted": True})
         self.assertEqual(await self._call("lead", "DELETE", "templates/New_One"), {"deleted": False})
 
-    async def test_template_name_with_space_is_decoded(self):
+    async def test_template_name_is_url_decoded(self):
         self.db.save_template("Odd_Name", "GENERAL", FIELDS, "x {n} {what}", self.gm)
         await self._call("ana", "GET", "templates/Odd%5FName/form")
+        self.assertEqual((await self._call("ana", "GET", "templates/Odd Name/form", status=400))["message"],
+                         "Template not found.")      # (%20 reaches the logic as a space: no such template)
 
     # ------------------------------------------------------------ hello, session
     async def test_hello_api_and_requires_session(self):

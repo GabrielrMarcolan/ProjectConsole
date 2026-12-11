@@ -51,9 +51,6 @@ _HASHED_SQL = (
     "SELECT * FROM research_nodes ORDER BY node_key",
     "SELECT * FROM item_types ORDER BY id",
 )
-# What the map / operation / squads screens read: the append-only operation_actions and the map
-# image stamp (campaign_assets token) as scalar subqueries, every other small table hashed whole
-# (SELECT *, so a column added later is covered too; ordinals sort by each table's primary key).
 # What the DOCUMENTS screens read: newest id, count, deleted count and newest version as scalar
 # subqueries (one statement), the templates hashed whole.
 _DOCUMENTS_SQL = ("SELECT (SELECT COALESCE(MAX(id),0) FROM documents) AS a0, "
@@ -61,6 +58,9 @@ _DOCUMENTS_SQL = ("SELECT (SELECT COALESCE(MAX(id),0) FROM documents) AS a0, "
                   "(SELECT COUNT(*) FROM documents WHERE deleted_at IS NOT NULL) AS a2, "
                   "(SELECT COALESCE(MAX(id),0) FROM document_versions) AS a3")
 _DOCUMENTS_HASHED_SQL = "SELECT * FROM document_templates ORDER BY id"
+# What the map / operation / squads screens read: the append-only operation_actions and the map
+# image stamp (campaign_assets token) as scalar subqueries, every other small table hashed whole
+# (SELECT *, so a column added later is covered too; ordinals sort by each table's primary key).
 _MAP_SQL = ("SELECT (SELECT COUNT(*) FROM operation_actions) AS a0, "
             "(SELECT COALESCE(MAX(id),0) FROM operation_actions) AS a1, "
             "(SELECT MAX(token) FROM campaign_assets WHERE key='map_image') AS a2")

@@ -140,6 +140,9 @@ def add_document_routes(app: web.Application, games: dict) -> None:
         for value, what in ((created_at, "The date"), (expected, "The version")):
             if value is not None:
                 _text(value, what, required=False)
+        # an empty text is "not sent": it must neither fake nor disable the conflict notice
+        created_at = created_at or None
+        expected = expected or None
 
         overwritten = await logic(lambda: (current(db, uid), db.edit_document(
             did, title, text, clearance, uid, created_at, expected))[1])
