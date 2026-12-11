@@ -108,7 +108,7 @@ class MobileBattleTests(unittest.IsolatedAsyncioTestCase):
     async def test_every_route_needs_a_session(self):
         for method, path in (("GET", "battle"), ("GET", "battle/reach?pin=1"), ("GET", "battle/preview?pin=1&key=a"),
                              ("POST", "battle/move"), ("POST", "battle/attack"), ("POST", "battle/dash"),
-                             ("POST", "battle/react"), ("POST", "battle/save"), ("POST", "battle/roll"),
+                             ("POST", "battle/react"), ("POST", "battle/initiative"), ("POST", "battle/save"), ("POST", "battle/roll"),
                              ("GET", "battle/perks?pin=1"), ("POST", "battle/perk"), ("POST", "battle/aura"),
                              ("POST", "battle/reforco")):
             resp = await self.client.request(method, f"{G}/{path}", headers=API, json={} if method == "POST" else None)
@@ -205,6 +205,17 @@ class MobileBattleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(after["pending"]["reactions"], [])
         await self._call("raiva", "POST", "battle/react", status=400,
                          json={"request_id": request_id, "reaction": "NENHUMA"}) if False else None
+
+    async def test_roll_initiative_owner_and_non_owner(self):
+        pin = self.pins["raiva"]
+        await self._call("other", "POST", "battle/initiative", status=403, json={"pin_id": pin})
+        await self._call("raiva", "POST", "battle/initiative", status=400, json={})
+        resp = await self.client.post(f"{G}/battle/initiative", json={"pin_id": pin},
+                                      headers={**API, "Authorization": f"Bearer {self.tokens['raiva']}"})
+        text = await resp.text()
+        self.assertIn(resp.status, (200, 400), text)          # (already rolled: the logic's own message)
+        if resp.status == 400:
+            self.assertEqual(json.loads(text)["error"], "invalid")
 
     async def test_other_player_routes_are_checked_by_the_logic(self):
         pin = self.pins["raiva"]

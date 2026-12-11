@@ -214,6 +214,12 @@ def add_battle_routes(app: web.Application, games: dict) -> None:
         return web.json_response(jsonable(found))
 
     @route
+    async def initiative(request):
+        battle, uid, _binding = context(request)
+        data = await body(request)
+        return web.json_response(jsonable(await logic(battle.roll_initiative, pin_of(data), uid)))
+
+    @route
     async def save(request):
         battle, uid, _binding = context(request)
         data = await body(request)
@@ -277,6 +283,7 @@ def add_battle_routes(app: web.Application, games: dict) -> None:
     router.add_post(base + "/attack", attack)
     router.add_post(base + "/dash", dash)
     router.add_post(base + "/react", react)
+    router.add_post(base + "/initiative", initiative)
     router.add_post(base + "/save", save)
     router.add_post(base + "/roll", roll)
     router.add_get(base + "/perks", get_perks)
