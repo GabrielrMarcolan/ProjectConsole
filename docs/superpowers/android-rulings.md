@@ -103,3 +103,20 @@ Decisions taken on the GM's behalf while building each stage (collected from the
 
 - Stage 5 Task 7 (squads): DONE 688b6cb (339 tests). Ruling: no separate task review — covered by the combined stage-5 final review after the PG/e2e checks (cost policy). user.is_admin = server is_admin_role → equivalent.
 - e2e: BLOCKED — Nox_Lite is x86_64 (APK arm64 only), Nox_Pixel never booted on this PC (RAM/CPU/RDP). Emulators grew ~1.8 GB (left alone: GM's emulators). Ruling: rely on the GM's real-phone checklist — cost if wrong: phone-only bugs found by the GM instead of me.
+
+## 2026-12-11-android-stage7a-documents
+
+- Ruling: stage 7 split into 7a (documents) and 7b (GM area) — documents' rules mostly already lived in the logic layer, while the GM area has ~65 qt_app functions with admin/clearance checks plus the GM side of qt_session — cost if wrong: two plans instead of one.
+- Ruling: work on main in both repos, local commits, push at the end (the parent session's brief) — cost: commits can be moved by the GM.
+- Ruling: plan executed without the GM reading it (delegated, as earlier stages) — cost: rework if the GM wants documents different.
+- Ruling: plain NEW DOCUMENT keeps the PC's "any division" and the template form keeps "clearance up to your own even for admins" — PC behaviour kept exactly — cost: phones inherit two PC quirks.
+- Ruling: the logic refuses values the PC form never allowed (not a whole number, out of range, not a choice, bad rank/division/clearance, template not found) — the phone can send anything — cost: none.
+- Ruling: version history lists versions without their text (as the PC) — cost: no old text on the phone.
+- Ruling (withdrawn by the final review): PUT/DELETE would use the db's messages as the PC did — that let a phone tell a hidden document from a missing one; now edit/delete/restore go through access-checked rules in app/documents.py (the PC too; the console DELETE of a hidden id now says "Document not found or access denied.") — cost: one PC console message changed.
+- Ruling: the native bridge sent a body only for POST; fixed for PUT in LshLinkModule.kt (compiled at the 0.7.0 build) — cost: none.
+- Ruling: per-row RESTORE on the phone instead of RESTORE SELECTED — phone list — cost: none.
+- Ruling: Task 2's PostgreSQL run done by its implementer (throwaway PG 18 on 54329, disk-guarded, data deleted); no separate re-review for that round (the Important was a missing run) — cost: none seen.
+- Ruling: Task 3 dispatched while Task 2 was in review (different repos) — cost: none (no route shape changed).
+- Ruling: final fix wave = the two permission leaks + names instead of user ids + template options shape + huge reference numbers + templates route active-user check + package.json 0.7.0 + the from-template stale-pick race — cost: one wave across both repos.
+- Parked (left for later, none blocks the test): type filter chips are a fixed list; "Created at" shows the raw stored time; a template name can't be changed while editing (the PC saves a copy); >18-digit numeric titles can't be opened by number; one user lookup per history row.
+- Ruling: the first full PC suite run overlapped the fix wave's edits (mixed code) — stopped and rerun on the final code — cost: ~20 min.
