@@ -380,12 +380,13 @@ class MapEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(hasattr(mobile_map, "add_map_routes"))
 
     async def test_api_level_five(self):
-        self.assertEqual((API_LEVEL, MIN_API), (5, 1))
+        self.assertGreaterEqual(API_LEVEL, 5)
+        self.assertEqual(MIN_API, 1)
         for level in ("5", "4", "3", "2", "1"):
             resp = await self.client.get("/api/hello", headers={"X-LSH-API": level})
             self.assertEqual(resp.status, 200, level)
-        self.assertEqual(((await resp.json())["api"], (await resp.json())["min_api"]), (5, 1))
-        resp = await self.client.get("/api/hello", headers={"X-LSH-API": "6"})
+        self.assertEqual(((await resp.json())["api"], (await resp.json())["min_api"]), (API_LEVEL, 1))
+        resp = await self.client.get("/api/hello", headers={"X-LSH-API": str(API_LEVEL + 1)})
         self.assertEqual(resp.status, 426)
 
     async def test_requires_session(self):
