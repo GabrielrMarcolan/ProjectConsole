@@ -607,6 +607,16 @@ class BattleEventTests(unittest.TestCase):
         self.assertEqual(self._pass(), [])
         self.assertEqual(len([n for n in events if n[3] is not None]), 1)
 
+    def test_reaction_body_hides_a_hidden_attacker(self):
+        self._go_to("thug")
+        self._pass()
+        self.battle.npc_attack(self.pins["thug"], self.pins["raiva"], "Faca", "30", "4", self.gm)
+        with self.db.connect() as con:       # (the GM hides the attacker before the pass)
+            con.execute("UPDATE battle_pins SET hidden=1 WHERE id=?", (self.pins["thug"],))
+        reacts = [e for e in self._pass() if e[0] == "battle_react"]
+        self.assertEqual(len(reacts), 1)
+        self.assertEqual(reacts[0][3]["body"], "Reaja: ? → Raiva")
+
     def test_token_reads_postgres_style_rows(self):
         class Row(dict):
             def __getitem__(self, key):

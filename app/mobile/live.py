@@ -213,10 +213,11 @@ class GameWatcher:
         owners = {}
         for row in con.execute(
                 f"SELECT p.id, p.session_id, p.name, p.hidden, p.user_id, "
-                f"(SELECT u.id FROM users u WHERE u.discord_id=c.owner_discord_id AND u.active=1) "
+                f"(SELECT u.id FROM users u WHERE u.discord_id=c.owner_discord_id AND u.active=1), "
+                f"(SELECT u.id FROM users u WHERE u.id=p.user_id AND u.active=1) "
                 f"FROM battle_pins p LEFT JOIN character_sheets c ON c.id=p.sheet_id WHERE p.id IN ({marks})",
                 ids).fetchall():
-            users = {int(row[i]) for i in (4, 5) if row[i] is not None}
+            users = {int(row[i]) for i in (5, 6) if row[i] is not None}
             owners[int(row[0])] = (int(row[1]), str(row[2]), bool(row[3]), users)
         return owners
 
@@ -357,7 +358,7 @@ class GameWatcher:
             if attacker in owners and target in owners:
                 events.append(("battle_react", {"session_id": sid, "request_id": rid, "pin_id": target},
                                [controller], self._battle_notify(
-                                   sid, f"Reaja: {owners[attacker][1]} → {owners[target][1]}")))
+                                   sid, f"Reaja: {'?' if owners[attacker][2] else owners[attacker][1]} → {owners[target][1]}")))
         self._battle, self._turns, self._waiting = battle, turns, frozenset(waiting)
         for req in decided:
             rid, status, summary = int(req["id"]), str(req["status"]), str(req["summary"] or "")
