@@ -14,6 +14,10 @@ if not os.environ.get("LSH_TEST_SANDBOX"):
     os.environ["XDG_DATA_HOME"] = _folder
     atexit.register(shutil.rmtree, _folder, True)
 
+# 11.0.20: nor the real HKCU Run key (the phone service's "LSH phones" entry is not under
+# LOCALAPPDATA). mobile.config skips the registry while this is set.
+os.environ.setdefault("LSH_NO_AUTOSTART", "1")
+
 # 11.0.13: nor the real Windows Credential Manager (a stable test run wrote the
 # players' saved passwords). Every process that imports this gets a memory keyring.
 try:

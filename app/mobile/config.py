@@ -163,6 +163,12 @@ def phone_firewall_commands(port: int, mode: str, cidrs) -> list:
 
 
 # ------------------------------------------------------------ start with Windows
+def registry_off() -> bool:
+    """LSH_NO_AUTOSTART=1 (sandboxes, tests, end-to-end runs): never touch the real HKCU Run key,
+    whatever LOCALAPPDATA points at."""
+    return os.environ.get("LSH_NO_AUTOSTART", "") not in ("", "0")
+
+
 def run_key_name() -> str:
     return "LSH phones" + (" (dev)" if channel.is_dev() else "")
 
@@ -188,7 +194,7 @@ def set_start_with_windows(on: bool, remember: bool = True) -> None:
             wish.write_text("1", encoding="ascii")
         else:
             wish.unlink(missing_ok=True)
-    if winreg is None:
+    if winreg is None or registry_off():
         return
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, hosting.RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
         if on:
@@ -201,7 +207,7 @@ def set_start_with_windows(on: bool, remember: bool = True) -> None:
 
 
 def start_with_windows() -> bool:
-    if winreg is None:
+    if winreg is None or registry_off():
         return False
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, hosting.RUN_KEY, 0, winreg.KEY_READ) as key:

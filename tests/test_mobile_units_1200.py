@@ -269,6 +269,17 @@ class MobileConfigTests(unittest.TestCase):
         import shutil
         shutil.rmtree(self.folder, ignore_errors=True)
 
+    def test_sandbox_never_touches_the_run_key(self):
+        fake = unittest.mock.MagicMock()
+        with unittest.mock.patch.object(self.mc, "winreg", fake),                 unittest.mock.patch.dict(os.environ, {"LSH_NO_AUTOSTART": "1"}):
+            self.mc.set_start_with_windows(True, remember=False)
+            self.mc.set_start_with_windows(False, remember=False)
+            self.assertFalse(self.mc.start_with_windows())
+        fake.OpenKey.assert_not_called()
+        with unittest.mock.patch.object(self.mc, "winreg", fake),                 unittest.mock.patch.dict(os.environ, {"LSH_NO_AUTOSTART": ""}):
+            self.mc.set_start_with_windows(False, remember=False)
+        fake.OpenKey.assert_called()
+
     def test_defaults_without_file(self):
         cfg = self.mc.load_config()
         self.assertEqual((cfg.port, cfg.mode, cfg.vpn_adapter, cfg.games),
