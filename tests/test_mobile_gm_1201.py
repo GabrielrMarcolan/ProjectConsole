@@ -1,11 +1,9 @@
 """12.x phones stage 7b-1: the GM endpoints of the phone service (people and economy) and the
 watcher's users event. They call the PC's logic as the signed-in user; the logic decides who may.
 
-Set LSH_TEST_PG=1 (with the throwaway PostgreSQL 18 cluster on port 54329 running, see
-``PostgresTests``) to run the endpoint and watcher tests on PostgreSQL as well."""
+On PostgreSQL: ``python tests/pg_gm_1201.py`` (a throwaway PG 18 cluster on port 54329, disk guard)."""
 import _sandbox  # noqa: F401  (temp LOCALAPPDATA + memory keyring)
 import json
-import os
 import sys
 import tempfile
 import unittest
@@ -214,6 +212,36 @@ class GmEndpointMixin:
                          json={**self.EDIT, "password": "another-long-pass-9"})
         self.assertIsNone(self.db.authenticate("ana", "secure-password-111"))
         self.assertIsNotNone(self.db.authenticate("ana", "another-long-pass-9"))
+
+    async def test_a_blank_or_missing_password_is_the_pcs_400_not_a_500(self):
+        for change in ({"password": ""}, {"password": "short"}):
+            body = await self._call("gm", "POST", "gm/users", status=400, json={**self.NEW, **change})
+            self.assertEqual(body["message"], "Password must contain at least 10 characters.")
+        without = {k: v for k, v in self.NEW.items() if k != "password"}
+        body = await self._call("gm", "POST", "gm/users", status=400, json=without)
+        self.assertEqual(body["message"], "Password must contain at least 10 characters.")
+        self.assertIsNone(self.db.authenticate("newbie", ""))
+        # (an edit with a blank password keeps the old one: covered in the create / edit test)
+
+    async def test_an_agent_cannot_write_users_and_is_refused_before_the_body(self):
+        for method, path, kwargs in (("POST", "gm/users", {"json": self.NEW}),
+                                     ("PUT", f"gm/users/{self.fx.mgr}", {"json": self.EDIT}),
+                                     ("POST", f"gm/users/{self.fx.mgr}/deactivate", {}),
+                                     ("POST", "gm/users", {"json": {}}),
+                                     ("PUT", f"gm/users/{self.fx.mgr}", {"json": {}})):
+            body = await self._call("ana", method, path, status=403, **kwargs)
+            self.assertEqual(body["message"], gm_forms.MANAGER_REQUIRED, (method, path))
+        self.assertEqual(self._user(self.fx.mgr)["active"], 1)
+        self.assertEqual(self._user(self.fx.mgr)["display_name"], "Manager")
+        # a non-admin gets 403 even with a malformed body or id on an admin route
+        for method, path, kwargs in (("POST", "gm/economy/adjust", {"json": {}}),
+                                     ("PUT", "gm/arsenal/items/x", {"json": {}}),
+                                     ("POST", "gm/research/grant", {"json": {}}),
+                                     ("POST", "gm/sheets/x/give", {"json": {}}),
+                                     ("GET", "gm/research", {"params": {"user": "x"}})):
+            for who in ("ana", "mgr"):
+                body = await self._call(who, method, path, status=403, **kwargs)
+                self.assertEqual(body["message"], ADMIN_ONLY, (who, method, path))
 
     async def test_manager_limits_keep_the_db_messages(self):
         # a manager creates an AGENT account within their own clearance and grade
@@ -547,19 +575,6 @@ class UsersEventTests(unittest.TestCase):
     def test_other_changes_do_not_fire_it(self):
         self.fx.ops.adjust_economy(self.fx.ana, "DATA", 5, "x", self.fx.gm)
         self.assertEqual(self._pass(), [])
-
-
-# ---------------------------------------------------------------- PostgreSQL (throwaway cluster)
-PG_BIN = r"C:\Program Files\PostgreSQL\18\bin"
-PG_PORT = 54329
-
-
-def _pg_database_factory():
-    """A callable giving each test its own fresh database on the throwaway cluster (port 54329).
-    Never port 5432."""
-    import itertools
-    import postgres_connection  # noqa: F401  (the project's own helper must exist)
-    raise unittest.SkipTest("see tests/pg_gm_1201.py")
 
 
 if __name__ == "__main__":

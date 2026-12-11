@@ -18,9 +18,8 @@ import json
 from aiohttp import web
 
 try:
-    from .. import database, gm_forms
+    from .. import gm_forms
 except ImportError:
-    import database
     import gm_forms
 
 try:
@@ -77,16 +76,6 @@ def _object(value, what: str) -> dict:
     return value
 
 
-def in_reach(actor: dict, target) -> bool:
-    """Whether the db would let ``actor`` manage ``target`` at all (admin: everyone; a manager:
-    AGENT accounts up to their own clearance) -- ``_authorize_user_management``'s rule."""
-    if gm_forms.is_admin(actor):
-        return True
-    if database.is_admin_role(target["role"]):
-        return False
-    return int(target["clearance"]) <= int(actor["clearance"])
-
-
 def suggested_prices() -> dict:
     """The new / edit item form's suggested price for every branch x durability it offers:
     {tier: [[resources, data], ...]} indexed by the durability in operations (0 = forever)."""
@@ -124,7 +113,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     def path_id(request, key: str, what: str) -> int:
         return text_id(request.match_info[key], what)
 
-    def reachable(db, user, target_id):
+    def reachable(db, target_id):
         """The target's row, or the uniform refusal when it is missing (an account out of a
         manager's reach is no secret, USERS lists everyone: the db refuses it in its own words)."""
         target = db.get_user(target_id)
@@ -166,6 +155,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def users(request):
         _, db, uid = context(request)
+        await logic(manager, db, uid)          # (who may come in is decided before the body is read)
 
         def load():
             manager(db, uid)
@@ -175,12 +165,13 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def user_form(request):
         _, db, uid = context(request)
+        await logic(manager, db, uid)          # (who may come in is decided before the body is read)
         raw = request.query.get("target")
         target_id = None if raw is None else text_id(raw, "That account")
 
         def load():
             user = manager(db, uid)
-            target = None if target_id is None else dict(reachable(db, user, target_id))
+            target = None if target_id is None else dict(reachable(db, target_id))
             return jsonable(gm_forms.user_form(user, target))
         return web.json_response(await logic(load))
 
@@ -195,17 +186,21 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
             "role": _text(data.get("role"), "The role"),
         }
         password = data.get("password")
-        if create or password not in (None, ""):
+        if create and password is None:
+            password = ""                  # (a missing password gets the PC's "10+ characters" refusal)
+        if password not in (None, ""):
             if not isinstance(password, str):
                 raise invalid("The password must be text.")
             if len(password) > MAX_PASSWORD:
                 raise invalid("The password is too long.")
-        fields["password"] = password or None
+        # create: handed through as is (the db refuses a short or blank one); edit: blank keeps the old one
+        fields["password"] = password if create else (password or None)
         return fields
 
     @route
     async def user_create(request):
         _, db, uid = context(request)
+        await logic(manager, db, uid)          # (who may come in is decided before the body is read)
         data = await body(request)
         username = _text(data.get("username"), "The username")
         fields = _account(data, create=True)
@@ -217,11 +212,13 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def user_edit(request):
         _, db, uid = context(request)
+        await logic(manager, db, uid)          # (who may come in is decided before the body is read)
         target_id = path_id(request, "id", "That account")
         fields = _account(await body(request), create=False)
 
         def save():
-            reachable(db, manager(db, uid), target_id)
+            manager(db, uid)
+            reachable(db, target_id)
             db.update_user(target_id, fields["display_name"], fields["rank"], fields["credit_grade"],
                            fields["division"] or None, fields["clearance"], uid,
                            password=fields["password"], role=fields["role"])
@@ -231,11 +228,13 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def user_deactivate(request):
         _, db, uid = context(request)
+        await logic(manager, db, uid)          # (who may come in is decided before the body is read)
         sessions = request.app[SESSIONS_KEY]
         target_id = path_id(request, "id", "That account")
 
         def disable():
-            reachable(db, manager(db, uid), target_id)
+            manager(db, uid)
+            reachable(db, target_id)
             db.deactivate_user(target_id, uid)
         await write_user(disable)
         # (their tokens die now, not after the idle days; an open socket ends at its next recheck)
@@ -246,6 +245,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def user_phones(request):
         _, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
         sessions = request.app[SESSIONS_KEY]
         target_id = path_id(request, "id", "That account")
         game_id = request.match_info["game"]
@@ -266,6 +266,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def phone_revoke(request):
         _, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
         sessions = request.app[SESSIONS_KEY]
         sid = path_id(request, "sid", "That phone session")
         game_id = request.match_info["game"]
@@ -285,6 +286,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def economy(request):
         binding, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
 
         def load():
             admin(db, uid)
@@ -296,6 +298,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def economy_adjust(request):
         binding, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
         data = await body(request)
         user_id = json_id(data.get("user_id"), "That operator")
         reason = _text(data.get("reason"), "The reason")
@@ -310,6 +313,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def economy_history(request):
         binding, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
         target_id = path_id(request, "uid", "That operator")
 
         def load():
@@ -323,6 +327,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def arsenal(request):
         binding, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
 
         def load():
             admin(db, uid)
@@ -367,6 +372,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def arsenal_create(request):
         binding, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
         data = await body(request)
         fields, becomes = _item(data), _becomes(data, None)
 
@@ -378,6 +384,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def arsenal_edit(request):
         binding, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
         item_id = path_id(request, "id", "That item")
         data = await body(request)
         fields, becomes = _item(data), _becomes(data, False)
@@ -390,6 +397,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def arsenal_delete(request):
         binding, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
         item_id = path_id(request, "id", "That item")
 
         def delete():
@@ -401,6 +409,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def tier_grade(request):
         binding, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
         data = await body(request)
         tier = _whole(data.get("tier"), "The branch")
         grade = _text(data.get("required_grade"), "The credit grade")
@@ -414,6 +423,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def grade_limit(request):
         binding, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
         data = await body(request)
         grade = _text(data.get("credit_grade"), "The credit grade")
         tier = _whole(data.get("tier"), "The branch")
@@ -431,6 +441,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def item_types(request):
         binding, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
 
         def load():
             admin(db, uid)
@@ -458,6 +469,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def item_type_create(request):
         binding, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
         fields = _type(await body(request))
 
         def save():
@@ -468,6 +480,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def item_type_edit(request):
         binding, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
         type_id = path_id(request, "id", "That item")
         fields = _type(await body(request))
 
@@ -479,6 +492,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def item_type_delete(request):
         binding, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
         type_id = path_id(request, "id", "That item")
 
         def delete():
@@ -489,6 +503,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def give(request):
         binding, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
         sheet_id = path_id(request, "sid", "That ficha")
         data = await body(request)
         type_id = json_id(data.get("type_id"), "That item")
@@ -503,6 +518,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def remove(request):
         binding, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
         row = path_id(request, "row", "That item")
         quantity = _whole((await body(request)).get("quantity"), "Quantity")
 
@@ -521,6 +537,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def research_state(request):
         binding, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
         raw = request.query.get("user")
         target_id = text_id(raw, "That account") if raw is not None else None
 
@@ -536,6 +553,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def research_form(request):
         _, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
 
         def load():
             admin(db, uid)
@@ -545,6 +563,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def research_grant(request):
         binding, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
         data = await body(request)
         user_id = json_id(data.get("user_id"), "That account")
         key = node_key(data.get("node_key"))
@@ -564,6 +583,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def research_revoke(request):
         binding, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
         data = await body(request)
         user_id = json_id(data.get("user_id"), "That account")
         key = node_key(data.get("node_key"))
@@ -580,6 +600,7 @@ def add_gm_routes(app: web.Application, games: dict) -> None:
     @route
     async def research_node(request):
         binding, db, uid = context(request)
+        await logic(admin, db, uid)          # (who may come in is decided before the body is read)
         key = node_key(request.match_info["key"])
         data = await body(request)
         name = _text(data.get("name"), "The name")
