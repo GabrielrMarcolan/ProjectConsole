@@ -121,3 +121,26 @@ Decisions taken on the GM's behalf while building each stage (collected from the
 - Parked (left for later, none blocks the test): type filter chips are a fixed list; "Created at" shows the raw stored time; a template name can't be changed while editing (the PC saves a copy); >18-digit numeric titles can't be opened by number; one user lookup per history row.
 - Ruling: the first full PC suite run overlapped the fix wave's edits (mixed code) — stopped and rerun on the final code — cost: ~20 min.
 - Full PC suite (final code): every test passed (1477 in the discover run + test_test_windows_10221 20/20 and the 5 files after it, 27, run separately). Ruling: the discover run died with an access violation inside test_test_windows_10221's LoginWindowTests (a Qt worker thread in sqlite connect; the same file alone passes and only crashes at Qt shutdown, as run_all.py's docstring describes) — a flaky Qt-test crash unrelated to documents — cost if wrong: a real crash in the PC login window hidden as test noise.
+
+## 2026-12-11-android-stage7b1-gm-people-economy
+
+- Ruling: work on main in both repos, local commits, push at the end (the parent session's brief; same as 7a) — cost if wrong: commits can be moved by the GM.
+- Ruling: plan executed without the GM reading it (delegated, as earlier stages) — cost: rework if the GM wants the GM area different.
+- Ruling: stage 7b split into 7b-1 (people/economy/catalogs), 7b-2 (battle GM), 7b-3 (map & campaign) — the GM rules already live in the logic layer, the work is endpoints plus many phone screens — cost: three builds instead of one.
+- Ruling: Task 1 implementer skips item_type_form when the logic already exposes kinds/slots — cost: the phone needed its own kinds/slots list until the fix wave added them to the server.
+- Ruling: if the phone's user object lacks clearance, the MAIS GM entry uses GET gm (403 means hidden) — cost: one extra request when MAIS opens.
+- Ruling: Task 1 accepted with concerns: a non-manager is refused before the dialog (unreachable in practice), item_type_form skipped, one ranks list (identical to the PC's) — cost: none seen.
+- Ruling: a manager editing or deactivating an admin keeps the db's own message (gm/users lists every account to managers, nothing is hidden); the uniform "That account is no longer available." is only for a missing id — cost: a manager can see that an admin account exists, as on the PC.
+- Ruling: Task 2's RED proof by switching the mount off, the research node existence check in the route (a PostgreSQL quirk), and the socket closing at the next session recheck after a deactivate (as the existing revoke) accepted — cost: the node check is SQL in a route, not in the logic layer; a live socket can outlive a deactivation by one recheck (HTTP is refused at once).
+- Ruling: Task 3 dispatched while Task 2 finished its message fix (different repos, route shapes fixed) — cost: none.
+- Ruling: Task 2 review fixed an empty create password (500) in round 1 together with its cheap Minors (dead code, PG stub claim, admin check before body validation, agent 403 tests) — cost: none.
+- Ruling: Task 3 has no render tests (as 7a, the phone test covers screens); the L4 manager GM entry via GET gm accepted; the password label kept as the PC words it — cost: a screen bug shows only in the phone test.
+- Ruling: Task 3 round 1 folded Minors a/b and the body-logging check in with the two Importants — cost: none.
+- Ruling: Task 4 dispatched in parallel with Task 2's fix round (route shapes fixed) — cost: none.
+- Ruling: the full PC suite runs after the final fix wave (7a lesson: a run that overlaps fix-wave edits is wasted) — cost: a late find would need another run.
+- Ruling: item-type editor must not edit the spec as raw JSON — the phone keeps the spec untouched (read-only summary, "edit attack details on the PC", stage-3 precedent) and edits name/kind/slot/description/research cost only; kinds/slots/labels are served by GET gm/item-types — cost: phones can't edit item attacks or bonuses, and can't create a NEW ARMA or CONSUMÍVEL.
+- Ruling: tier_limits (no setter route on the PC either) stay unshown — cost: none.
+- Ruling (review): GRANT on locked nodes needs no fix, grant_research grants the parent chain — cost: the GM may unlock a chain with one tap, as on the PC.
+- Ruling: PUT gm/item-types without `spec` keeps the stored spec, read inside the same save — cost: none (a PC edit made while the phone form is open is never overwritten).
+- Parked (left for later, none blocks the test): blank required text answers "must be text" instead of the PC's wording; a refused write on a user closes its edit screen; deactivated accounts stay editable; GM catalog screens don't follow live events; admin phones reload gated on the menu read; a demoted manager keeps the stale USERS list; a power choice isn't checked against the offered ones (older logic); phones list raw timestamps and the missing "(permanent)" wording.
+- Full PC suite: (result pending)
