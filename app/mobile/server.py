@@ -280,6 +280,7 @@ class AllowedNetworks:
 
 
 NETWORKS_KEY = web.AppKey("lsh_networks", AllowedNetworks)
+SESSIONS_KEY = web.AppKey("lsh_sessions", object)      # (the SessionStore: the GM endpoints list / revoke phones)
 
 
 def _flag(**marks):
@@ -296,11 +297,11 @@ def make_app(games: dict[str, GameBinding], sessions, bus, cidrs: Callable[[], l
     """``cidrs`` computes the allowed networks; it is called in a worker thread at startup
     (before the site listens), every CIDR_REFRESH_S and on /admin/reload, never per request."""
     try:
-        from . import chat, documents, research, resources, sheets  # (they import this module: load them once it exists)
+        from . import chat, documents, gm, research, resources, sheets  # (they import this module: load them once it exists)
         from . import battle as battle_routes
         from . import map as map_routes
     except ImportError:
-        from mobile import chat, documents, research, resources, sheets
+        from mobile import chat, documents, gm, research, resources, sheets
         from mobile import battle as battle_routes
         from mobile import map as map_routes
     max_upload = chat.MAX_UPLOAD
@@ -615,6 +616,7 @@ def make_app(games: dict[str, GameBinding], sessions, bus, cidrs: Callable[[], l
     app = web.Application(middlewares=[errors, peer_filter, body_size, api_level, auth],
                           client_max_size=max_upload)
     app[NETWORKS_KEY] = networks
+    app[SESSIONS_KEY] = sessions
     app.cleanup_ctx.append(keep_networks_fresh)
     app.router.add_get("/api/hello", hello)
     app.router.add_get("/api/g/{game}/hello", game_hello)
@@ -631,4 +633,5 @@ def make_app(games: dict[str, GameBinding], sessions, bus, cidrs: Callable[[], l
     map_routes.add_map_routes(app, games)
     battle_routes.add_battle_routes(app, games)
     documents.add_document_routes(app, games)
+    gm.add_gm_routes(app, games)
     return app

@@ -253,7 +253,7 @@ class DocumentTests(unittest.IsolatedAsyncioTestCase):
 
     # ------------------------------------------------------------ hello, session
     async def test_hello_api_and_requires_session(self):
-        self.assertEqual(API_LEVEL, 7)
+        self.assertGreaterEqual(API_LEVEL, 7)
         resp = await self.client.get("/api/hello", headers=API)
         self.assertEqual(((await resp.json())["api"], (await resp.json())["min_api"]), (API_LEVEL, MIN_API))
         routes = [("GET", "docs"), ("GET", "docs/form"), ("GET", "docs/resolve"), ("GET", "docs/1"),
