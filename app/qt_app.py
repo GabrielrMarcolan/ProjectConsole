@@ -115,6 +115,8 @@ try:
     )
     from .qt_session import BattleBoard, KIND_COLORS
     from .layouts import LayoutService
+    from . import documents as doc_rules
+    from .documents import TEMPLATE_CONTEXT_FIELDS, render_template_body
     from .qt_layout import LayoutEditor
     from .qt_map import (
         OWNER_COLORS, PING_LABELS, TerritoryMapCanvas, mission_ping_color,
@@ -165,6 +167,8 @@ except ImportError:
     )
     from qt_session import BattleBoard, KIND_COLORS
     from layouts import LayoutService
+    import documents as doc_rules
+    from documents import TEMPLATE_CONTEXT_FIELDS, render_template_body
     from qt_layout import LayoutEditor
     from qt_map import (
         OWNER_COLORS, PING_LABELS, TerritoryMapCanvas, mission_ping_color,
@@ -635,28 +639,7 @@ class FlowLayout(QLayout):
         return y + row_height - rect.y() + margins.bottom()
 
 
-TEMPLATE_CONTEXT_FIELDS = frozenset({
-    "title", "division", "clearance", "clearance_name", "created_by",
-    "timestamp", "template_name",
-})
-_TEMPLATE_TOKEN = re.compile(r"\{\{|\}\}|\{([A-Za-z][A-Za-z0-9_]*)\}")
-
-
-def render_template_body(pattern, values):
-    """Fill the {key} placeholders of a template body. Any other brace text
-    stays as written ('{{' / '}}' still mean one brace). str.format used to
-    refuse '{Status: OK}' and crash on '{title.x}' (closing the form and
-    losing what the player typed). An unknown {key} raises KeyError."""
-    def replace(match):
-        token = match.group(0)
-        if token in ("{{", "}}"):
-            return token[0]
-        key = match.group(1)
-        if key not in values:
-            raise KeyError(key)
-        return str(values[key])
-
-    return _TEMPLATE_TOKEN.sub(replace, str(pattern))
+# TEMPLATE_CONTEXT_FIELDS and render_template_body live in documents.py (imported above).
 DEFAULT_TEMPLATE_BODY_PATTERN = (
     "{title}\n\nDivision: {division}\n"
     "Clearance: {clearance} - {clearance_name}\n\n"
@@ -3095,50 +3078,10 @@ class MainWindow(QMainWindow):
             self.console_write("Unknown command. Type HELP for available commands.")
 
     def _get_accessible_document(self, document_id):
-        document = self.db.get_document(document_id)
-        if document is None or not self.db.can_access_document(self.user, document):
-            # One message for both, like READ: "access denied" for an id that
-            # doesn't exist was wrong, and telling them apart would let a
-            # player probe which hidden document ids exist.
-            raise PermissionError("Document not found or access denied.")
-        return document
+        return doc_rules.get_accessible_document(self.db, self.user, document_id)
 
     def _resolve_document_reference(self, reference):
-        reference = reference.strip().strip("\"'")
-        document = None
-        if reference.isdigit():
-            document = self.db.get_document(int(reference))
-        elif ":" in reference:
-            template_name, separator, number = reference.rpartition(":")
-            if separator and template_name.strip() and number.strip().isdigit():
-                document = self.db.get_template_document(
-                    template_name.strip(), int(number)
-                )
-        if document is None:
-            candidates = self.db.list_documents(
-                self.user, query=reference, limit=200
-            )
-            filename = (
-                reference if reference.lower().endswith(".txt")
-                else f"{reference}.txt"
-            )
-            exact = next(
-                (
-                    row for row in candidates
-                    if row["title"].casefold() == reference.casefold()
-                    or (
-                        row["legacy_name"]
-                        and row["legacy_name"].casefold()
-                        in (reference.casefold(), filename.casefold())
-                    )
-                ),
-                None,
-            )
-            if exact:
-                document = self.db.get_document(int(exact["id"]))
-        if not self.db.can_access_document(self.user, document):
-            raise PermissionError("Document not found or access denied.")
-        return document
+        return doc_rules.resolve_document_reference(self.db, self.user, reference)
 
     def _list_console_documents(self, argument):
         requested = argument.strip()
@@ -10420,55 +10363,32 @@ class MainWindow(QMainWindow):
             division.setCurrentText(existing["division"])
             kind.setEnabled(False)
             division.setEnabled(False)
+        # The ranges, typed fields and their defaults come from documents.py
+        # (the phone's form uses the same).
+        rules = doc_rules.document_form(self.user)
         clearance = QSpinBox()
-        clearance.setRange(1, 5 if is_admin_role(self.user["role"]) else int(self.user["clearance"]))
-        clearance.setValue(int(existing["clearance"]) if existing else min(3, int(self.user["clearance"])))
+        clearance.setRange(1, rules["clearance_max"])
+        clearance.setValue(int(existing["clearance"]) if existing else rules["default_clearance"])
         created_at = QLineEdit(str(existing["created_at"]) if existing else "")
         created_at.setPlaceholderText("ISO-8601 timestamp")
         body = QPlainTextEdit(str(existing["body"]) if existing else "")
         typed_fields = {}
         typed_labels = {}
-        specs = {
-            "PERSONNEL": (
-                ("personnel_code", "Personnel code", "text"),
-                ("full_name", "Full name", "text"),
-                ("personnel_rank", "Rank", "rank"),
-                ("ability", "Ability / notes", "text"),
-                ("credits", "Requisition credits", "number"),
-            ),
-            "EXPERIMENT": (
-                ("project_name", "Project", "text"),
-                ("report_number", "Report number", "text"),
-                ("subject", "Subject", "text"),
-                ("ability_classification", "Ability classification", "text"),
-                ("experiment_status", "Status", "text"),
-            ),
-            "MISSION": (
-                ("mission_code", "Mission code", "text"),
-                ("mission_status", "Status", "text"),
-                ("allocation", "Requisition allocation", "number"),
-            ),
-            "REPORT": (
-                ("report_number", "Report number", "text"),
-                ("operator_name", "Operator", "text"),
-                ("subject", "Subject", "text"),
-                ("report_status", "Status", "text"),
-            ),
-        }
+        specs = rules["typed_fields"]
         for doc_type, fields in specs.items():
-            for key, label, widget_type in fields:
+            for spec in fields:
+                key, label, widget_type = spec["key"], spec["label"], spec["kind"]
                 if widget_type == "number":
                     widget = QSpinBox()
-                    widget.setRange(0, 1000000)
+                    widget.setRange(0, doc_rules.TYPED_NUMBER_MAX)
+                    widget.setValue(int(spec["default"]))
                 elif widget_type == "rank":
                     widget = QComboBox()
-                    widget.addItems(["RECRUTA", "AGENTE", "AGENTE ESPECIAL", "AGENTE CHEFE", "ESPECIALISTA", "SUPERINTENDENTE"])
+                    widget.addItems(rules["ranks"])
                 else:
                     widget = QLineEdit()
-                    if key.endswith("_status"):
-                        widget.setText("DRAFT" if doc_type == "REPORT" else "PLANNED")
-                    elif key == "operator_name":
-                        widget.setText(str(self.user.get("display_name", "")))
+                    if spec["default"]:
+                        widget.setText(str(spec["default"]))
                 typed_fields[key] = widget
                 label_widget = QLabel(label)
                 typed_labels[key] = label_widget
@@ -10484,7 +10404,7 @@ class MainWindow(QMainWindow):
         form.addRow("Body", body)
 
         def update_typed_fields(doc_type):
-            visible = {field[0] for field in specs.get(doc_type, ())}
+            visible = {field["key"] for field in specs.get(doc_type, ())}
             for key, widget in typed_fields.items():
                 widget.setVisible(key in visible)
                 typed_labels[key].setVisible(key in visible)
@@ -10537,36 +10457,10 @@ class MainWindow(QMainWindow):
                     extra[key] = widget.text().strip()
 
             def create():
-                actor_id = int(self.user["id"])
-                with self.db.connect() as con:
-                    doc_id = self.db.create_document(
-                        values[0], values[1], values[2], values[3], values[4],
-                        actor_id, connection=con,
-                    )
-                    if values[1] == "PERSONNEL":
-                        self.db.add_personnel(
-                            doc_id, extra["personnel_code"], extra["full_name"],
-                            values[2], extra["personnel_rank"], extra["ability"],
-                            actor_id, values[3], extra["credits"], connection=con,
-                        )
-                    elif values[1] == "EXPERIMENT":
-                        self.db.add_experiment(
-                            doc_id, extra["project_name"], extra["report_number"],
-                            extra["subject"], extra["ability_classification"],
-                            extra["experiment_status"], actor_id, connection=con,
-                        )
-                    elif values[1] == "MISSION":
-                        self.db.add_mission(
-                            doc_id, extra["mission_code"], extra["mission_status"],
-                            extra["allocation"], actor_id, connection=con,
-                        )
-                    elif values[1] == "REPORT":
-                        self.db.add_report(
-                            doc_id, extra["report_number"], extra["operator_name"],
-                            extra["subject"], extra["report_status"], actor_id,
-                            connection=con,
-                        )
-                return doc_id
+                return doc_rules.create_typed_document(
+                    self.db, self.user, values[0], values[1], values[2], values[3],
+                    values[4], extra,
+                )
 
             self._run(create, lambda _result: self.refresh_documents(), "CREATING DOCUMENT")
 
@@ -10642,7 +10536,7 @@ class MainWindow(QMainWindow):
             _exec_dialog(dialog)
 
         self._run(
-            lambda: self.db.history(document_id),
+            lambda: doc_rules.document_history(self.db, self.user, document_id),
             show_history,
             "LOADING DOCUMENT HISTORY",
         )
@@ -10701,7 +10595,7 @@ class MainWindow(QMainWindow):
 
         def load():
             self._run(
-                lambda: (self.db.purge_expired_deleted_documents(), self.db.list_deleted_documents())[1],
+                lambda: doc_rules.trash(self.db, self.user),
                 lambda rows: (state.update(rows=rows), self._set_table(
                     table, rows, ["id", "title", "doc_type", "division", "clearance", "deleted_at"]
                 )),
@@ -10729,7 +10623,7 @@ class MainWindow(QMainWindow):
         _exec_dialog(dialog)
 
     def manage_templates(self):
-        if not is_admin_role(self.user["role"]) and int(self.user["clearance"]) < 4:
+        if not doc_rules.can_manage_templates(self.user):
             QMessageBox.warning(self, "Access denied", "Template management requires clearance level 4 or higher.")
             return
         dialog = QDialog(self)
@@ -10931,38 +10825,10 @@ class MainWindow(QMainWindow):
         buttons.rejected.connect(dialog.reject)
         root.addWidget(buttons)
         def validate_and_accept():
-            template_name = name.text().strip()
-            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", template_name):
-                QMessageBox.warning(
-                    dialog, "Invalid template name",
-                    "Use a name beginning with a letter and containing only letters, numbers, or underscores.",
-                )
-                return
-            if not fields:
-                QMessageBox.warning(
-                    dialog, "Template fields", "Add at least one template field."
-                )
-                return
-            if not pattern.toPlainText().strip():
-                QMessageBox.warning(
-                    dialog, "Document body", "The document body cannot be empty."
-                )
-                return
-            unknown_fields = self._unknown_template_fields(
-                fields, pattern.toPlainText()
-            )
-            if unknown_fields:
-                QMessageBox.warning(
-                    dialog, "Unknown fields",
-                    "These fields are not available in this template: "
-                    f"{', '.join(unknown_fields)}. Use FIELD to insert an existing field.",
-                )
-                return
-            if sum(field.get("type") == "document_number" for field in fields) > 1:
-                QMessageBox.warning(
-                    dialog, "Document number",
-                    "A template can contain only one document-number field.",
-                )
+            try:
+                doc_rules.validate_template(name.text(), fields, pattern.toPlainText())
+            except doc_rules.DocumentRuleError as exc:
+                QMessageBox.warning(dialog, exc.title, str(exc))
                 return
             dialog.accept()
 
@@ -10971,9 +10837,8 @@ class MainWindow(QMainWindow):
             return
         values = (name.text(), kind.currentText(), fields, pattern.toPlainText())
         self._run(
-            lambda: self.db.save_template(
-                values[0], values[1], values[2], values[3],
-                int(self.user["id"]),
+            lambda: doc_rules.save_template(
+                self.db, int(self.user["id"]), values[0], values[1], values[2], values[3],
             ),
             lambda _result: on_saved(),
             "SAVING TEMPLATE",
@@ -11122,11 +10987,7 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _unknown_template_fields(fields, pattern):
-        available = TEMPLATE_CONTEXT_FIELDS | {
-            str(field.get("key", "")) for field in fields
-        }
-        referenced = set(re.findall(r"\{([A-Za-z][A-Za-z0-9_]*)\}", pattern))
-        return sorted(referenced - available)
+        return doc_rules.unknown_template_fields(fields, pattern)
 
     def create_from_template(self):
         self._run(self.db.list_templates, self._choose_document_template, "LOADING TEMPLATES")
@@ -11143,75 +11004,49 @@ class MainWindow(QMainWindow):
         self._template_document_dialog(template)
 
     def _template_document_dialog(self, template):
-        doc_type = template["doc_type"] if template["doc_type"] in DOC_TYPES else "GENERAL"
+        # Allowed divisions, ranges, defaults and the create rules live in
+        # documents.py (the phone's form uses the same).
+        try:
+            rules = doc_rules.template_form(self.user, template)
+        except PermissionError as exc:
+            QMessageBox.warning(self, "Personnel document", str(exc))
+            return
         dialog = QDialog(self)
         dialog.setWindowTitle(f"New document // {template['name']}")
         dialog.resize(760, 720)
         form = QFormLayout(dialog)
         title = QLineEdit()
         division = QComboBox()
-        if doc_type == "PERSONNEL":
-            allowed_divisions = (
-                list(DIVISIONS) if is_admin_role(self.user["role"])
-                else ([self.user["division"]] if self.user.get("division") in DIVISIONS else [])
-            )
-            if not allowed_divisions:
-                QMessageBox.warning(
-                    self, "Personnel document",
-                    "Assign this account to a division before creating personnel records.",
-                )
-                return
-        else:
-            allowed_divisions = ["GENERAL", *DIVISIONS] if is_admin_role(self.user["role"]) else [
-                "GENERAL", *([self.user["division"]] if self.user.get("division") in DIVISIONS else [])
-            ]
-        division.addItems(allowed_divisions)
-        default_division = self.user.get("division")
-        if default_division in allowed_divisions:
-            division.setCurrentText(default_division)
+        division.addItems(rules["divisions"])
+        division.setCurrentText(rules["default_division"])
         clearance = QSpinBox()
-        clearance.setRange(1, int(self.user["clearance"]))
-        clearance.setValue(min(3, int(self.user["clearance"])))
+        clearance.setRange(1, rules["clearance_max"])
+        clearance.setValue(rules["default_clearance"])
         form.addRow("Document title", title)
         form.addRow("Division", division)
         form.addRow("Clearance", clearance)
-        timestamp = QLineEdit(datetime.now().astimezone().isoformat(timespec="seconds"))
+        timestamp = QLineEdit(rules["timestamp"])
         timestamp.setPlaceholderText("ISO-8601 timestamp")
         form.addRow("Timestamp", timestamp)
         fields = {}
-        for field in template["fields"]:
-            key = str(field.get("key", "")).strip()
-            if not key or key in {"title", "division", "clearance", "body", "created_by", "timestamp"}:
-                continue
-            field_type = field.get("type", "text")
-            if field_type == "document_number":
+        for spec in rules["fields"]:
+            field_type = spec["type"]
+            if field_type in ("document_number", "number"):
                 widget = QSpinBox()
-                required = bool(field.get("required"))
-                widget.setRange(1 if required else 0, 2147483647)
-                try:
-                    default = int(field.get("default", 1 if required else 0))
-                except (TypeError, ValueError):
-                    default = 1 if required else 0
-                widget.setValue(max(1, default) if required else max(0, default))
+                widget.setRange(spec["min"], spec["max"])
+                widget.setValue(spec["default"])
             elif field_type == "choice":
                 widget = QComboBox()
-                widget.addItems([str(item) for item in field.get("options", [])])
-                if field.get("default"):
-                    widget.setCurrentText(str(field["default"]))
+                widget.addItems(spec["options"])
+                if spec["default"]:
+                    widget.setCurrentText(spec["default"])
             elif field_type == "multiline":
                 widget = QPlainTextEdit()
-                widget.setPlainText(str(field.get("default", "")))
-            elif field_type == "number":
-                widget = QSpinBox()
-                widget.setRange(0, 1000000000)
-                try:
-                    widget.setValue(int(field.get("default", 0)))
-                except (TypeError, ValueError):
-                    widget.setValue(0)
+                widget.setPlainText(spec["default"])
             else:
-                widget = QLineEdit(str(field.get("default", "")))
-            fields[key] = (field, widget)
-            form.addRow(str(field.get("label") or key), widget)
+                widget = QLineEdit(spec["default"])
+            fields[spec["key"]] = widget
+            form.addRow(spec["label"], widget)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
@@ -11220,85 +11055,24 @@ class MainWindow(QMainWindow):
         form.addRow(buttons)
         if _exec_dialog(dialog) != QDialog.DialogCode.Accepted:
             return
-        values = {
-            "title": title.text().strip(),
-            "division": division.currentText(),
-            "clearance": clearance.value(),
-            "clearance_name": CLEARANCES[clearance.value()],
-            "created_by": self.user["display_name"],
-            "timestamp": timestamp.text().strip(),
-            "template_name": template["name"],
-        }
-        for key, (field, widget) in fields.items():
-            value = widget.value() if isinstance(widget, QSpinBox) else (
+        values = {}
+        for key, widget in fields.items():
+            values[key] = widget.value() if isinstance(widget, QSpinBox) else (
                 widget.currentText() if isinstance(widget, QComboBox) else (
                     widget.toPlainText() if isinstance(widget, QPlainTextEdit) else widget.text()
                 )
             )
-            if field.get("required") and not str(value).strip():
-                QMessageBox.warning(self, "Required field", f"{field.get('label') or key} is required.")
-                return
-            values[key] = value
-            indent = int(field.get("indent", 0) or 0)
-            if indent and str(value):
-                values[key] = textwrap.indent(
-                    str(value), " " * indent,
-                    lambda line: bool(line.strip()),
-                )
         try:
-            body = render_template_body(template["body_pattern"], values)
-        except KeyError as exc:
-            QMessageBox.warning(self, "Template body error",
-                                f"The template uses a field it doesn't have: {exc}. Ask its author to fix it.")
+            prepared = doc_rules.prepare_from_template(
+                self.user, template, title.text(), division.currentText(),
+                clearance.value(), timestamp.text(), values,
+            )
+        except doc_rules.DocumentRuleError as exc:
+            QMessageBox.warning(self, exc.title, str(exc))
             return
-        number_field = next(
-            (field for field in template["fields"] if field.get("type") == "document_number"),
-            None,
-        )
-        document_number = values.get(number_field["key"]) if number_field else None
-
-        def create_templated_document():
-            actor_id = int(self.user["id"])
-            with self.db.connect() as con:
-                document_id = self.db.create_document(
-                    values["title"], doc_type, values["division"],
-                    values["clearance"], body, actor_id,
-                    template_name=template["name"],
-                    template_number=document_number or None,
-                    created_at=values["timestamp"],
-                    connection=con,
-                )
-                if doc_type == "EXPERIMENT":
-                    self.db.add_experiment(
-                        document_id,
-                        values.get("project_name", values.get("project", template["name"])),
-                        values.get("report_number", values.get("report_no", "")),
-                        values.get("subject", ""),
-                        values.get("ability_classification", values.get("ability", "")),
-                        str(values.get("experiment_status", values.get("status", "PLANNED"))).upper(),
-                        actor_id, connection=con,
-                    )
-                elif doc_type == "MISSION":
-                    self.db.add_mission(
-                        document_id,
-                        values.get("mission_code", template["name"]),
-                        str(values.get("mission_status", values.get("status", "PLANNED"))).upper(),
-                        int(values.get("allocation", 0) or 0),
-                        actor_id, connection=con,
-                    )
-                elif doc_type == "REPORT":
-                    self.db.add_report(
-                        document_id,
-                        values.get("report_number", values.get("report_no", "")),
-                        values.get("operator_name", values.get("operator", self.user["display_name"])),
-                        values.get("subject", ""),
-                        str(values.get("report_status", values.get("status", "DRAFT"))).upper(),
-                        actor_id, connection=con,
-                    )
-            return document_id
 
         self._run(
-            create_templated_document,
+            lambda: doc_rules.create_prepared(self.db, self.user, prepared),
             lambda _result: self.refresh_documents(),
             "CREATING DOCUMENT FROM TEMPLATE",
         )
