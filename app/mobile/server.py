@@ -297,9 +297,11 @@ def make_app(games: dict[str, GameBinding], sessions, bus, cidrs: Callable[[], l
     (before the site listens), every CIDR_REFRESH_S and on /admin/reload, never per request."""
     try:
         from . import chat, research, resources, sheets  # (they import this module: load them once it exists)
+        from . import battle as battle_routes
         from . import map as map_routes
     except ImportError:
         from mobile import chat, research, resources, sheets
+        from mobile import battle as battle_routes
         from mobile import map as map_routes
     max_upload = chat.MAX_UPLOAD
     limiter = _LoginLimiter()
@@ -627,4 +629,5 @@ def make_app(games: dict[str, GameBinding], sessions, bus, cidrs: Callable[[], l
     resources.add_resource_routes(app, games)
     research.add_research_routes(app, games)
     map_routes.add_map_routes(app, games)
+    battle_routes.add_battle_routes(app, games)
     return app
