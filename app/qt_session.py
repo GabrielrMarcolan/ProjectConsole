@@ -66,13 +66,15 @@ def _color(name, alpha):
     return color
 
 try:
-    from .battle import DEFAULT_SPEED, fog_of, movement_blockers, parse_cell, reachable_cells
+    from . import battle_view as rules
+    from .battle import fog_of
     from .qt_fx import FX_TAG, BoardFx
-    from .targeting import BLOCKING_TILES, Board, clean_ability, effect_cells, resolve, target_tiles
+    from .targeting import BLOCKING_TILES, clean_ability, effect_cells
 except ImportError:
-    from battle import DEFAULT_SPEED, fog_of, movement_blockers, parse_cell, reachable_cells
+    import battle_view as rules
+    from battle import fog_of
     from qt_fx import FX_TAG, BoardFx
-    from targeting import BLOCKING_TILES, Board, clean_ability, effect_cells, resolve, target_tiles
+    from targeting import BLOCKING_TILES, clean_ability, effect_cells
 
 
 def _font(size, weight=QFont.Weight.Bold):
@@ -511,10 +513,14 @@ class BattleBoard(QGraphicsView):
             token.accent = self.accent
             token.update()
 
+    # 11.0.20: the board's rules (reach, aim, drop) live in battle_view (the phone service uses them too);
+    # these hand them what the board holds right now (its local moves and brush strokes included).
+    def rules_view(self):
+        return rules.View(self.cols, self.rows, self.tiles, self.pins, self.effects, self.phase,
+                          self.current_turn, self.admin)
+
     def can_move(self, pin):
-        if pin.get("carried_by") is not None:
-            return False                  # 10.23: carried: it rides on the carrier (DROP / GET DOWN first)
-        return self.admin or (pin.get("own") and pin.get("kind") == "PLAYER")
+        return rules.can_move(pin, self.admin)
 
     def _layer_key(self):
         """What the whole floor / image / tiles / grid / fog layer depends on (the tiles and the fog
@@ -674,40 +680,18 @@ class BattleBoard(QGraphicsView):
     def range_pin(self):
         """The pin whose movement range is shown: the selected pin you may
         move, else your own pin while it's your turn."""
-        if self.phase != "BATTLE":
-            return None
-        by_id = {pin["id"]: pin for pin in self.pins}
-        selected = by_id.get(self.selected_pin)
-        if selected and self.can_move(selected) and selected.get("state") != "DEFEATED":
-            return selected
-        current = by_id.get(self.current_turn)
-        if current and current.get("own") and current.get("carried_by") is None:
-            return current
-        return None
+        return rules.range_pin(self.rules_view(), self.selected_pin)
 
     @staticmethod
     def move_budget(pin, on_turn):
         """Blocks the pin may still walk: what's left of its turn, else its speed."""
-        speed = pin.get("move_speed")
-        speed = DEFAULT_SPEED if speed is None else int(speed)
-        if on_turn and pin.get("move_left") is not None:
-            return max(0, int(pin["move_left"]))
-        return speed
+        return rules.move_budget(pin, on_turn)
 
     def reach_for(self, pin, with_parity=False):
         """(turn start cell, {cell: cost}) measured from where the pin is now,
         with the blocks it has left (same rule as the server: every 2nd
         diagonal of the turn costs 2)."""
-        on_turn = pin["id"] == self.current_turn
-        start = parse_cell(pin.get("turn_origin")) if on_turn else None
-        here = (int(pin["grid_x"]), int(pin["grid_y"]))
-        blockers, occupied = movement_blockers(self.pins, pin)
-        return start or here, reachable_cells(
-            here, self.move_budget(pin, on_turn), self.cols, self.rows,
-            self.walk_tiles(), blockers, occupied,
-            diagonal_parity=int(pin.get("move_diag") or 0) if on_turn else 0, with_parity=with_parity,
-            free_terrain=bool(pin.get("free_terrain")),
-        )
+        return rules.reach_for(self.rules_view(), pin, with_parity=with_parity)
 
     # ------------------------------------------------------------- attack
     # Targeting mode (Wakfu / Dofus style): the chosen ability starts at the
@@ -731,24 +715,19 @@ class BattleBoard(QGraphicsView):
         return bool(self.attack)
 
     def engine_board(self):
-        pins = [pin for pin in self.pins if not pin.get("hidden")]
-        return Board(self.cols, self.rows, self.tiles, pins, self.barrier_cells())
+        return rules.engine_board(self.rules_view())
 
     def barrier_cells(self):
-        return {(int(x), int(y)) for effect in self.effects if effect.get("kind") == "BARREIRA"
-                for x, y in effect.get("cells") or []}
+        return rules.barrier_cells(self.rules_view())
 
     def walk_tiles(self):
         """Tiles for movement: live barriers count as walls."""
-        tiles = dict(self.tiles)
-        for x, y in self.barrier_cells():
-            tiles[f"{x},{y}"] = "WALL"
-        return tiles
+        return rules.walk_tiles(self.rules_view())
 
     def _caster(self):
         if not self.attack:
             return None
-        return next((pin for pin in self.pins if pin["id"] == self.attack[0]), None)
+        return rules.find_pin(self.rules_view(), self.attack[0])
 
     def target_cells(self):
         """(valid, blocked) tiles of the ability being aimed."""
@@ -756,22 +735,20 @@ class BattleBoard(QGraphicsView):
         if caster is None:
             return set(), set()
         if self._valid is None:
-            self._valid = target_tiles((int(caster["grid_x"]), int(caster["grid_y"])), self.attack[1],
-                                       self.engine_board(), caster)
+            self._valid = rules.target_cells(self.rules_view(), caster, self.attack[1])
         return self._valid
 
     def preview(self):
         """targeting.resolve for the tile under the mouse (or None)."""
-        caster = self._caster()
-        if caster is None or self.aim is None:
+        if not self.attack:
             return None
-        return resolve((int(caster["grid_x"]), int(caster["grid_y"])), self.attack[1], self.aim,
-                       self.engine_board(), caster, ignore_range=False, empty_ok=True)
+        return rules.preview(self.rules_view(), self._caster(), self.attack[1], self.aim)
 
     def area_targets(self):
         """Pins the aimed ability would hit right now."""
-        shot = self.preview()
-        return list(shot["hits"]) if shot and shot["ok"] else []
+        if not self.attack:
+            return []
+        return rules.area_targets(self.rules_view(), self._caster(), self.attack[1], self.aim)
 
     def can_fire_at(self, cell):
         """A tile the attack may be fired at: one lit up, or (10.22) an empty
@@ -783,10 +760,10 @@ class BattleBoard(QGraphicsView):
         if caster is None or not self.attack:
             return False
         if getattr(self, "_valid_any", None) is None or self._valid_any[0] != self._valid:
-            self._valid_any = (self._valid, target_tiles((int(caster["grid_x"]), int(caster["grid_y"])),
-                                                         self.attack[1], self.engine_board(), caster,
-                                                         empty_ok=True)[0])
-        return cell in self._valid_any[1]
+            self._valid_any = (self._valid, rules.target_cells(self.rules_view(), caster, self.attack[1],
+                                                               empty_ok=True)[0])
+        return rules.can_fire_at(self.rules_view(), caster, self.attack[1], cell, valid=valid,
+                                 fire_tiles=self._valid_any[1])
 
     def _aim_at(self, cell):
         if cell == self.aim:
@@ -1180,21 +1157,17 @@ class BattleBoard(QGraphicsView):
             token.setZValue(5)
             cell = self.cell_at(point)
             start = (int(token.pin["grid_x"]), int(token.pin["grid_y"]))
-            rejected = ""
-            if not self.admin and self.phase == "BATTLE" and cell is not None and cell != start:
-                # Same rule the server applies: your turn, within your range.
-                # Out of your turn the move goes to the GM as a request.
-                if pin_id != self.current_turn:
-                    token.setPos(self.cell_center(*start))
-                    self._place_load(pin_id)
-                    if self.tiles.get(f"{cell[0]},{cell[1]}") not in BLOCKING_TILES and cell not in self.barrier_cells():
-                        self.moveRequested.emit(pin_id, cell[0], cell[1])
-                    super().mouseReleaseEvent(event)
-                    return
-                if cell not in self.reach_for(token.pin)[1]:
-                    left = self.move_budget(token.pin, True)
-                    rejected = f"TOO FAR // {left} of {int(token.pin.get('move_speed') or 0)} blocks left this turn"
-            if rejected or cell is None or self.tiles.get(f"{cell[0]},{cell[1]}") in BLOCKING_TILES:
+            # Same rule the server applies: your turn, within your range.
+            # Out of your turn the move goes to the GM as a request.
+            verdict, rejected = rules.move_verdict(self.rules_view(), token.pin, cell)
+            if verdict in ("REQUEST", "WAIT"):
+                token.setPos(self.cell_center(*start))
+                self._place_load(pin_id)
+                if verdict == "REQUEST":
+                    self.moveRequested.emit(pin_id, cell[0], cell[1])
+                super().mouseReleaseEvent(event)
+                return
+            if verdict != "MOVE":
                 token.setPos(self.cell_center(*start))
                 self._place_load(pin_id)
                 if rejected:

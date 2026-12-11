@@ -91,6 +91,7 @@ try:
         ATTRIBUTE_BUTTONS, CONDITION_PRESETS, BattleService, clean_condition_config, condition_summary,
         players_view,
     )
+    from .battle_view import PICK_SOMEONE
     from .fichas import ATTRIBUTE_LABELS, ATTRIBUTES, SheetService, attack_text, clean_attack, on_hit_text
     from .inventory import KIND_LABELS, KINDS, InventoryService, spec_text as item_spec_text
     from . import channel, db_registry, systems, updater
@@ -137,6 +138,7 @@ except ImportError:
         ATTRIBUTE_BUTTONS, CONDITION_PRESETS, BattleService, clean_condition_config, condition_summary,
         players_view,
     )
+    from battle_view import PICK_SOMEONE
     from fichas import ATTRIBUTE_LABELS, ATTRIBUTES, SheetService, attack_text, clean_attack, on_hit_text
     from inventory import KIND_LABELS, KINDS, InventoryService, spec_text as item_spec_text
     import channel
@@ -2066,10 +2068,7 @@ class LoginWindow(QWidget):
             )
 
 
-# A custom die without an attack shape is still aimed on the map: a click
-# on someone (any distance, over walls), then it rolls on them.
-PICK_SOMEONE = {"tipo": "PROJETIL", "mira": "ALVO", "alcance": 60, "alcance_min": 1, "trajetoria": "ARCO",
-                "colisao": "IGNORA", "aoe": "UNICO", "raio": 0}
+# PICK_SOMEONE (battle_view): a custom die without an attack shape is still aimed on the map.
 
 UPDATE_CHECK_MS = 10 * 60 * 1000  # 10.22: how often a PC looks for a newer published version
 RECENT_ACTIONS = 3                # 10.22: lines of the short log under the round

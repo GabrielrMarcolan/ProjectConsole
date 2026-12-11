@@ -1201,6 +1201,41 @@ class BattleService:
                 "condition_types": self._condition_types(con) if admin else [],
             }
 
+    # 11.0.20: the board's reach and aim, worked out on the server (battle_view: the PC board's rules)
+    @staticmethod
+    def _board_pin(state, pin_id):
+        """The pin in this viewer's state; the viewer must own it (session_state's ``own``:
+        ``_owns``) or be the GM. A hidden / fogged pin isn't in a player's state."""
+        pin = next((item for item in state["pins"] if int(item["id"]) == int(pin_id)), None)
+        if pin is None:
+            raise ValueError("Pin not found.")
+        if not (state.get("admin") or pin.get("own")):
+            raise PermissionError("That pin is not yours.")
+        return pin
+
+    def reach(self, session_id, pin_id, viewer_id):
+        """Where ``pin_id`` may walk, as the PC board shows it to this viewer."""
+        try:
+            from . import battle_view
+        except ImportError:
+            import battle_view
+        state = self.session_state(session_id, viewer_id)
+        return battle_view.reach_json(state, self._board_pin(state, pin_id))
+
+    def preview(self, session_id, pin_id, key, aim, viewer_id):
+        """The tiles ``pin_id``'s die ``key`` may be aimed at and, with ``aim``
+        (x, y), what it would hit there, as the PC board shows it to this viewer."""
+        try:
+            from . import battle_view
+        except ImportError:
+            import battle_view
+        state = self.session_state(session_id, viewer_id)
+        pin = self._board_pin(state, pin_id)
+        spec = battle_view.attack_spec(pin, key, bool(state.get("admin")))
+        if aim is not None:
+            aim = (int(aim[0]), int(aim[1]))
+        return battle_view.preview_json(state, pin, spec, aim)
+
     def _my_reactions(self, con, session_id, viewer, names, sheets, pending=None):
         """Attacks waiting for THIS viewer's reaction (never their damage)."""
         found = []
