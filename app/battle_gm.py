@@ -292,9 +292,18 @@ MENU_ACTIONS = {
 }
 
 
+def require_gm(battle, actor):
+    """BattleService's own GM check (PermissionError "Only the GM can change battle sessions.")."""
+    with battle.db.connect() as con:
+        battle._admin(con, actor)
+
+
 def run_menu_action(battle, actor, key, args):
-    """Do one pin menu entry: ``key`` must be one of MENU_ACTIONS (anything else is a
-    ValueError); only the args that call takes are passed on."""
+    """Do one pin menu entry, GM only (drop / set_follow / carry also let a player steer
+    their own pin: this menu is the GM's, so the GM check comes first, before the key is
+    looked at). ``key`` must be one of MENU_ACTIONS (anything else is a ValueError); only
+    the args that call takes are passed on."""
+    require_gm(battle, actor)
     if key not in MENU_ACTIONS:
         raise ValueError("Unknown menu action.")
     method, needed, optional = MENU_ACTIONS[key]
@@ -630,15 +639,24 @@ def bulk_labels(count):
     return f"ACCEPT ALL ({count})", "DENY ALL"
 
 
+def request_gone(error):
+    """Is this ``resolve_damage_request`` refusal "that request is gone / already answered"?"""
+    text = str(error)
+    return "already answered" in text or "no longer exists" in text
+
+
 def resolve_all(battle, actor, ids, accept, amounts=None):
     """ACCEPT ALL / DENY ALL, each with its own row's amount (None: the roll); ones
-    answered elsewhere meanwhile are skipped."""
+    answered elsewhere meanwhile are skipped. Any other refusal (a bad amount...) is raised:
+    the ones before it stay done."""
     amounts = amounts or {}
     done, skipped = [], []
     for request_id in ids:
         try:
             battle.resolve_damage_request(request_id, accept, actor, amount=amounts.get(request_id))
-        except ValueError:
+        except ValueError as exc:
+            if not request_gone(exc):
+                raise
             skipped.append(request_id)
             continue
         done.append(request_id)

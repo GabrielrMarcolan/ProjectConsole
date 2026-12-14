@@ -216,6 +216,17 @@ class PinMenuTests(unittest.TestCase):
         calls = []
 
         class Fake:
+            class db:                                       # (the GM check: actor 9 is the GM)
+                @staticmethod
+                def connect():
+                    import contextlib
+                    return contextlib.nullcontext(None)
+
+            @staticmethod
+            def _admin(_con, actor):
+                if actor != 9:
+                    raise PermissionError("Only the GM can change battle sessions.")
+
             def update_pin(self, pin_id, actor, **changes):
                 calls.append(("update_pin", pin_id, actor, changes))
 
@@ -233,6 +244,9 @@ class PinMenuTests(unittest.TestCase):
             battle_gm.run_menu_action(fake, 9, "set_follow", {"pin_id": 1})       # leader_id missing
         with self.assertRaises(ValueError):
             battle_gm.run_menu_action(fake, 9, "update_pin", {"pin_id": 1})       # nothing to change
+        with self.assertRaises(PermissionError):                                  # GM check before the key
+            battle_gm.run_menu_action(fake, 5, "no_such_key", {})
+        self.assertEqual(len(calls), 2)
 
 
 class PinEditorAndRequestTests(unittest.TestCase):
@@ -377,6 +391,22 @@ class PinEditorAndRequestTests(unittest.TestCase):
         self.assertEqual(result, {"done": [1, 3], "skipped": [2]})
         self.assertEqual(sent, [(1, True, 9, None), (3, True, 9, 7)])
 
+    def test_resolve_all_raises_other_refusals(self):
+        sent = []
+
+        class Fake:
+            def resolve_damage_request(self, rid, accept, actor, amount=None):
+                if rid == 2:
+                    raise ValueError("The amount must be a number.")
+                if rid == 4:
+                    raise ValueError("That damage request no longer exists.")
+                sent.append(rid)
+
+        self.assertEqual(battle_gm.resolve_all(Fake(), 9, [4, 1], True), {"done": [1], "skipped": [4]})
+        with self.assertRaisesRegex(ValueError, "The amount must be a number."):
+            battle_gm.resolve_all(Fake(), 9, [1, 2, 3], True, {2: "x"})
+        self.assertEqual(sent, [1, 1])                     # (3 not reached: the bad one stops the batch)
+
 
 class ServiceTests(unittest.TestCase):
     def setUp(self):
@@ -430,6 +460,33 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.pin(ids[0])["hp"], 5)
         with self.assertRaises(PermissionError):
             battle_gm.run_menu_action(self.battle, self.kai, "update_pin", {"pin_id": ids[0], "hidden": False})
+
+    def test_menu_action_refuses_a_player_on_their_own_pin(self):
+        bob = self.battle.add_pin(self.session, "ALLY", "Bob", self.gm, x=6, y=3)
+        self.battle.start_battle(self.session, self.gm)              # live: Kai may steer his own pin
+        self.battle.roll_initiative_for_discord("42")
+        for _ in range(6):                                               # Kai's turn
+            if self.battle.session_state(self.session, self.gm)["session"]["turn_pin_id"] == self.me:
+                break
+            self.battle.next_turn(self.session, self.gm)
+        before = (self.pin(self.me), self.pin(bob))
+        for key, args in (("set_follow", {"pin_id": self.me, "leader_id": bob}),
+                          ("carry", {"pin_id": self.me, "target_id": bob, "mode": "COSTAS"}),
+                          ("drop", {"pin_id": self.me})):
+            with self.assertRaises(PermissionError, msg=key) as caught:
+                battle_gm.run_menu_action(self.battle, self.kai, key, args)
+            self.assertEqual(str(caught.exception), "Only the GM can change battle sessions.")
+        self.assertEqual((self.pin(self.me), self.pin(bob)), before)
+        # (the same calls are allowed to the player directly, on their own pin: the menu is the GM's)
+        self.battle.set_follow(self.me, bob, self.kai)
+
+    def test_resolve_all_skips_a_really_answered_request(self):
+        self.battle.start_battle(self.session, self.gm)
+        self.battle.roll_initiative_for_discord("42")
+        state = self.battle.session_state(self.session, self.gm)
+        self.assertEqual(battle_gm.resolve_all(self.battle, self.gm, [987654], True),
+                         {"done": [], "skipped": [987654]})
+        self.assertIsNotNone(state)
 
     def test_edit_npc_attack(self):
         self.battle.set_npc_attacks(self.thug, [GARRA, ONDA], self.gm)
