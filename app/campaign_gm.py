@@ -303,8 +303,10 @@ def start_operation(ops, actor_id, values, on_error=None, send=None):
     """START OPERATION's OK: start it, then post the mission briefing to the GM's
     missions webhook (none configured: skipped). values: title, user_ids, squad_ids,
     leader_kind ("none" / "player" / "npc"), leader_id, auto_mission_id,
-    manual_mission_id. {"operation_id", "posted", "payload"}. send = the poster
-    (default: discord_webhooks.send_webhook)."""
+    manual_mission_id. {"operation_id", "posted", "payload", "error"}. send = the poster
+    (default: discord_webhooks.send_webhook). Once the operation has started it stays
+    started: a briefing that can't be built or sent gives posted False and its error
+    (also sent to on_error, like the webhook's own failures), never an exception."""
     values = values or {}
     kind, leader = values.get("leader_kind") or "none", values.get("leader_id")
     title = values.get("title") or ""
@@ -316,19 +318,29 @@ def start_operation(ops, actor_id, values, on_error=None, send=None):
         auto_mission_template_id=values.get("auto_mission_id"),
         manual_mission_template_id=values.get("manual_mission_id"),
     )
-    active = ops.active_operation()
-    payload = {
-        "missions": ops.operation_briefing_missions(operation_id),
-        **ops.operation_economy_summary(operation_id),
-        "operation_title": (active or {}).get("title") or title,
-    }
-    if send is None:
-        try:
-            from .discord_webhooks import send_webhook as send
-        except ImportError:
-            from discord_webhooks import send_webhook as send
-    posted = send("operation_briefing", payload, on_error=on_error)
-    return {"operation_id": operation_id, "posted": bool(posted), "payload": payload}
+    payload = None
+    try:
+        active = ops.active_operation()
+        payload = {
+            "missions": ops.operation_briefing_missions(operation_id),
+            **ops.operation_economy_summary(operation_id),
+            "operation_title": (active or {}).get("title") or title,
+        }
+        if send is None:
+            try:
+                from .discord_webhooks import send_webhook as send
+            except ImportError:
+                from discord_webhooks import send_webhook as send
+        posted = send("operation_briefing", payload, on_error=on_error)
+    except Exception as exc:  # noqa: BLE001  (a Discord problem never undoes the start)
+        error = f"{type(exc).__name__}: {exc}"
+        if on_error is not None:
+            try:
+                on_error(type(exc).__name__)
+            except Exception:  # noqa: BLE001
+                pass
+        return {"operation_id": operation_id, "posted": False, "payload": payload, "error": error}
+    return {"operation_id": operation_id, "posted": bool(posted), "payload": payload, "error": None}
 
 
 # --- campaign -----------------------------------------------------------------------

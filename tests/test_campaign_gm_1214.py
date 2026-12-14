@@ -178,6 +178,8 @@ class UndoTests(_Base):
         snap = campaign_gm.plot_snapshot(self.gm_plot(self.c))
         with self.assertRaises(PermissionError):
             self.ops.restore_plot(self.c, snap, self.zed)
+        with self.assertRaises(PermissionError):                       # (the GM check runs first)
+            self.ops.restore_plot(self.c, {"name": "", "owner": "BOGUS", "polygon": [(0, 0)]}, self.zed)
         self.ops.delete_plot(self.c, self.gm)
         with self.assertRaisesRegex(ValueError, GONE):
             self.ops.restore_plot(self.c, snap, self.gm)
@@ -342,6 +344,20 @@ class StartOperationTests(_Base):
             campaign_gm.start_operation(self.ops, self.gm, {"title": "Again", "user_ids": []}, send=send)
         self.assertEqual(len(calls), 1)
 
+    def test_briefing_failure_does_not_undo_the_start(self):
+        reported = []
+
+        def broken(*_a, **_k):
+            raise OSError("no network")
+
+        out = campaign_gm.start_operation(self.ops, self.gm, {"title": "Storm", "user_ids": [self.zed]},
+                                          on_error=reported.append, send=broken)
+        self.assertEqual((out["posted"], out["error"], reported), (False, "OSError: no network", ["OSError"]))
+        self.assertEqual(self.ops.active_operation()["id"], out["operation_id"])
+        ok = campaign_gm.start_operation  # (a normal start answers error None)
+        self.ops.close_operation(self.gm)
+        self.assertIsNone(ok(self.ops, self.gm, {"title": "Calm", "user_ids": [self.zed]}, send=lambda *a, **k: False)["error"])
+
     def test_start_refuses_players(self):
         with self.assertRaises(PermissionError):
             campaign_gm.start_operation(self.ops, self.zed, {"title": "X", "user_ids": []},
@@ -404,6 +420,23 @@ class CampaignTests(_Base):
             self.ops.save_bank_mission(self.zed, mission, threats="x")
         with self.assertRaises(TypeError):
             self.ops.save_bank_mission(self.gm, mission, "positional")
+
+    def test_create_and_update_share_the_save(self):
+        grunt = self.ops.save_enemy("Grunt", "ARMED", actor_id=self.gm)
+        mission = self.ops.create_bank_mission("Raid", "Hit it", "low", threats=" Dogs ", actor_id=self.gm,
+                                               enemy_ids=[grunt], enemy_quantities={grunt: 3})
+        row = self.ops.bank_mission_details(mission)
+        self.assertEqual((row["danger"], row["threats"], row["created_by"]), ("LOW", "Dogs", self.gm))
+        self.assertEqual(json.loads(row["enemy_entries_json"])[0]["quantity"], 3)
+        self.ops.update_bank_mission(mission, "Raid 2", "Hit it", "HIGH", actor_id=self.gm)
+        row = self.ops.bank_mission_details(mission)
+        self.assertEqual((row["title"], row["threats"], row["enemy_entries_json"]), ("Raid 2", "", "[]"))
+        with self.assertRaisesRegex(ValueError, "Mission template not found."):
+            self.ops.update_bank_mission(999, "X", "Y", "LOW", actor_id=self.gm)
+        with self.assertRaisesRegex(ValueError, "Mission title, briefing"):      # (still checked first)
+            self.ops.create_bank_mission("", "Y", "LOW", actor_id=self.zed)
+        with self.assertRaises(PermissionError):                       # (the phone path: GM check first)
+            self.ops.save_bank_mission(self.zed, title="")
 
 
 class AuditTests(unittest.TestCase):

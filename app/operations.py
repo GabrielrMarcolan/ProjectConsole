@@ -1242,6 +1242,8 @@ class OperationService:
         = an intervention plot: left alone), the boundary, the name and custom
         colour (kept only when the plot ends up LSH's). Returns {"changed": [...]}."""
         plot_id = int(plot_id)
+        with self.db.connect() as con:      # (the GM check first: a player is always refused)
+            self._admin(con, actor_id)
         snapshot = snapshot or {}
         owner = snapshot.get("owner")
         owner = str(owner).upper() if owner else None
@@ -1399,27 +1401,12 @@ class OperationService:
         enemy_ids=(), enemy_quantities=None, recon_vehicle_count=0, recon_armed_count=0, recon_superhuman_count=0,
         image_url="", thumbnail_url="",
     ):
-        title, description, danger = str(title).strip(), str(description).strip(), str(danger).upper()
-        relocation_risk = str(relocation_risk).upper()
-        if not title or not description or danger not in RISKS or relocation_risk not in RISKS:
-            raise ValueError("Mission title, briefing, danger, and relocation risk are required.")
-        counts = [0, 0, 0]  # Recon quantities are represented only by selected register entries.
-        parse_economy_rewards(rewards)
-        with self.db.connect() as con:
-            self._admin(con, actor_id)
-            enemy_json = self._enemy_snapshot(con, enemy_ids, enemy_quantities)
-            cursor = con.execute(
-                """INSERT INTO operation_mission_bank
-                   (title,description,danger,threats,recommended_team,intel,rewards,
-                    relocation_risk,inferential_report,created_by,created_at,enemy_entries_json,
-                    recon_vehicle_count,recon_armed_count,recon_superhuman_count,image_url,thumbnail_url)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
-                (title, description, danger, str(threats).strip(), str(recommended_team).strip(),
-                 str(intel).strip(), str(rewards).strip(), relocation_risk,
-                 str(inferential_report).strip(), actor_id, now_iso(), enemy_json, *counts,
-                 str(image_url or "").strip(), str(thumbnail_url or "").strip()),
-            )
-            return int(cursor.fetchone()[0])
+        # (the recon counts are accepted for old callers: the selected register entries hold them)
+        return self._write_bank_mission(actor_id, None, dict(
+            title=title, description=description, danger=danger, threats=threats,
+            recommended_team=recommended_team, intel=intel, rewards=rewards, relocation_risk=relocation_risk,
+            inferential_report=inferential_report, enemy_ids=enemy_ids, enemy_quantities=enemy_quantities,
+            image_url=image_url, thumbnail_url=thumbnail_url), check_first=True)
 
     def bank_mission_details(self, mission_id):
         with self.db.connect() as con:
@@ -1432,33 +1419,43 @@ class OperationService:
         enemy_ids=(), enemy_quantities=None, recon_vehicle_count=0, recon_armed_count=0, recon_superhuman_count=0,
         image_url="", thumbnail_url="",
     ):
-        title, description = str(title).strip(), str(description).strip()
-        danger, relocation_risk = str(danger).upper(), str(relocation_risk).upper()
-        if not title or not description or danger not in RISKS or relocation_risk not in RISKS:
-            raise ValueError("Mission title, briefing, danger, and relocation risk are required.")
-        counts = [0, 0, 0]  # Recon quantities are represented only by selected register entries.
-        parse_economy_rewards(rewards)
-        with self.db.connect() as con:
-            self._admin(con, actor_id)
-            enemy_json = self._enemy_snapshot(con, enemy_ids, enemy_quantities)
-            cur = con.execute("""UPDATE operation_mission_bank SET title=?,description=?,danger=?,threats=?,
-                recommended_team=?,intel=?,rewards=?,relocation_risk=?,inferential_report=?,enemy_entries_json=?,
-                recon_vehicle_count=?,recon_armed_count=?,recon_superhuman_count=?,image_url=?,thumbnail_url=?
-                WHERE id=? RETURNING id""",
-                (title, description, danger, str(threats).strip(), str(recommended_team).strip(), str(intel).strip(),
-                 str(rewards).strip(), relocation_risk, str(inferential_report).strip(), enemy_json, *counts,
-                 str(image_url or "").strip(), str(thumbnail_url or "").strip(), int(mission_id)))
-            if not cur.fetchone(): raise ValueError("Mission template not found.")
-            return int(mission_id)
+        return self._write_bank_mission(actor_id, mission_id, dict(
+            title=title, description=description, danger=danger, threats=threats,
+            recommended_team=recommended_team, intel=intel, rewards=rewards, relocation_risk=relocation_risk,
+            inferential_report=inferential_report, enemy_ids=enemy_ids, enemy_quantities=enemy_quantities,
+            image_url=image_url, thumbnail_url=thumbnail_url), missing="Mission template not found.",
+            check_first=True)
 
     def save_bank_mission(self, actor_id, mission_id=None, **fields):
         """Create (mission_id None) or edit a mission bank entry by field name
         (BANK_FIELDS). Editing: a field not sent keeps the stored value, read in
         the same save; the enemy entries are re-read from the register only
-        when enemy_ids is sent. Same checks as create/update_bank_mission."""
+        when enemy_ids is sent. A missing entry: MISSION_GONE."""
         unknown = set(fields) - set(BANK_FIELDS)
         if unknown:
             raise ValueError("Unknown mission field: " + ", ".join(sorted(unknown)) + ".")
+        return self._write_bank_mission(actor_id, mission_id, fields)
+
+    @staticmethod
+    def _bank_values(values):
+        """The checked, cleaned text columns of a bank entry (BANK_FIELDS values)."""
+        title, description = str(values["title"]).strip(), str(values["description"]).strip()
+        danger, relocation_risk = str(values["danger"]).upper(), str(values["relocation_risk"]).upper()
+        if not title or not description or danger not in RISKS or relocation_risk not in RISKS:
+            raise ValueError("Mission title, briefing, danger, and relocation risk are required.")
+        parse_economy_rewards(values["rewards"])
+        return (title, description, danger, str(values["threats"]).strip(),
+                str(values["recommended_team"]).strip(), str(values["intel"]).strip(),
+                str(values["rewards"]).strip(), relocation_risk, str(values["inferential_report"]).strip())
+
+    def _write_bank_mission(self, actor_id, mission_id, fields, missing=MISSION_GONE, check_first=False):
+        """The one write behind create / update / save_bank_mission. ``fields`` =
+        BANK_FIELDS values; an edit takes a field not sent from the stored row,
+        read (locked on PostgreSQL) in the same transaction, and keeps the stored
+        enemy entries unless enemy_ids is sent. check_first: the old create /
+        update calls refuse bad input before the GM check, as they always did."""
+        if check_first:
+            self._bank_values({key: fields.get(key, default) for key, default in BANK_FIELDS.items()})
         with self.db.connect() as con:
             self._admin(con, actor_id)
             stored = None
@@ -1467,7 +1464,7 @@ class OperationService:
                 stored = con.execute("SELECT * FROM operation_mission_bank WHERE id=?" + lock,
                                      (int(mission_id),)).fetchone()
                 if not stored:
-                    raise ValueError(MISSION_GONE)
+                    raise ValueError(missing)
             values = {}
             for key, default in BANK_FIELDS.items():
                 if key in fields:
@@ -1476,19 +1473,12 @@ class OperationService:
                     values[key] = stored[key] if stored[key] is not None else default
                 else:
                     values[key] = default
-            title, description = str(values["title"]).strip(), str(values["description"]).strip()
-            danger, relocation_risk = str(values["danger"]).upper(), str(values["relocation_risk"]).upper()
-            if not title or not description or danger not in RISKS or relocation_risk not in RISKS:
-                raise ValueError("Mission title, briefing, danger, and relocation risk are required.")
-            parse_economy_rewards(values["rewards"])
+            text = self._bank_values(values)
             if stored is not None and "enemy_ids" not in fields:
                 enemy_json = stored["enemy_entries_json"] or "[]"
             else:
                 enemy_json = self._enemy_snapshot(con, values["enemy_ids"], values["enemy_quantities"])
-            row = (title, description, danger, str(values["threats"]).strip(),
-                   str(values["recommended_team"]).strip(), str(values["intel"]).strip(),
-                   str(values["rewards"]).strip(), relocation_risk, str(values["inferential_report"]).strip(),
-                   enemy_json, 0, 0, 0,  # (recon quantities live in the selected register entries)
+            row = (*text, enemy_json, 0, 0, 0,  # (recon quantities live in the selected register entries)
                    str(values["image_url"] or "").strip(), str(values["thumbnail_url"] or "").strip())
             if stored is None:
                 cursor = con.execute(
