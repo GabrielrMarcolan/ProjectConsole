@@ -232,6 +232,10 @@ class GmMapMixin:
         for item in actions:                                            # (the GM does not attend)
             self.assertEqual(item["needs_npc"], item["key"] != "action:complete_mission", item["key"])
             self.assertTrue(item["choose_npc"], item["key"])
+        from app.mobile import gm_map                                   # (the GM attends: the NPC box is still offered)
+        for item in gm_map.menu_flags([{"key": "action:conquer"}, {"key": "action:extract"}], {}, False):
+            self.assertFalse(item["needs_npc"])
+            self.assertTrue(item["choose_npc"], item["key"])
 
     async def test_create_boundary_and_polygon_input(self):
         made = await self.gm_call("POST", "map/plots", json={"points": [[10, 10], [60, 10], [60, 60]]})

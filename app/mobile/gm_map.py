@@ -139,7 +139,7 @@ def menu_flags(menu: list, plot: dict, needs_npc: bool) -> list:
         elif key.startswith("action:"):
             required = needs_npc and key[7:] != "complete_mission"      # (as write_action: a mission is completed by the GM too)
             entry["needs_npc"] = required
-            entry["choose_npc"] = required or needs_npc or key[7:] == "complete_mission"
+            entry["choose_npc"] = True      # (the PC always offers the PLAYER BP / NPC box to an admin)
         out.append(entry)
     return out
 
