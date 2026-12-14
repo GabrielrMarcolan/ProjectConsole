@@ -895,12 +895,18 @@ class BattleService:
         return None
 
     def resize_session(self, session_id, cols, rows, actor_id, title=None):
-        cols, rows = int(cols), int(rows)
-        if not (MIN_GRID <= cols <= MAX_COLS and MIN_GRID <= rows <= MAX_ROWS):
-            raise ValueError(f"Grid must be {MIN_GRID}-{MAX_COLS} wide and {MIN_GRID}-{MAX_ROWS} tall.")
+        """``cols`` / ``rows`` None keep the stored size (read in this same save: the phone sends only what changed)."""
+        def check(width, height):
+            if not (MIN_GRID <= width <= MAX_COLS and MIN_GRID <= height <= MAX_ROWS):
+                raise ValueError(f"Grid must be {MIN_GRID}-{MAX_COLS} wide and {MIN_GRID}-{MAX_ROWS} tall.")
+        if cols is not None and rows is not None:
+            check(int(cols), int(rows))
         with self.db.connect() as con:
             self._admin(con, actor_id)
             session = self._session(con, session_id)
+            cols = int(session["grid_cols"]) if cols is None else int(cols)
+            rows = int(session["grid_rows"]) if rows is None else int(rows)
+            check(cols, rows)
             tiles = {
                 key: value for key, value in tiles_of(session["tiles_json"]).items()
                 if int(key.split(",")[0]) < cols and int(key.split(",")[1]) < rows

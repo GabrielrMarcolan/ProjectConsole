@@ -6,9 +6,7 @@ Each route calls the same ``BattleService`` method the PC battle page calls (``q
 with the signed-in user's id; the logic decides who may do what. A player sees exactly what
 ``session_state(session_id, uid)`` gives them (hidden and fogged pins, enemy HP and the GM's
 presets never leave it: nothing else is queried here), and the reach / aim previews come
-from the same state (``BattleService.reach`` / ``preview``). The GM's battle tools (sessions,
-tiles, pins, fog, NPC attacks, damage approval, doors, condition and terrain editing) stay
-on the PC this stage and have no route here.
+from the same state (``BattleService.reach`` / ``preview``). The GM's battle tools live in gm_battle.py (stage 7b-2).
 """
 from __future__ import annotations
 
@@ -143,6 +141,14 @@ def add_battle_routes(app: web.Application, games: dict) -> None:
         known = _known(request.query.get("known", ""))
         found = await logic(battle_view, battle, sheets_for(binding), uid, known, shown)
         return web.json_response(jsonable(found))
+
+    @route
+    async def get_background(request):
+        battle, uid, _binding = context(request, play=False)
+
+        def work():
+            return {"background": battle.background(live_session(battle, uid), uid)}
+        return web.json_response(jsonable(await logic(work)))
 
     @route
     async def get_reach(request):
@@ -281,6 +287,7 @@ def add_battle_routes(app: web.Application, games: dict) -> None:
     base = "/api/g/{game}/battle"
     router = app.router
     router.add_get(base, get_battle)
+    router.add_get(base + "/background", get_background)
     router.add_get(base + "/reach", get_reach)
     router.add_get(base + "/preview", get_preview)
     router.add_post(base + "/move", move)

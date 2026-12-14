@@ -605,7 +605,7 @@ class BattleEventTests(unittest.TestCase):
                                         "tag": f"battle:{self.sid}", "open": "lsh://batalha"})
         self.assertIn(("battle", {"session_id": self.sid}, None, None), events)
         self.assertEqual(self._pass(), [])
-        self.assertEqual(len([n for n in events if n[3] is not None]), 1)
+        self.assertEqual(len([n for n in events if n[3] is not None and n[0] != "battle_request"]), 1)
 
     def test_reaction_body_hides_a_hidden_attacker(self):
         self._go_to("thug")

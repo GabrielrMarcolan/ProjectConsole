@@ -87,6 +87,7 @@ _BATTLE_SQL = (
     "(SELECT COALESCE(MAX(e.id),0) FROM battle_events e WHERE e.session_id=s.id) "
     "FROM battle_sessions s ORDER BY s.id")
 _BATTLE_NOTIFY = {"tag": "battle:{sid}", "open": "lsh://batalha"}
+_BATTLE_GM_NOTIFY = {"tag": "battle-gm:{sid}", "open": "lsh://gm/battle/{sid}"}   # (a new request: the GM's screen)
 
 
 def publish_all(bus, game_id: str, events) -> None:
@@ -123,6 +124,7 @@ class GameWatcher:
         self._battle: dict[int, tuple] = {}       # session -> change token
         self._turns: dict[int, tuple] = {}        # session -> (turn pin, round) while it is fighting
         self._waiting: frozenset = frozenset()    # ids of the requests waiting for a player's reaction
+        self._requests: frozenset = frozenset()   # ids of the damage requests waiting for the GM (any kind)
         self._open_battle = None                  # the newest session in BATTLE (the start notification names none)
         self._recent: deque = deque(maxlen=_RECENT_MESSAGES)   # (message, conversation, sender)
 
@@ -240,6 +242,35 @@ class GameWatcher:
         return found
 
     @staticmethod
+    def _pending_request_ids(con) -> frozenset:
+        return frozenset(int(row[0]) for row in con.execute(
+            "SELECT id FROM battle_damage_requests WHERE status='PENDING'").fetchall())
+
+    @staticmethod
+    def _request_news(con, rids) -> list:
+        """[(request id, session, text)] for the new pending requests, in the PC's status-line words
+        (a hit the GM answers for: the reaction to pick; anything else: ACCEPT or DENY)."""
+        news = []
+        for rid in sorted(rids):
+            row = con.execute(
+                "SELECT r.session_id, r.payload_json, a.name, t.name FROM battle_damage_requests r "
+                "LEFT JOIN battle_pins a ON a.id=r.pin_id LEFT JOIN battle_pins t ON t.id=r.target_pin_id "
+                "WHERE r.id=? AND r.status='PENDING'", (rid,)).fetchone()
+            if row is None:
+                continue
+            try:
+                info = (json.loads(row[1] or "{}") or {}).get("reacao") or {}
+            except (ValueError, TypeError, AttributeError):
+                info = {}
+            attacker, target = str(row[2] or "?"), str(row[3] or "?")
+            if info.get("estado") == "AGUARDANDO" and info.get("quem") == "MESTRE":
+                text = f"⚔ {target} attacked // pick the reaction in the battle panel, then ACCEPT"
+            else:
+                text = f"⚔ {attacker}: new player request // ACCEPT or DENY in the battle panel"
+            news.append((rid, int(row[0]), text))
+        return news
+
+    @staticmethod
     def _unseen_attackers(con, fresh: dict) -> set:
         """Attacker pins a player cannot see (hidden, or standing in the fog): the same rule as
         the logic's ``_seen_name`` (``hidden`` or ``hidden_by_fog``)."""
@@ -293,6 +324,7 @@ class GameWatcher:
             self._users = self._users_snapshot(con)
             self._battle, self._turns = self._battle_tokens(con)
             self._waiting = frozenset(self._waiting_reactions(con))
+            self._requests = self._pending_request_ids(con)
         self._recent.clear()
         self._primed = True
 
@@ -322,6 +354,11 @@ class GameWatcher:
             users = self._users_snapshot(con)
             battle, turns = self._battle_tokens(con)
             waiting = self._waiting_reactions(con)
+            pending_requests = self._pending_request_ids(con)
+            request_news = self._request_news(con, pending_requests - self._requests)
+            admins = [int(row[0]) for row in con.execute(
+                "SELECT id FROM users WHERE active=1 AND UPPER(role) IN ('ADMIN', 'MOON') ORDER BY id").fetchall()
+            ] if request_news else []
             fresh = {rid: info for rid, info in waiting.items() if rid not in self._waiting}
             moved = {sid: turn for sid, turn in turns.items() if turn != self._turns.get(sid)}
             unseen = self._unseen_attackers(con, fresh)
@@ -430,6 +467,12 @@ class GameWatcher:
                 events.append(("battle_react", {"session_id": sid, "request_id": rid, "pin_id": target},
                                [controller], self._battle_notify(
                                    sid, f"Reaja: {'?' if owners[attacker][2] or attacker in unseen else owners[attacker][1]} → {owners[target][1]}")))
+        for rid, sid, text in request_news:
+            if admins:
+                events.append(("battle_request", {"session_id": sid, "request_id": rid}, admins,
+                               {"title": "BATALHA", "body": text,
+                                **{k: v.format(sid=sid) for k, v in _BATTLE_GM_NOTIFY.items()}}))
+        self._requests = pending_requests
         self._battle, self._turns, self._waiting = battle, turns, frozenset(waiting)
         for req in decided:
             rid, status, summary = int(req["id"]), str(req["status"]), str(req["summary"] or "")

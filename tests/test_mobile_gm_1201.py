@@ -506,7 +506,7 @@ class GmEndpointMixin:
 
     # ------------------------------------------------------------ hello, session, no password in logs
     async def test_hello_api_and_requires_session(self):
-        self.assertEqual(API_LEVEL, 8)
+        self.assertGreaterEqual(API_LEVEL, 8)
         resp = await self.client.get("/api/hello", headers=API)
         body = await resp.json()
         self.assertEqual((body["api"], body["min_api"]), (API_LEVEL, MIN_API))
