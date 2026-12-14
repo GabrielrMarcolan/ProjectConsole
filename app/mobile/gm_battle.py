@@ -173,6 +173,7 @@ def board(battle, binding, uid: int, session_id: int, known: dict, shown: str) -
         "door_form": battle_gm.door_form(),
         "fog_menu": battle_gm.fog_menu(state["session"]),
         "requests": rows,
+        "session_form": battle_gm.session_form(),
         "bulk": {"enabled": len(rows) > 1, "accept_label": accept, "deny_label": deny},
     }
 
@@ -421,7 +422,10 @@ def add_gm_battle_routes(app: web.Application, games: dict) -> None:
         args = _object(data.get("args", {}), "The args")
         args = {str(name): _scalar(value, name) for name, value in args.items()}
         if key in _MENU_PIN_KEYS:
-            args["pin_id"] = pid                          # (the action is for the pin in the path)
+            if key in ("drop", "set_follow", "carry") and args.get("pin_id") is not None:
+                pass                                      # (a two-pin menu entry names its own mover)
+            else:
+                args["pin_id"] = pid                      # (the action is for the pin in the path)
         return _answer(await run(battle_gm.run_menu_action, battle, uid, key, args))
 
     @route

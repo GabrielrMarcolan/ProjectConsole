@@ -305,6 +305,41 @@ class GmBattleMixin:
         gone = await self.gm_call("POST", "pins/99999/action", 400, json={"key": "delete_pin", "args": {}})
         self.assertEqual(gone["message"], PIN_GONE)
 
+    async def test_two_pin_menu_entries_act_on_the_selected_pin(self):
+        ana, thug = self.pins["ana"], self.pins["thug"]
+        self.battle.move_pin(thug, 3, 5, self.gm)                     # (next to Ana, to carry)
+
+        async def entry(label_part, pin, selected):
+            found = await self.gm_call("GET", f"pins/{pin}/menu?selected={selected}")
+            stack, flat = list(found["items"]), []
+            while stack:
+                item = stack.pop()
+                flat.append(item)
+                stack.extend(item.get("items") or [])
+            return next(i for i in flat if i.get("key") and label_part in i["label"])
+
+        # S = ana follows P = thug
+        item = await entry("follows", thug, ana)
+        await self.gm_call("POST", f"pins/{thug}/action", json={"key": item["key"], "args": item["args"]})
+        self.assertEqual(self.pin("ana")["following"], thug)
+        self.assertFalse(self.pin("thug").get("following"))
+        item = await entry("stop following", thug, ana)
+        await self.gm_call("POST", f"pins/{thug}/action", json={"key": item["key"], "args": item["args"]})
+        self.assertFalse(self.pin("ana").get("following"))
+        # S carries P, then S puts down
+        item = await entry("on the back", thug, ana)
+        await self.gm_call("POST", f"pins/{thug}/action", json={"key": item["key"], "args": item["args"]})
+        self.assertTrue(self.pin("ana").get("carrying"))
+        self.assertFalse(self.pin("thug").get("carrying"))
+        item = await entry("put", thug, ana)
+        await self.gm_call("POST", f"pins/{thug}/action", json={"key": item["key"], "args": item["args"]})
+        self.assertFalse(self.pin("ana").get("carrying"))
+        self.assertFalse(self.pin("thug").get("carried_by"))
+
+    async def test_board_carries_the_session_form(self):
+        found = await self.gm_call("GET", f"{self.sid}")
+        self.assertIn("cols", found["session_form"])
+
     async def test_put_pin_keeps_what_is_not_sent(self):
         thug = self.pins["thug"]
         self.battle.adjust_hp(thug, -6, self.gm)                      # damage taken after the form opened
@@ -518,7 +553,7 @@ class RequestEventTests(unittest.TestCase):
         self.assertEqual((data, users), ({"session_id": self.sid, "request_id": rid}, sorted([self.gm, self.gm2])))
         self.assertEqual(notify, {"title": "BATALHA", "tag": f"battle-gm:{self.sid}",
                                   "open": f"lsh://gm/battle/{self.sid}",
-                                  "body": "⚔ Ana: new player request // ACCEPT or DENY in the battle panel"})
+                                  "body": "⚔ Ana: pedido aguardando você"})
         self.assertEqual(self._new(), [])                                  # (once)
         self.battle.resolve_damage_request(rid, False, self.gm)
         self.assertEqual(self._new(), [])                                  # (answering is no new request)

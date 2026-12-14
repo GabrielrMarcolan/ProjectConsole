@@ -264,9 +264,9 @@ class GameWatcher:
                 info = {}
             attacker, target = str(row[2] or "?"), str(row[3] or "?")
             if info.get("estado") == "AGUARDANDO" and info.get("quem") == "MESTRE":
-                text = f"⚔ {target} attacked // pick the reaction in the battle panel, then ACCEPT"
+                text = f"⚔ {target} foi atacado: escolha a reação"
             else:
-                text = f"⚔ {attacker}: new player request // ACCEPT or DENY in the battle panel"
+                text = f"⚔ {attacker}: pedido aguardando você"
             news.append((rid, int(row[0]), text))
         return news
 

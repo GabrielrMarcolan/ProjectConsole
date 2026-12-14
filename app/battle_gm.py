@@ -621,7 +621,7 @@ def request_rows(state):
         rows.append({
             "id": request["id"], "kind": kind,
             "lines": ["".join(text for text, _style in line) for line in parts], "parts": parts,
-            "amount": int(reaction["dano"]) if reaction.get("estado") == "FEITA" else int(request["total"]),
+            "amount": int(reaction["dano"]) if reaction.get("estado") == "FEITA" else int(request.get("total") or 0),
             "amount_editable": kind not in ("MOVE", "PERK")
             and not (payload.get("rolagem") and not payload.get("dano_rolado")),
             "accept_label": "ACCEPT (no reaction)" if (reaction.get("estado") == "AGUARDANDO"

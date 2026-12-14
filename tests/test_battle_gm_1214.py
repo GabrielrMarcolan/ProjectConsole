@@ -327,6 +327,10 @@ class PinEditorAndRequestTests(unittest.TestCase):
         self.assertEqual(battle_gm.bulk_labels(5), ("ACCEPT ALL (5)", "DENY ALL"))
         self.assertEqual(battle_gm.request_rows({"admin": False, "requests": [self._request(1)]}), [])
 
+    def test_request_without_a_total_shows_zero(self):
+        rows = self.rows(self._request(1, total=None), self._request(2))
+        self.assertEqual([r["amount"] for r in rows], [0, 4])
+
     def test_request_rows_reaction_states(self):
         hit = {"total": 12, "expr": "1d20+1"}
         waiting_player = {"acerto": hit, "estado": "AGUARDANDO", "quem": "JOGADOR"}
