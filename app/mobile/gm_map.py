@@ -125,15 +125,35 @@ def map_view(ops, uid: int) -> dict:
             "owner_colors": dict(OWNER_COLORS)}
 
 
+def menu_flags(menu: list, plot: dict, needs_npc: bool) -> list:
+    """What the phone must not work out itself: each owner entry says whether setting it posts a capture
+    (announce_applies, from the plot's real owner as set_owner reads it), each action entry says whether
+    an NPC must act (needs_npc) or may (choose_npc)."""
+    before = str(plot.get("actual_owner") or plot.get("owner") or "").upper()
+    out = []
+    for entry in menu:
+        entry = dict(entry)
+        key = str(entry["key"])
+        if key.startswith("owner:"):
+            entry["announce_applies"] = bool(campaign_gm.capture_announcement_applies(before, key[6:]))
+        elif key.startswith("action:"):
+            required = needs_npc and key[7:] != "complete_mission"      # (as write_action: a mission is completed by the GM too)
+            entry["needs_npc"] = required
+            entry["choose_npc"] = required or needs_npc or key[7:] == "complete_mission"
+        out.append(entry)
+    return out
+
+
 def plot_detail(ops, uid: int, plot_id: int) -> dict:
     plot = gm_plot(ops, uid, plot_id)
+    needs_npc = campaign_gm.gm_action_needs_npc(ops, uid)
     return {
         "plot": plot,
         "snapshot": campaign_gm.plot_snapshot(plot),
-        "menu": campaign_gm.plot_menu(ops, uid, plot),
+        "menu": menu_flags(campaign_gm.plot_menu(ops, uid, plot), plot, needs_npc),
         "style_form": campaign_gm.plot_style_form(ops, plot),
         "neighbours": sorted(ops.manual_adjacency(plot_id)),
-        "gm_action_needs_npc": campaign_gm.gm_action_needs_npc(ops, uid),
+        "gm_action_needs_npc": needs_npc,
         "npcs": [dict(row) for row in ops.npc_point_balances()],
         "conquest_name_default": campaign_gm.conquest_name_default(plot),
     }

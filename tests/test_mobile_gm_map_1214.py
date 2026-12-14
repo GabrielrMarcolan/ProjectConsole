@@ -219,6 +219,20 @@ class GmMapMixin:
                                        **({"json": body} if body is not None else {}))
             self.assertEqual(found["message"], PLOT_GONE, f"{method} {path}")
 
+    async def test_menu_flags_say_when_a_capture_posts_and_who_must_act(self):
+        mine = {item["key"]: item for item in (await self.gm_call("GET", f"map/plots/{self.p1}"))["menu"]}
+        self.assertFalse(mine["owner:LSH"]["announce_applies"])         # (already LSH)
+        self.assertTrue(mine["owner:ENEMY"]["announce_applies"])        # (LSH loses it)
+        other = {item["key"]: item for item in (await self.gm_call("GET", f"map/plots/{self.p2}"))["menu"]}
+        self.assertTrue(other["owner:LSH"]["announce_applies"])         # (LSH gains it)
+        self.assertFalse(other["owner:ENEMY"]["announce_applies"])
+        self.assertNotIn("announce_applies", other["rename"])
+        actions = [item for key, item in other.items() if key.startswith("action:")]
+        self.assertTrue(actions)
+        for item in actions:                                            # (the GM does not attend)
+            self.assertEqual(item["needs_npc"], item["key"] != "action:complete_mission", item["key"])
+            self.assertTrue(item["choose_npc"], item["key"])
+
     async def test_create_boundary_and_polygon_input(self):
         made = await self.gm_call("POST", "map/plots", json={"points": [[10, 10], [60, 10], [60, 60]]})
         self.assertIsNone(made["snapshot"])
