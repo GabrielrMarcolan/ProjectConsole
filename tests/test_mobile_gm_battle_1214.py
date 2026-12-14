@@ -123,8 +123,8 @@ class GmBattleMixin:
         return next(p for p in state["pins"] if p["id"] == self.pins[name])
 
     # ------------------------------------------------------------ access
-    def test_api_level_nine(self):
-        self.assertEqual((API_LEVEL, MIN_API), (9, 1))
+    def test_api_level_ten(self):
+        self.assertEqual((API_LEVEL, MIN_API), (10, 1))
 
     async def test_every_route_needs_a_session(self):
         s, p = self.sid, self.pins["thug"]
