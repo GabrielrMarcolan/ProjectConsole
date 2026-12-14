@@ -209,12 +209,18 @@ def plot_style_form(ops, plot):
 
 def save_plot_style(ops, plot_id, name, color, actor_id):
     """The rename / colour dialog's Save: the colour counts only while the plot (as the
-    GM map shows it) is LSH's; otherwise the plot goes back to its faction colour."""
-    name = str(name or "").strip()
-    if not name:
-        raise ValueError("Plot name is required.")
-    plot = _gm_plot(ops, actor_id, plot_id)
-    color = str(color or "") if str(plot.get("owner", "")).upper() == "LSH" else ""
+    GM map shows it) is LSH's; otherwise the plot goes back to its faction colour.
+    ``name`` / ``color`` None = keep the stored value (resolved in the same save);
+    "" colour = clear it."""
+    if name is not None:
+        name = str(name).strip()
+        if not name:
+            raise ValueError("Plot name is required.")
+    if color is not None:
+        plot = _gm_plot(ops, actor_id, plot_id)
+        color = str(color) if str(plot.get("owner", "")).upper() == "LSH" else ""
+    else:
+        _gm_plot(ops, actor_id, plot_id)        # (admin check / missing plot, as before)
     ops.update_plot_details(int(plot_id), name, color, int(actor_id))
 
 

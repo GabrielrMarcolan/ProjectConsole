@@ -150,11 +150,10 @@ def write_boundary(ops, uid: int, plot_id: int, polygon: list) -> dict:
 
 
 def write_style(ops, uid: int, plot_id: int, data: dict) -> dict:
-    plot = gm_plot(ops, uid, plot_id)
-    name = data["name"] if "name" in data else plot.get("name")
-    color = data["color"] if "color" in data else (plot.get("custom_color") or "")     # (omitted = kept)
-    campaign_gm.save_plot_style(ops, plot_id, name, color, uid)
-    return {"snapshot": campaign_gm.plot_snapshot(plot)}
+    snapshot = snapshot_of(ops, uid, plot_id)
+    # (an omitted field is None: the logic keeps the stored value, read in the same save)
+    campaign_gm.save_plot_style(ops, plot_id, data.get("name"), data.get("color"), uid)
+    return {"snapshot": snapshot}
 
 
 def write_owner(ops, uid: int, plot_id: int, owner: str, announce: bool) -> dict:

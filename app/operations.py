@@ -1648,20 +1648,32 @@ class OperationService:
                 raise ValueError("Plot not found.")
 
     def update_plot_details(self, plot_id, name, custom_color, actor_id):
-        name = str(name).strip()
-        color = str(custom_color).strip()
-        if not name:
-            raise ValueError("Plot name is required.")
-        _check_length(name, 100, "A plot name")
+        """Rename / recolour. ``name`` / ``custom_color`` None = keep the stored value, read in
+        this same save ("" colour = clear it)."""
+        keep_name, keep_color = name is None, custom_color is None
+        name = "" if keep_name else str(name).strip()
+        color = "" if keep_color else str(custom_color).strip()
+        if not keep_name:
+            if not name:
+                raise ValueError("Plot name is required.")
+            _check_length(name, 100, "A plot name")
         if color and not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
             raise ValueError("Plot color must be a six-digit hex color (for example #FF69B4).")
         with self.db.connect() as con:
             self._admin(con, actor_id)
             plot_id = int(plot_id)
-            current_plot = con.execute("SELECT owner FROM map_plots WHERE id=?", (plot_id,)).fetchone()
+            lock = " FOR UPDATE" if getattr(self.db, "is_postgres", False) else ""
+            current_plot = con.execute("SELECT owner, name, custom_color FROM map_plots WHERE id=?" + lock,
+                                       (plot_id,)).fetchone()
             if not current_plot:
                 raise ValueError("Plot not found.")
-            if str(current_plot["owner"]).upper() != "LSH" and color:
+            if keep_name:
+                name = current_plot["name"]
+            if keep_color:
+                color = current_plot["custom_color"] or ""
+                if str(current_plot["owner"]).upper() != "LSH":
+                    color = ""      # (a colour only lives while LSH holds the plot)
+            elif str(current_plot["owner"]).upper() != "LSH" and color:
                 raise PermissionError("Plot colors can only be customized after the plot is conquered by LSH.")
             existing = con.execute(
                 "SELECT id FROM map_plots WHERE LOWER(name)=LOWER(?) AND id<>?",

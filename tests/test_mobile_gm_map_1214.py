@@ -251,6 +251,24 @@ class GmMapMixin:
         await self.gm_call("PUT", f"map/plots/{self.p2}/style", json={"color": "#00FF00"})
         self.assertFalse(self.plot(self.p2)["custom_color"])
 
+    async def test_style_omitted_fields_are_resolved_in_the_same_save(self):
+        import campaign_gm
+        real = campaign_gm._gm_plot
+
+        def pc_edits_meanwhile(ops, actor_id, plot):
+            found = real(ops, actor_id, plot)               # (the route's own read ...)
+            ops.update_plot_details(self.p1, "Renamed on PC", "#112233", self.gm)   # (... then the PC saves)
+            return found
+        with patch.object(campaign_gm, "_gm_plot", pc_edits_meanwhile):
+            await self.gm_call("PUT", f"map/plots/{self.p1}/style", json={"color": "#00FF00"})
+        self.assertEqual(self.plot(self.p1)["name"], "Renamed on PC")        # (omitted name: the NEW stored one)
+        with patch.object(campaign_gm, "_gm_plot", pc_edits_meanwhile):
+            await self.gm_call("PUT", f"map/plots/{self.p1}/style", json={"name": "Mine"})
+        row = self.plot(self.p1)
+        self.assertEqual((row["name"], row["custom_color"]), ("Mine", "#112233"))   # (omitted colour: the NEW one)
+        self.ops.update_plot_details(self.p1, None, None, self.gm)           # (the logic: None keeps both)
+        self.assertEqual(self.plot(self.p1)["name"], "Mine")
+
     async def test_owner_announcement_only_when_asked_and_when_it_applies(self):
         found = await self.gm_call("PUT", f"map/plots/{self.p2}/owner", json={"owner": "lsh", "announce": True})
         self.assertEqual((found["owner"], found["announced"], found["announce_applies"]), ("LSH", True, True))
@@ -346,7 +364,8 @@ class GmMapMixin:
     async def test_operation_form_start_close_and_briefing_once(self):
         found = await self.gm_call("GET", "operation")
         self.assertEqual(found["operation"]["id"], self.op)
-        self.assertTrue(found["form"]["blocker"] or True)
+        blocker = "Close the active operation before starting another."
+        self.assertEqual(found["form"]["blocker"], blocker)          # (shown before the form)
         blocked = await self.gm_call("POST", "operation/start", 400, json={"title": "Two", "user_ids": [self.ana]})
         self.assertIn("Close the active operation", blocked["message"])
         self.assertEqual(self.briefing.calls, [])
@@ -413,7 +432,7 @@ class GmMapMixin:
 
     async def test_mission_bank(self):
         enemy = (await self.gm_call("POST", "campaign/enemies", json={"name": "Thug", "category": "ARMED"}))["id"]
-        new = await self.gm_call("POST", "campaign/bank/form" if False else "campaign/bank", json={
+        new = await self.gm_call("POST", "campaign/bank", json={
             "title": "Docks", "description": "Raid", "danger": "HIGH", "enemy_ids": [enemy]})
         mid = new["id"]
         listing = await self.gm_call("GET", "campaign/bank")
