@@ -189,12 +189,12 @@ class CommandPanelQtTests(unittest.TestCase):
         self.assertTrue(board.aiming())
         self.assertIn((5, 3), board.target_cells()[0])
         svc = self.service
-        with mock.patch.object(self.window.battle, "npc_attack") as attack:
+        # 11.0.20: the saved attack is read again with the roll (battle_gm / fire_npc_attack)
+        with mock.patch.object(self.window.battle, "fire_npc_attack") as attack:
             self.window._run = lambda operation, success, label="", **_k: operation()
             board.attackRequested.emit(5, 3)
-        args, kwargs = attack.call_args
-        self.assertEqual((args[0], args[1], args[2]), (svc.thug, svc.me, "Garra"))
-        self.assertIsNone(kwargs["ataque"])
+        args, _kwargs = attack.call_args
+        self.assertEqual(args[:5], (svc.thug, 0, "Garra", svc.me, None))      # pin, index, name, target, aim
         self.assertFalse(board.aiming())
 
     def test_a_shape_attack_is_cast_where_you_click(self):
@@ -203,11 +203,11 @@ class CommandPanelQtTests(unittest.TestCase):
         self.show()
         self.attack_buttons()[1].click()                                  # Onda: a wave
         svc = self.service
-        with mock.patch.object(self.window.battle, "npc_attack") as attack:
+        with mock.patch.object(self.window.battle, "fire_npc_attack") as attack:
             self.window._run = lambda operation, success, label="", **_k: operation()
             self.window.battle_board.attackRequested.emit(4, 3)
-        _args, kwargs = attack.call_args
-        self.assertEqual((kwargs["aim"], kwargs["ataque"]["largura"]), ((4, 3), 3))
+        args, _kwargs = attack.call_args
+        self.assertEqual((args[1], args[2], args[3], args[4]), (1, "Onda", None, (4, 3)))
 
     def test_choosing_another_pin_from_the_list(self):
         self.show()

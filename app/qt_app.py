@@ -84,6 +84,7 @@ try:
     )
     from .crt_sounds import CRTSounds
     from . import gm_forms
+    from . import battle_gm
     from .research import TIER_LABELS, ResearchService
     from . import easter_eggs
     from .qt_icons import arsenal_icon, auto_icon, icon_for
@@ -133,6 +134,7 @@ except ImportError:
     )
     from crt_sounds import CRTSounds
     import gm_forms
+    import battle_gm
     from research import TIER_LABELS, ResearchService
     import easter_eggs
     from qt_icons import arsenal_icon, auto_icon, icon_for
@@ -866,6 +868,29 @@ def _text_tip(text):
 
 def _plain(row):
     return dict(row) if row is not None else {}
+
+
+_BATTLE_PART_COLORS = {"yellow": "#ffd54a", "purple": "#c79bff", "orange": "#f0a030", "green": "#7fd8a8",
+                       "grey": "#91a99b"}
+
+
+def _battle_parts_html(lines):
+    """battle_gm's styled lines ([(text, style)] each) as the battle panel's rich text."""
+    out = []
+    for line in lines:
+        text = ""
+        for part, style in line:
+            part = html.escape(part, quote=False)
+            if style == "b":
+                text += f"<b>{part}</b>"
+            elif style == "i":
+                text += f"<i>{part}</i>"
+            elif style in _BATTLE_PART_COLORS:
+                text += f"<span style='color:{_BATTLE_PART_COLORS[style]}'>{part}</span>"
+            else:
+                text += part
+        out.append(text)
+    return "<br>".join(out)
 
 
 class WindowTitleBar(QWidget):
@@ -6166,30 +6191,26 @@ class MainWindow(QMainWindow):
             bar.addWidget(button)
         self.session_buttons["missing"].setToolTip("Roll 1d20 for every player who has not rolled yet")
         self.session_brush = QComboBox()
-        for label, value in (
-            ("MOVE PINS", None), ("PAINT WALL", "WALL"), ("PAINT HALF COVER", "COVER"),
-            ("PAINT WATER", "WATER"), ("PAINT HAZARD", "HAZARD"), ("PLACE DOOR", "PLACE_DOOR"),
-            ("ERASE TILES", "FLOOR"),
-            ("REVEAL FOG", "FOG_REVEAL"), ("COVER WITH FOG", "FOG_COVER"),
-        ):
-            self.session_brush.addItem(label, value)
+        for entry in battle_gm.brushes():                  # (the GM's terrains follow: _fill_brush_terrains)
+            self.session_brush.addItem(entry["label"], entry["key"])
+            if entry["tip"]:
+                self.session_brush.setItemData(self.session_brush.count() - 1, entry["tip"],
+                                               Qt.ItemDataRole.ToolTipRole)
         self._brush_base = self.session_brush.count()
-        self.session_brush.setItemData(2, "HALF COVER (a fence, crates): attacks go through it, but a straight shot "
-                                          "across it rolls its ACERTO twice and keeps the worse",
-                                       Qt.ItemDataRole.ToolTipRole)
         _hide_unless(self.session_brush, admin)
         bar.addWidget(self.session_brush)
         # 10.17: a door of 1-6 cells, sideways or downwards; right-click it to open / close.
+        door = battle_gm.door_form()
         self.door_size = QSpinBox()
-        self.door_size.setRange(1, 6)
-        self.door_size.setValue(2)
-        self.door_size.setPrefix("DOOR ")
-        self.door_size.setSuffix(" cell(s)")
-        self.door_size.setToolTip("PLACE DOOR: how many cells long the door is")
+        self.door_size.setRange(door["sizes"][0], door["sizes"][-1])
+        self.door_size.setValue(door["default_size"])
+        self.door_size.setPrefix(door["size_prefix"])
+        self.door_size.setSuffix(door["size_suffix"])
+        self.door_size.setToolTip(door["size_tip"])
         self.door_vertical = QComboBox()
-        self.door_vertical.addItem("→ sideways", False)
-        self.door_vertical.addItem("↓ downwards", True)
-        self.door_vertical.setToolTip("PLACE DOOR: it goes from the clicked cell to the right, or down")
+        for choice in door["orientations"]:
+            self.door_vertical.addItem(choice["label"], choice["key"])
+        self.door_vertical.setToolTip(door["orientation_tip"])
         for widget in (self.door_size, self.door_vertical):
             widget.setVisible(False)
             bar.addWidget(widget)
@@ -7485,12 +7506,7 @@ class MainWindow(QMainWindow):
             self.battle_max_hp.setEnabled(not pin.get("sheet_id"))
             self.battle_preset.setEnabled(pin["kind"] == "ENEMY")
             if getattr(self, "_pin_editor_dirty", None) != pin["id"]:
-                base = {
-                    "id": pin["id"], "hp": int(pin.get("hp", 0)), "max_hp": int(pin.get("max_hp", 1)),
-                    "preset_initiative": int(pin.get("preset_initiative") or 0),
-                    "move_speed": int(pin.get("move_speed") if pin.get("move_speed") is not None else 5),
-                    "hidden": bool(pin.get("hidden")), "sheet_id": pin.get("sheet_id"),
-                }
+                base = battle_gm.pin_editor_base(pin)
                 self._filling_pin_editor = True
                 try:
                     self.battle_hp.setValue(base["hp"])
@@ -7533,8 +7549,7 @@ class MainWindow(QMainWindow):
         actor = int(self.user["id"])
 
         def done(passed):
-            self.app_status_bar.showMessage(
-                f"SAVE vs {name} // {'PASSED — it ended' if passed else 'FAILED'}", 8000)
+            self.app_status_bar.showMessage(battle_gm.save_message(name, passed), 8000)
             self.load_session_state(quiet=True)
             self._post_battle_events()
 
@@ -7543,7 +7558,8 @@ class MainWindow(QMainWindow):
     def _fill_brush_terrains(self, terrains):
         """The GM's terrains as PAINT entries after the built-in ones."""
         combo = self.session_brush
-        wanted = [str(item.get("name")) for item in terrains if item.get("name")]
+        extra = battle_gm.brushes(terrains)[self._brush_base:]
+        wanted = [entry["key"] for entry in extra]
         have = [combo.itemData(index) for index in range(self._brush_base, combo.count())]
         if have == wanted:
             return
@@ -7551,10 +7567,9 @@ class MainWindow(QMainWindow):
         combo.blockSignals(True)
         while combo.count() > self._brush_base:
             combo.removeItem(self._brush_base)
-        for name in wanted:
-            combo.addItem(f"PAINT {name}", name)
-            combo.setItemData(combo.count() - 1, f"{name}: difficult terrain (2 blocks per step)",
-                              Qt.ItemDataRole.ToolTipRole)
+        for entry in extra:
+            combo.addItem(entry["label"], entry["key"])
+            combo.setItemData(combo.count() - 1, entry["tip"], Qt.ItemDataRole.ToolTipRole)
         index = combo.findData(current)
         combo.setCurrentIndex(index if index >= 0 else 0)
         combo.blockSignals(False)
@@ -7564,30 +7579,30 @@ class MainWindow(QMainWindow):
         """GM: the difficult terrains (LAMA, GELO, ESCOMBROS...): a name and a
         colour; all cost 2 blocks per step (Adaptação Orgânica: 1)."""
         actor = int(self.user["id"])
+        spec = battle_gm.terrain_type_form()
         dialog = QDialog(self)
-        dialog.setWindowTitle("TERRAIN TYPES")
+        dialog.setWindowTitle(spec["title"])
         dialog.resize(440, 380)
         layout = QVBoxLayout(dialog)
-        intro = QLabel("Your own difficult terrains. Each one is painted with its colour and costs 2 blocks per "
-                       "step, like WATER (Adaptação Orgânica walks them for 1).")
+        intro = QLabel(spec["intro"])
         intro.setWordWrap(True)
         layout.addWidget(intro)
         listing = QListWidget()
         layout.addWidget(listing, 1)
         row = QHBoxLayout()
         name = QLineEdit()
-        name.setMaxLength(20)
-        name.setPlaceholderText("Name (e.g. LAMA)")
+        name.setMaxLength(spec["name"]["max"])
+        name.setPlaceholderText(spec["name"]["placeholder"])
         row.addWidget(name, 1)
         color = QPushButton()
-        color.chosen = "#6b8e23"
+        color.chosen = spec["color"]["default"]
 
         def show_color():
             color.setText(color.chosen)
             color.setStyleSheet(f"background: {color.chosen}; color: #ffffff;")
 
         def pick_color():
-            picked = QColorDialog.getColor(QColor(color.chosen), dialog, "Terrain colour")
+            picked = QColorDialog.getColor(QColor(color.chosen), dialog, spec["color"]["title"])
             if picked.isValid():
                 color.chosen = picked.name()
                 show_color()
@@ -7598,11 +7613,11 @@ class MainWindow(QMainWindow):
         layout.addLayout(row)
         buttons = QHBoxLayout()
         new = QPushButton("NEW")
-        new.setToolTip("Start a new terrain (nothing selected)")
+        new.setToolTip(spec["tips"]["new"])
         add = QPushButton("SAVE")
-        add.setToolTip("Saves the selected terrain, or adds a new one when none is selected")
+        add.setToolTip(spec["tips"]["save"])
         remove = QPushButton("DELETE")
-        remove.setToolTip("Deletes the selected terrain: the tiles painted with it become floor")
+        remove.setToolTip(spec["tips"]["delete"])
         close = QPushButton("CLOSE")
         for button in (new, add, remove, close):
             buttons.addWidget(button)
@@ -7667,31 +7682,25 @@ class MainWindow(QMainWindow):
         return QIcon(pixmap)
 
     def _condition_presets(self):
-        if self.system.key != "dnd5e":
-            return CONDITION_PRESETS
-        try:
-            from .systems.dnd5e.combat import CONDITIONS
-        except ImportError:
-            from systems.dnd5e.combat import CONDITIONS
-        return CONDITIONS
+        return battle_gm.condition_presets(self.system.key)
 
     def _fill_condition_choices(self):
         """Presets + the GM's own condition types in the ADD box."""
         combo = self.battle_condition_name
         text = combo.currentText()
         custom = getattr(self, "_battle_condition_types", [])
-        own = {item["name"] for item in custom}
         # (a preset the GM gave rules to, like ENVENENADO since 10.15, is listed once: with its rules)
-        presets = [name for name in self._condition_presets() if name not in own]
-        names = presets + [item["name"] for item in custom]
+        choices = battle_gm.condition_choices(self.system.key, custom)
+        names = [choice["name"] for choice in choices]
         existing = [combo.itemText(index) for index in range(combo.count())]
         if existing == names:
             return
         combo.blockSignals(True)
         combo.clear()
         combo.addItems(names)
-        for index, item in enumerate(custom, start=len(presets)):
-            combo.setItemData(index, item["summary"], Qt.ItemDataRole.ToolTipRole)
+        for index, choice in enumerate(choices):
+            if choice["custom"]:
+                combo.setItemData(index, choice["summary"], Qt.ItemDataRole.ToolTipRole)
         combo.setCurrentText(text)
         combo.blockSignals(False)
 
@@ -7841,18 +7850,13 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Fog of war", "Create or select a session first.")
             return
         session = (self._battle_state or {}).get("session") or {}
-        fog_on = bool((session.get("fog") or {}).get("on"))
         actor = int(self.user["id"])
         menu = QMenu(self)
-        menu.addAction("Turn fog OFF" if fog_on else "Turn fog ON (players only see revealed cells)",
-                       lambda: self._battle_call(lambda: self.battle.set_fog(session_id, actor, on=not fog_on),
-                                                 "UPDATING FOG"))
-        menu.addAction("Reveal the whole map", lambda: self._battle_call(
-            lambda: self.battle.set_fog(session_id, actor, everything=True), "REVEALING MAP"))
-        menu.addAction("Cover the whole map", lambda: self._battle_call(
-            lambda: self.battle.set_fog(session_id, actor, everything=False), "COVERING MAP"))
+        for entry in battle_gm.fog_menu(session):
+            menu.addAction(entry["label"], lambda e=entry: self._battle_call(
+                lambda: self.battle.set_fog(session_id, actor, **battle_gm.fog_args(e["key"])), e["busy"]))
         menu.addSeparator()
-        hint = menu.addAction("Tip: brush REVEAL FOG / COVER WITH FOG paints cells")
+        hint = menu.addAction(battle_gm.FOG_HINT)
         hint.setEnabled(False)
         _exec_menu(menu, self.cursor().pos())
 
@@ -8004,23 +8008,17 @@ class MainWindow(QMainWindow):
             "preset_initiative": self.battle_preset.value(),
             "hidden": self.battle_hidden.isChecked(),
             "sheet_id": self.battle_sheet.currentData(),
+            "move_speed": self.battle_move_speed.value(),
         }
         # Only what the GM changed: saving "hidden" used to also write the HP
         # shown when the fields were filled, undoing damage taken since.
-        changes = {key: value for key, value in edited.items() if key not in base or base[key] != value}
-        if "preset_initiative" in changes:
-            changes["preset_initiative"] = changes["preset_initiative"] or None
-        if changes.get("sheet_id") and changes["sheet_id"] != pin.get("sheet_id"):
-            # Newly linked: the ficha's VIDA wins, don't push the old HP into it.
-            changes.pop("hp", None)
-        speed = self.battle_move_speed.value()
-        old_speed = int(base.get("move_speed", pin.get("move_speed") if pin.get("move_speed") is not None else 5))
+        changes, speed = battle_gm.pin_changes(pin, base, edited)
         self._pin_editor_dirty = None
 
         def save():
             if changes:
                 self.battle.update_pin(pin_id, actor, **changes)
-            if speed != old_speed:
+            if speed is not None:
                 self.battle.set_move_speed(pin_id, speed, actor)
 
         self._battle_call(save, "SAVING PIN")
@@ -8094,10 +8092,9 @@ class MainWindow(QMainWindow):
             )
             return
         def painted(result):
-            if (result or {}).get("skipped"):
-                self.app_status_bar.showMessage(
-                    f"MAP // {len(result['skipped'])} cell(s) with a pin on them stayed free (a wall would trap it)",
-                    6000)
+            message = battle_gm.paint_message(result)
+            if message:
+                self.app_status_bar.showMessage(message, 6000)
             self.load_session_state(quiet=True)
 
         self._run_step(
@@ -8108,34 +8105,40 @@ class MainWindow(QMainWindow):
     def _move_together_actions(self, menu, mover, other):
         """10.22: FOLLOW / CARRY (piggyback, princess) / DROP, done by ``mover``
         (towards ``other``, the pin clicked; None: only mover's own)."""
-        actor = int(self.user["id"])
-        if mover is None:
-            return
-        name = mover["name"]
-        if mover.get("carrying"):
-            load = self._battle_pin(mover["carrying"]["pin"])
-            menu.addAction(f"⬇ {name}: put {load['name'] if load else 'them'} down", lambda: self._battle_call(
-                lambda: self.battle.drop(mover["id"], actor), "DROPPING"))
-        if mover.get("carried_by"):
-            menu.addAction(f"⬇ {name}: get down", lambda: self._battle_call(
-                lambda: self.battle.drop(mover["id"], actor), "GETTING DOWN"))
-        if mover.get("following"):
-            leader = self._battle_pin(mover["following"])
-            menu.addAction(f"✋ {name}: stop following {leader['name'] if leader else ''}".rstrip(),
-                           lambda: self._battle_call(lambda: self.battle.set_follow(mover["id"], None, actor),
-                                                     "STOP FOLLOWING"))
-        if other is None or other["id"] == mover["id"]:
-            return
-        menu.addAction(f"👣 {name} follows {other['name']}", lambda: self._battle_call(
-            lambda: self.battle.set_follow(mover["id"], other["id"], actor), "FOLLOWING"))
-        if not mover.get("carrying") and not mover.get("carried_by") and not other.get("carried_by") \
-                and not other.get("carrying"):
-            carry = menu.addMenu(f"🫂 {name} carries {other['name']}")
-            carry.setToolTip("Stand next to them. The carrier walks fewer blocks (less with more VIGOR)")
-            carry.addAction("on the back (piggyback: hands free)", lambda: self._battle_call(
-                lambda: self.battle.carry(mover["id"], other["id"], "COSTAS", actor), "CARRYING"))
-            carry.addAction("in the arms (princess: in front, no weapon / punch)", lambda: self._battle_call(
-                lambda: self.battle.carry(mover["id"], other["id"], "COLO", actor), "CARRYING"))
+        self._fill_battle_menu(menu, battle_gm.move_together(self._battle_state, mover, other))
+
+    def _fill_battle_menu(self, menu, items):
+        """A battle_gm menu (pin_menu / move_together) as QMenu entries."""
+        for item in items:
+            if item.get("separator"):
+                menu.addSeparator()
+            elif "items" in item:
+                sub = menu.addMenu(item["label"])
+                if item.get("tip"):
+                    sub.setToolTip(item["tip"])
+                self._fill_battle_menu(sub, item["items"])
+            elif item["key"] is None:
+                menu.addAction(item["label"]).setEnabled(item["enabled"])
+            else:
+                action = menu.addAction(item["label"], lambda i=item: self._battle_menu_action(i))
+                if item.get("tip"):
+                    action.setToolTip(item["tip"])
+                if not item["enabled"]:
+                    action.setEnabled(False)
+
+    def _battle_menu_action(self, item):
+        key, args = item["key"], item["args"]
+        if key == "details":
+            self._open_pin_window(args["pin_id"])
+        elif key == "add_pin":
+            self.add_battle_pin()
+        elif key == "delete_pin":
+            self._delete_battle_pin()                    # (asks first)
+        elif key == "adjust_hp":
+            self._battle_quick_hp(args["delta"])         # (summed clicks, one step at a time)
+        else:
+            actor = int(self.user["id"])
+            self._battle_call(lambda: battle_gm.run_menu_action(self.battle, actor, key, args), item["busy"])
 
     def _battle_pin_menu(self, pin_id, global_pos):
         if not is_admin_role(self.user["role"]):
@@ -8150,65 +8153,14 @@ class MainWindow(QMainWindow):
                 _exec_menu(menu, global_pos)
             return
         menu = QMenu(self)
-        pin = self._battle_pin(pin_id)
-        actor = int(self.user["id"])
-        cell = getattr(self.battle_board, "context_cell", None)
-        door = self.battle_board.tiles.get(f"{cell[0]},{cell[1]}") if cell else None
-        session_id = self._session_id()
-        if door in ("DOOR", "DOOR_OPEN") and session_id is not None:
-            menu.addAction("🚪 Open door" if door == "DOOR" else "🚪 Close door", lambda: self._battle_call(
-                lambda: self.battle.toggle_door(session_id, cell[0], cell[1], actor), "DOOR"))
-            menu.addSeparator()
-        if pin:
-            menu.addAction(f"{pin['name']} // {pin['state']}").setEnabled(False)
-            menu.addSeparator()
-            menu.addAction("📌 Details / edit…", lambda: self._open_pin_window(pin["id"]))
-            for label, delta in (("Damage 1", -1), ("Damage 5", -5), ("Heal 1", 1), ("Heal 5", 5)):
-                menu.addAction(label, lambda d=delta: self._battle_quick_hp(d))
-            menu.addAction("Defeat (0 HP)", lambda: self._battle_call(
-                lambda: self.battle.update_pin(pin["id"], actor, hp=0), "UPDATING HP"))
-            menu.addAction("Full heal", lambda: self._battle_call(
-                lambda: self.battle.update_pin(pin["id"], actor, hp=pin["max_hp"]), "UPDATING HP"))
-            conditions = menu.addMenu("Add condition")
-            custom_types = getattr(self, "_battle_condition_types", [])
-            for name in [name for name in self._condition_presets()
-                         if name not in {item["name"] for item in custom_types}]:
-                conditions.addAction(name, lambda n=name: self._battle_call(
-                    lambda: self.battle.add_condition(pin["id"], n, 2, actor), "ADDING CONDITION"))
-            custom_types = getattr(self, "_battle_condition_types", [])
-            if custom_types:
-                conditions.addSeparator()
-                for item in custom_types:
-                    action = conditions.addAction(f"{item['name']}  //  {item['summary']}", lambda t=item: self._battle_call(
-                        lambda: self.battle.add_condition(pin["id"], t["name"], t["config"].get("turnos"), actor),
-                        "ADDING CONDITION"))
-                    action.setToolTip(item["config"].get("descricao") or item["summary"])
-            menu.addAction(
-                "Reveal to players" if pin.get("hidden") else "Hide from players",
-                lambda: self._battle_call(
-                    lambda: self.battle.update_pin(pin["id"], actor, hidden=not pin.get("hidden")),
-                    "UPDATING PIN"),
-            )
-            # 10.22: follow / carry: the selected pin (or this one) with the one right-clicked.
-            together = menu.addMenu("👣 Follow / carry")
-            before = getattr(self.battle_board, "previous_selection", None)
-            selected = self._battle_pin(before) if before not in (None, pin["id"]) else None
-            self._move_together_actions(together, pin, None)
-            if selected is not None:
-                together.addSeparator()
-                self._move_together_actions(together, selected, pin)
-            others = [other for other in (self._battle_state or {}).get("pins", []) if other["id"] != pin["id"]]
-            if others:
-                follow = together.addMenu(f"{pin['name']} follows…")
-                for other in others:
-                    follow.addAction(other["name"], lambda o=other: self._battle_call(
-                        lambda: self.battle.set_follow(pin["id"], o["id"], actor), "FOLLOWING"))
-            if together.isEmpty():
-                together.addAction("(select another pin first, then right-click this one)").setEnabled(False)
-            menu.addSeparator()
-            menu.addAction("Delete pin...", self._delete_battle_pin)
-        else:
-            menu.addAction("Add pin...", self.add_battle_pin)
+        state = dict(self._battle_state or {})
+        # (the board's tiles, this page's session and the GM's condition types, as the menu always used)
+        state["session"] = dict(state.get("session") or {}, id=self._session_id(), tiles=self.battle_board.tiles)
+        state["condition_types"] = getattr(self, "_battle_condition_types", [])
+        items = battle_gm.pin_menu(state, pin_id, cell=getattr(self.battle_board, "context_cell", None),
+                                   selected_id=getattr(self.battle_board, "previous_selection", None),
+                                   system_key=self.system.key)
+        self._fill_battle_menu(menu, items)
         _exec_menu(menu, global_pos)
 
     # ------------------------------------------------- damage requests (GM)
@@ -8240,43 +8192,14 @@ class MainWindow(QMainWindow):
             self.app_status_bar.showMessage(
                 f"⚔ {', '.join(dict.fromkeys(yours))} attacked // pick the reaction in the battle panel, then ACCEPT"
                 if yours else f"⚔ {len(new)} new player request(s) // ACCEPT or DENY in the battle panel", 8000)
-        pin_names = {int(pin["id"]): pin["name"] for pin in state.get("pins") or []}
+        rows = {row["id"]: row for row in battle_gm.request_rows(state)}
         for request in requests:
+            shown_row = rows[request["id"]]
             row = QWidget()
             line = QGridLayout(row)
             line.setContentsMargins(0, 0, 0, 0)
             line.setHorizontalSpacing(4)
-            details = ", ".join(str(item) for item in request.get("details") or [])
-            kind = request.get("kind") or "DAMAGE"
-            payload = request.get("payload") or {}
-            if kind == "MOVE":
-                body = (f"<b>{html.escape(request['pin_name'])}</b> — <span style='color:#ffd54a'>OUT OF TURN"
-                        f"</span><br>wants to move to {int(payload.get('x', 0))},{int(payload.get('y', 0))}")
-            elif kind == "PERK":
-                note = str(payload.get("note") or "")
-                body = (f"<b>{html.escape(request['pin_name'])}</b> — <span style='color:#c79bff'>✨ PERK</span>"
-                        f"<br>wants to use <b>{html.escape(request['label'])}</b>: "
-                        f"{html.escape(str(payload.get('effect') or ''))}"
-                        + (f"<br><i>“{html.escape(note)}”</i>" if note else ""))
-            else:
-                names = [pin_names.get(int(pid), "?") for pid in payload.get("targets") or []]
-                who = ", ".join(names) if kind == "ACTION" else request["target_name"]
-                hit = (payload.get("reacao") or {}).get("acerto") or payload.get("acerto") or {}
-                # The DANO is rolled after the reaction (ACTION: when you accept).
-                waits = bool(payload.get("rolagem")) and not payload.get("dano_rolado")
-                damage = (f"<br>💥 {html.escape(request['label'])} ({html.escape(request['expr'])}): "
-                          + ("<i>rolled when you accept</i>" if waits and kind == "ACTION"
-                             else "<i>rolled after the reaction</i>" if waits
-                             else f"{html.escape(details)} → <b>{request['total']}</b>"))
-                body = (f"<b>{html.escape(request['pin_name'])}</b> → <b>{html.escape(who or '—')}</b>"
-                        + ("  <span style='color:#ffd54a'>OUT OF TURN</span>" if kind == "ACTION" else "")
-                        + ("  <span style='color:#f0a030'>YOUR ATTACK</span>" if kind == "ATTACK" else "")
-                        + (f"<br>🎯 ACERTO <b>{int(hit.get('total') or 0)}</b> ({html.escape(str(hit.get('expr') or ''))})"
-                           if hit else "")
-                        + damage)
-                if kind == "ACTION" and payload.get("cells"):
-                    body += f"<br>also leaves an effect on {len(payload['cells'])} tile(s)"
-                body += self._reaction_text(payload.get("reacao"), request["target_name"])
+            body = _battle_parts_html(shown_row["parts"])
             text = QLabel(body)
             text.setTextFormat(Qt.TextFormat.RichText)
             text.setWordWrap(True)
@@ -8287,28 +8210,24 @@ class MainWindow(QMainWindow):
             amount.setRange(-9999, 9999)
             # An amount the GM typed survives a new request arriving (the
             # list is rebuilt then).
-            reaction = payload.get("reacao") or {}
-            rolled = int(reaction["dano"]) if reaction.get("estado") == "FEITA" else request["total"]
+            rolled = shown_row["amount"]
             amount.setValue(int(self._request_amounts.get(request["id"], rolled)))
             amount.setSuffix(" dmg")
             amount.setToolTip("Change it before accepting to apply another amount (negative heals)")
             amount.valueChanged.connect(
                 lambda value, rid=request["id"]: self._request_amounts.__setitem__(rid, value))
             # Not rolled yet: nothing to change (it's rolled after the reaction).
-            amount.setVisible(kind not in ("MOVE", "PERK")
-                              and not (payload.get("rolagem") and not payload.get("dano_rolado")))
-            picker = self._gm_reaction_picker(request, state) if (
-                reaction.get("estado") == "AGUARDANDO" and reaction.get("quem") == "MESTRE") else None
+            amount.setVisible(shown_row["amount_editable"])
+            picker = self._gm_reaction_picker(request, state) if shown_row["picker"] is not None else None
             if picker is not None:
                 line.addWidget(picker["widget"], 1, 0, 1, 3)          # (picked before ACCEPT: above it)
             line.addWidget(amount, 2, 0)
-            accept = QPushButton("ACCEPT" if not (reaction.get("estado") == "AGUARDANDO"
-                                                  and reaction.get("quem") == "JOGADOR") else "ACCEPT (no reaction)")
+            accept = QPushButton(shown_row["accept_label"])
             # Only an amount the GM typed overrides the roll / the reaction.
             accept.clicked.connect(lambda _c=False, rid=request["id"], pick=picker: self._resolve_damage_request(
                 rid, True, self._request_amounts.get(rid), **(pick["values"]() if pick else {})))
             line.addWidget(accept, 2, 1)
-            deny = QPushButton("CANCEL" if kind == "ATTACK" else "DENY")
+            deny = QPushButton(shown_row["deny_label"])
             deny.clicked.connect(lambda _c=False, rid=request["id"]: self._resolve_damage_request(rid, False))
             line.addWidget(deny, 2, 2)
             self.battle_requests_layout.addWidget(row)
@@ -8316,9 +8235,10 @@ class MainWindow(QMainWindow):
             # An area attack makes one request per pin hit: answer them at once.
             ids = [request["id"] for request in requests]
             everything = QHBoxLayout()
-            accept_all = QPushButton(f"ACCEPT ALL ({len(ids)})")
+            accept_label, deny_label = battle_gm.bulk_labels(len(ids))
+            accept_all = QPushButton(accept_label)
             accept_all.clicked.connect(lambda _c=False: self._resolve_damage_requests(ids, True))
-            deny_all = QPushButton("DENY ALL")
+            deny_all = QPushButton(deny_label)
             deny_all.clicked.connect(lambda _c=False: self._resolve_damage_requests(ids, False))
             everything.addWidget(accept_all)
             everything.addWidget(deny_all)
@@ -8332,39 +8252,18 @@ class MainWindow(QMainWindow):
         elsewhere are skipped."""
         actor = int(self.user["id"])
         amounts = {rid: getattr(self, "_request_amounts", {}).get(rid) for rid in request_ids}
-
-        def resolve():
-            for request_id in request_ids:
-                try:
-                    self.battle.resolve_damage_request(request_id, accept, actor, amount=amounts[request_id])
-                except ValueError:
-                    continue
-
-        self._battle_call(resolve, "APPLYING DAMAGE" if accept else "DENYING DAMAGE")
+        self._battle_call(lambda: battle_gm.resolve_all(self.battle, actor, request_ids, accept, amounts),
+                          "APPLYING DAMAGE" if accept else "DENYING DAMAGE")
 
     @staticmethod
     def _reaction_text(reaction, target_name):
         """The reaction part of a hit request row (GM and attacker)."""
-        reaction = reaction or {}
-        if not reaction.get("acerto"):
-            return ""
-        text = ""                                   # (the ACERTO line itself comes before the DANO)
-        state = reaction.get("estado")
-        if state == "AGUARDANDO" and reaction.get("quem") == "JOGADOR":
-            text += (f"<br><span style='color:#ffd54a'>⏳ waiting for {html.escape(target_name)}'s reaction"
-                     "</span>")
-        elif state == "AGUARDANDO":
-            text += (f"<br><span style='color:#ffd54a'>⚔ you react for {html.escape(target_name)}: pick it below,"
-                     " then ACCEPT</span>")
-        elif state == "FEITA":
-            text += f"<br><span style='color:#7fd8a8'>{html.escape(str(reaction.get('texto') or ''))}</span>"
-        elif state == "SEM" and reaction.get("motivo"):
-            text += f"<br><span style='color:#91a99b'>no reaction: {html.escape(str(reaction['motivo']))}</span>"
-        return text
+        parts = battle_gm.reaction_parts(reaction, target_name)
+        return "" if parts is None else "<br>" + _battle_parts_html([parts])
 
     def _gm_reaction_picker(self, request, state):
         """GM: the reaction of an NPC that was hit (+ its strike back)."""
-        target = next((pin for pin in state.get("pins") or [] if pin["id"] == request["target_pin_id"]), {})
+        spec = battle_gm.reaction_picker(request, state)
         holder = QWidget()
         stack = QVBoxLayout(holder)
         stack.setContentsMargins(0, 0, 0, 0)
@@ -8375,19 +8274,14 @@ class MainWindow(QMainWindow):
         row.setSpacing(4)
         stack.addWidget(line)
         # 10.20.2: an ally with a ficha: its reaction perks (Pele de Aço = a reaction of its own).
-        perks = list(request.get("reaction_perks") or [])
-        steel = next((perk for perk in perks if perk["key"] == "bsh_resistencia"), None)
         ticks = []
-        if any(perk["key"] != "bsh_resistencia" for perk in perks):
+        if spec["perks"]:
             ticks_line = QWidget()
             ticks_row = QHBoxLayout(ticks_line)
             ticks_row.setContentsMargins(0, 0, 0, 0)
-            for perk in perks:
-                if perk["key"] == "bsh_resistencia":
-                    continue
-                check = QCheckBox(("⚡ " if perk["key"] == "neu_instintiva" else "🧮 ") + perk["name"])
-                check.setToolTip("ESQUIVA / BLOQUEIO works without rolling (1x per battle)"
-                                 if perk["key"] == "neu_instintiva" else "+3 on this reaction (1x per battle)")
+            for perk in spec["perks"]:
+                check = QCheckBox(perk["label"])
+                check.setToolTip(perk["tip"])
                 check.perk_key = perk["key"]
                 ticks_row.addWidget(check)
                 ticks.append(check)
@@ -8397,51 +8291,35 @@ class MainWindow(QMainWindow):
         label.setObjectName("muted")
         row.addWidget(label)
         choice = QComboBox()
-        for key, text in (("NENHUMA", "none"), ("ESQUIVA", "💨 ESQUIVA"), ("BLOQUEIO", "🛡 BLOQUEIO"),
-                          ("CONTRA", "🔁 CONTRA-ATAQUE")):
-            choice.addItem(text, key)
-        if steel:
-            choice.addItem(f"🛡 {steel['name'].upper()} (½ damage, no roll)", "PELE")
+        for option in spec["options"]:
+            choice.addItem(option["label"], option["key"])
         row.addWidget(choice, 1)
         dice = QComboBox()
-        for name in target.get("custom_dice") or []:
+        for name in spec["dice"]:
             dice.addItem(name, name)
-        dice.setToolTip("The attack it strikes back with")
+        dice.setToolTip(spec["dice_tip"])
         amount = QSpinBox()
         amount.setRange(0, 9999)
-        amount.setSuffix(" back")
-        amount.setToolTip("Damage of its strike back (it has no ficha)")
+        amount.setSuffix(spec["amount_suffix"])
+        amount.setToolTip(spec["amount_tip"])
         row.addWidget(dice)
         row.addWidget(amount)
-        has_dice = bool(target.get("custom_dice"))
 
         def changed(_index=0):
             counter = choice.currentData() == "CONTRA"
-            dice.setVisible(counter and has_dice)
-            amount.setVisible(counter and not target.get("sheet_id"))
+            dice.setVisible(counter and bool(spec["dice"]))
+            amount.setVisible(counter and spec["shows_amount"])
+            enabled = spec["perk_enabled"].get(choice.currentData()) or []
             for check in ticks:
-                check.setEnabled(choice.currentData() in ("ESQUIVA", "BLOQUEIO")
-                                 or (choice.currentData() == "CONTRA" and check.perk_key != "neu_instintiva"))
+                check.setEnabled(check.perk_key in enabled)
 
         choice.currentIndexChanged.connect(changed)
         changed()
 
         def values():
-            picked = choice.currentData()
-            if picked == "NENHUMA":
-                return {}
-            if picked == "PELE":
-                return {"reaction": "BLOQUEIO", "perks": ["bsh_resistencia"]}
-            out = {"reaction": picked}
-            used = [check.perk_key for check in ticks if check.isChecked() and check.isEnabled()]
-            if used:
-                out["perks"] = used
-            if picked == "CONTRA":
-                if has_dice:
-                    out["counter_key"] = dice.currentData()
-                elif not target.get("sheet_id"):
-                    out["counter_amount"] = amount.value()
-            return out
+            return battle_gm.picker_values(spec, choice.currentData(), dice=dice.currentData(),
+                                           amount=amount.value(),
+                                           perks=[check.perk_key for check in ticks if check.isChecked()])
 
         return {"widget": holder, "values": values}
 
@@ -8645,23 +8523,21 @@ class MainWindow(QMainWindow):
             return
         self._npc_list_signature = signature
         self._clear_layout(self.battle_cmd_attack_layout)
-        attacks = pin.get("npc_attacks") or []
+        attacks = battle_gm.npc_attack_rows(pin, live)
         if not attacks:
-            empty = QLabel("No attacks yet: + NEW ATTACK (e.g. Garra, ACERTO 1d20+3, DANO 2d6).")
+            empty = QLabel(battle_gm.NPC_ATTACKS_EMPTY)
             empty.setObjectName("muted")
             empty.setWordWrap(True)
             self.battle_cmd_attack_layout.addWidget(empty)
-        for index, attack in enumerate(attacks):
-            shape = attack.get("ataque")
-            text = f"{attack['nome']}{'  ⌖' if shape else ''}   🎯 {attack['acerto']} → 💥 {attack['dano']}"
-            button = QPushButton(text)
+        for attack in attacks:
+            index = attack["index"]
+            button = QPushButton(attack["text"])
             button.setCheckable(True)
             button.setChecked(bool(self._npc_aim and self._npc_aim["pin"] == pin["id"]
                                    and self._npc_aim["index"] == index))
-            button.setEnabled(live)
-            tip = {"poder": "PODER", "arma": "ARMA"}.get(attack.get("categoria"), "FÍSICO")
-            tip += " · " + (attack_text(shape) if shape else "single target: click someone")
-            button.setToolTip(tip + "\nRight-click: edit / delete" + ("" if live else "\n(attacks are for a live battle)"))
+            button.setEnabled(attack["enabled"])
+            button.setToolTip(attack["tip"] + "\nRight-click: edit / delete"
+                              + ("" if live else "\n(attacks are for a live battle)"))
             button.setStyleSheet("QPushButton { text-align: left; padding: 5px 8px; }")
             button.clicked.connect(lambda _c=False, pid=pin["id"], i=index: self._npc_aim_toggle(pid, i))
             button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -8743,22 +8619,14 @@ class MainWindow(QMainWindow):
         pin_id = aim["pin"]
 
         def done(result):
-            what = f"⚔ {result['label']}"
-            if result.get("acerto") is not None:
-                what += f": ACERTO {result['acerto']}"
-            if result.get("total") is not None:
-                what += f", {result['total']} damage"
-            if result.get("targets"):
-                what += " → " + ", ".join(result["targets"])
-            self.app_status_bar.showMessage(what + (" // waiting for the reaction (an ally's: pick it in REQUESTS & REACTIONS), then the damage is rolled"
-                                                    if result.get("waiting") else ""), 10000)
+            self.app_status_bar.showMessage(battle_gm.npc_attack_message(result), 10000)
             self.load_session_state(quiet=True)
             self._post_battle_events()
 
-        self._run(lambda: self.battle.npc_attack(
-            pin_id, target_id, attack["nome"], attack["acerto"], attack["dano"], actor,
-            aim=(x, y) if shape else None, ataque=shape, categoria=attack.get("categoria", "fisico"),
-            condicao=attack.get("condicao")),
+        # (the saved attack is read again with the roll: one changed meanwhile is refused)
+        index = aim["index"]
+        self._run(lambda: self.battle.fire_npc_attack(
+            pin_id, index, attack["nome"], target_id, (x, y) if shape else None, actor),
             done, "NPC ATTACK")
 
     def _npc_attack_menu(self, index, button):
@@ -8768,11 +8636,14 @@ class MainWindow(QMainWindow):
         menu.addAction("Delete", lambda: self._delete_npc_attack(index))
         _exec_menu(menu, button.mapToGlobal(button.rect().bottomLeft()))
 
-    def _save_npc_attacks(self, pin_id, attacks, label="SAVING ATTACKS"):
+    def _save_npc_attack(self, pin_id, index, entry, expected_name=None, copy=False, label="SAVING ATTACKS"):
+        """One attack of the pin, read and written by the server in one go (see edit_npc_attack)."""
         actor = int(self.user["id"])
         self._npc_list_signature = None
-        self._run(lambda: self.battle.set_npc_attacks(pin_id, attacks, actor),
-                  lambda _result: self.load_session_state(quiet=True), label)
+        self._run(lambda: self.battle.edit_npc_attack(pin_id, index, entry, actor, expected_name=expected_name,
+                                                      copy=copy),
+                  lambda _result: self.load_session_state(quiet=True), label,
+                  on_error=lambda: self.load_session_state(quiet=True))
 
     def _delete_npc_attack(self, index):
         pin = self._npc_pin()
@@ -8780,9 +8651,9 @@ class MainWindow(QMainWindow):
             return
         attacks = list(pin.get("npc_attacks") or [])
         if index < len(attacks):
-            del attacks[index]
             self._npc_cancel_aim()
-            self._save_npc_attacks(pin["id"], attacks, "DELETING ATTACK")
+            self._save_npc_attack(pin["id"], index, None, expected_name=attacks[index]["nome"],
+                                  label="DELETING ATTACK")
 
     def _edit_npc_attack(self, index, copy=False):
         """Dialog: one saved attack of the selected pin (new when ``index``
@@ -8792,30 +8663,32 @@ class MainWindow(QMainWindow):
             return
         attacks = list(pin.get("npc_attacks") or [])
         current = dict(attacks[index]) if index is not None and index < len(attacks) else {}
+        stored_name = current.get("nome")                  # (checked again by the server on SAVE)
         if copy:
-            current["nome"] = (current.get("nome") or "Ataque")[:26] + " (2)"
+            current["nome"] = battle_gm.duplicate_name(current.get("nome"))
+        fields = battle_gm.npc_attack_form()
         dialog = QDialog(self)
         dialog.setWindowTitle(f"Attack // {pin['name']}")
         form = QFormLayout(dialog)
         name = QLineEdit(current.get("nome", ""))
-        name.setMaxLength(30)
-        name.setPlaceholderText("Garra, Tiro, Bola de fogo...")
+        name.setMaxLength(fields["name"]["max"])
+        name.setPlaceholderText(fields["name"]["placeholder"])
         acerto = QLineEdit(current.get("acerto", ""))
-        acerto.setPlaceholderText("1d20+3 (blank = 1d20)")
-        acerto.setToolTip("To hit: the target reacts against it")
+        acerto.setPlaceholderText(fields["acerto"]["placeholder"])
+        acerto.setToolTip(fields["acerto"]["tip"])
         dano = QLineEdit(current.get("dano", ""))
-        dano.setPlaceholderText("2d6+1 (negative heals)")
+        dano.setPlaceholderText(fields["dano"]["placeholder"])
         kind = QComboBox()
-        for key, text in (("fisico", "FÍSICO"), ("arma", "ARMA"), ("poder", "PODER")):
-            kind.addItem(text, key)
-        kind.setCurrentIndex(max(0, kind.findData(current.get("categoria", "fisico"))))
-        kind.setToolTip("Which RESISTÊNCIA / research applies against it")
+        for choice in fields["categoria"]["choices"]:
+            kind.addItem(choice["label"], choice["key"])
+        kind.setCurrentIndex(max(0, kind.findData(current.get("categoria", fields["categoria"]["default"]))))
+        kind.setToolTip(fields["categoria"]["tip"])
         shape_state = {"spec": current.get("ataque")}
         shape_button = QPushButton("")
 
         def show_shape():
             spec = shape_state["spec"]
-            shape_button.setText(("⌖ " + attack_text(spec)) if spec else "single target (click someone) — change…")
+            shape_button.setText(("⌖ " + attack_text(spec)) if spec else fields["ataque"]["single"])
 
         def edit_shape():
             try:
@@ -8830,41 +8703,32 @@ class MainWindow(QMainWindow):
         shape_button.clicked.connect(edit_shape)
         show_shape()
         on_hit = QLineEdit(on_hit_text(current.get("condicao")))
-        on_hit.setPlaceholderText("ENVENENADO 2 (blank = none)")
-        on_hit.setToolTip("ON HIT: the condition it leaves on whoever it hits, and for how many rounds. "
-                          "Its origin is this pin.")
-        form.addRow("NAME", name)
-        form.addRow("ACERTO", acerto)
-        form.addRow("DANO", dano)
-        form.addRow("TYPE", kind)
-        form.addRow("SHAPE", shape_button)
-        form.addRow("ON HIT", on_hit)
+        on_hit.setPlaceholderText(fields["condicao"]["placeholder"])
+        on_hit.setToolTip(fields["condicao"]["tip"])
+        for key, widget in (("name", name), ("acerto", acerto), ("dano", dano), ("categoria", kind),
+                            ("ataque", shape_button), ("condicao", on_hit)):
+            form.addRow(fields[key]["label"], widget)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         form.addRow(buttons)
         if _exec_dialog(dialog) != QDialog.DialogCode.Accepted:
             return
-        entry = {"nome": name.text(), "acerto": acerto.text(), "dano": dano.text(),
-                 "categoria": kind.currentData()}
-        if shape_state["spec"]:
-            entry["ataque"] = shape_state["spec"]
-        if on_hit.text().strip():
-            entry["condicao"] = on_hit.text()
-        if index is None or copy:
-            attacks.append(entry)
-        else:
-            attacks[index] = entry
+        entry = battle_gm.npc_attack_entry(name.text(), acerto.text(), dano.text(), kind.currentData(),
+                                           shape_state["spec"], on_hit.text())
         self._npc_cancel_aim()
-        self._save_npc_attacks(pin["id"], attacks)
+        self._save_npc_attack(pin["id"], index, entry, expected_name=stored_name if index is not None else None,
+                              copy=copy)
 
     # ------------------------------------------------ condition types (GM)
     def _condition_types_dialog(self):
         """Editor for the GM's own conditions: what they do each turn, how
         long they last and how to shake them off."""
         actor = int(self.user["id"])
+        spec = battle_gm.condition_type_form()
+        fields = {field["key"]: field for field in spec["fields"]}
         dialog = QDialog(self)
-        dialog.setWindowTitle("Conditions")
+        dialog.setWindowTitle(spec["title"])
         dialog.resize(760, 520)
         outer = QHBoxLayout(dialog)
         left = QVBoxLayout()
@@ -8876,51 +8740,53 @@ class MainWindow(QMainWindow):
 
         right = QVBoxLayout()
         form = QFormLayout()
-        name = QLineEdit()
-        name.setMaxLength(24)
-        name.setPlaceholderText("SANGRANDO")
-        form.addRow("Name", name)
-        effect = QComboBox()
-        for label, value in (("Nothing (just a marker)", "NENHUM"), ("Damage each turn", "DANO"),
-                             ("Healing each turn", "CURA")):
-            effect.addItem(label, value)
-        form.addRow("Each turn", effect)
-        fixed = QSpinBox()
-        fixed.setRange(0, 999)
-        form.addRow("Fixed amount", fixed)
-        dice = QLineEdit()
-        dice.setPlaceholderText("1d4  (empty = no dice)")
-        form.addRow("Dice", dice)
-        mode = QComboBox()
-        mode.addItem("quantitativo (sum the dice)", "quantitativo")
-        mode.addItem("qualitativo (best die)", "qualitativo")
-        form.addRow("Dice mode", mode)
-        turns = QSpinBox()
-        turns.setRange(0, 99)
-        turns.setSpecialValueText("∞  until saved / removed")
-        turns.setSuffix(" turns")
-        turns.setToolTip("Counts the affected pin's own turns")
-        form.addRow("Lasts", turns)
-        save_on = QCheckBox("Can be shaken off with a save")
-        form.addRow("Save", save_on)
-        save_dice = QComboBox()
+        # (the fields, their ranges and labels: battle_gm.condition_type_form, as the phone shows them)
+        def text_field(key):
+            field, widget = fields[key], QLineEdit()
+            if field.get("max"):
+                widget.setMaxLength(field["max"])
+            if field.get("placeholder"):
+                widget.setPlaceholderText(field["placeholder"])
+            return widget
+
+        def choice_field(key):
+            widget = QComboBox()
+            for choice in fields[key]["choices"]:
+                widget.addItem(choice["label"], choice["key"])
+            return widget
+
+        def int_field(key):
+            field, widget = fields[key], QSpinBox()
+            widget.setRange(field["min"], field["max"])
+            widget.setValue(field["default"])
+            if field.get("zero_text"):
+                widget.setSpecialValueText(field["zero_text"])
+            if field.get("suffix"):
+                widget.setSuffix(field["suffix"])
+            if field.get("prefix"):
+                widget.setPrefix(field["prefix"])
+            return widget
+
+        name = text_field("name")
+        effect = choice_field("efeito")
+        fixed = int_field("fixo")
+        dice = text_field("dados")
+        mode = choice_field("modo")
+        turns = int_field("turnos")
+        save_on = QCheckBox(fields["save_on"]["text"])
+        save_dice = choice_field("save_dados")
         save_dice.setEditable(True)
-        for key in ATTRIBUTES:
-            save_dice.addItem(f"{ATTRIBUTE_LABELS[key]} (ficha)", key)
-        save_dice.addItem("1d20", "1d20")
-        save_dice.setToolTip("An attribute uses the pin's ficha dice; or type dice like 1d20+2")
-        form.addRow("Save roll", save_dice)
-        save_target = QSpinBox()
-        save_target.setRange(1, 999)
-        save_target.setValue(12)
-        save_target.setPrefix("≥ ")
-        form.addRow("Save needs", save_target)
-        save_auto = QCheckBox("Roll it by itself at the end of each of its turns")
-        save_auto.setToolTip("Off: the player presses SAVE on their turn (once per round)")
-        form.addRow("", save_auto)
-        notes = QLineEdit()
-        notes.setMaxLength(200)
-        form.addRow("Notes", notes)
+        save_target = int_field("save_cd")
+        save_auto = QCheckBox(fields["save_auto"]["text"])
+        notes = text_field("descricao")
+        widgets = {"name": name, "efeito": effect, "fixo": fixed, "dados": dice, "modo": mode, "turnos": turns,
+                   "save_on": save_on, "save_dados": save_dice, "save_cd": save_target, "save_auto": save_auto,
+                   "descricao": notes}
+        for field in spec["fields"]:
+            widget = widgets[field["key"]]
+            if field.get("tip"):
+                widget.setToolTip(field["tip"])
+            form.addRow(field["label"], widget)
         right.addLayout(form)
         summary = QLabel("")
         summary.setObjectName("muted")
@@ -8940,15 +8806,13 @@ class MainWindow(QMainWindow):
         editing = {"id": None, "types": []}
 
         def config():
-            save = None
-            if save_on.isChecked():
-                chosen = save_dice.currentData() if save_dice.currentText() == save_dice.itemText(
-                    save_dice.currentIndex()) else None
-                save = {"dados": chosen or save_dice.currentText().strip() or "1d20",
-                        "cd": save_target.value(), "auto": save_auto.isChecked()}
-            return {"efeito": effect.currentData(), "fixo": fixed.value(), "dados": dice.text().strip(),
-                    "modo": mode.currentData(), "turnos": turns.value() or None, "save": save,
-                    "descricao": notes.text().strip()}
+            chosen = save_dice.currentData() if save_dice.currentText() == save_dice.itemText(
+                save_dice.currentIndex()) else None
+            return battle_gm.condition_config({
+                "efeito": effect.currentData(), "fixo": fixed.value(), "dados": dice.text(),
+                "modo": mode.currentData(), "turnos": turns.value(), "save_on": save_on.isChecked(),
+                "save_dados": chosen or save_dice.currentText(), "save_cd": save_target.value(),
+                "save_auto": save_auto.isChecked(), "descricao": notes.text()})
 
         def preview(*_args):
             amount_on = effect.currentData() != "NENHUM"
@@ -8963,29 +8827,25 @@ class MainWindow(QMainWindow):
                 summary.setText(f"⚠ {exc}")
 
         def show(item):
-            item = item or {"id": None, "name": "", "config": clean_condition_config({})}
-            editing["id"] = item["id"]
-            cfg = item["config"]
-            name.setText(item["name"])
-            effect.setCurrentIndex(max(0, effect.findData(cfg["efeito"])))
-            fixed.setValue(int(cfg["fixo"]))
-            dice.setText(cfg["dados"])
-            mode.setCurrentIndex(max(0, mode.findData(cfg["modo"])))
-            turns.setValue(int(cfg["turnos"] or 0))
-            save = cfg.get("save")
-            save_on.setChecked(bool(save))
-            if save:
-                index = save_dice.findData(save["dados"])
+            editing["id"] = (item or {}).get("id")
+            values = battle_gm.condition_values(item)
+            name.setText(values["name"])
+            effect.setCurrentIndex(max(0, effect.findData(values["efeito"])))
+            fixed.setValue(values["fixo"])
+            dice.setText(values["dados"])
+            mode.setCurrentIndex(max(0, mode.findData(values["modo"])))
+            turns.setValue(values["turnos"])
+            save_on.setChecked(values["save_on"])
+            if values["save_on"]:
+                index = save_dice.findData(values["save_dados"])
                 if index >= 0:
                     save_dice.setCurrentIndex(index)
                 else:
-                    save_dice.setEditText(save["dados"])
-                save_target.setValue(int(save["cd"]))
-                save_auto.setChecked(bool(save.get("auto")))
-            else:
-                save_auto.setChecked(False)
-            notes.setText(cfg.get("descricao") or "")
-            delete_button.setEnabled(item["id"] is not None)
+                    save_dice.setEditText(values["save_dados"])
+                save_target.setValue(values["save_cd"])
+            save_auto.setChecked(values["save_auto"])
+            notes.setText(values["descricao"])
+            delete_button.setEnabled(editing["id"] is not None)
             preview()
 
         def load(select_id=None):
@@ -9051,16 +8911,7 @@ class MainWindow(QMainWindow):
         dialog = QDialog(self)
         dialog.setWindowTitle("New battle session")
         form = QFormLayout(dialog)
-        title = QLineEdit()
-        title.setPlaceholderText("Warehouse raid")
-        cols, rows = QSpinBox(), QSpinBox()
-        cols.setRange(4, 40)
-        cols.setValue(16)
-        rows.setRange(4, 30)
-        rows.setValue(10)
-        form.addRow("Name", title)
-        form.addRow("Map width (cells)", cols)
-        form.addRow("Map height (cells)", rows)
+        title, cols, rows = self._session_form_fields(form, battle_gm.session_form())
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
@@ -9077,6 +8928,20 @@ class MainWindow(QMainWindow):
 
         self._run(lambda: self.battle.create_session(*values), created, "CREATING SESSION")
 
+    @staticmethod
+    def _session_form_fields(form, spec):
+        """The name / width / height rows of the create and resize dialogs (battle_gm.session_form)."""
+        title = QLineEdit(spec["name"]["value"])
+        title.setPlaceholderText(spec["name"]["placeholder"])
+        cols, rows = QSpinBox(), QSpinBox()
+        for box, field in ((cols, spec["cols"]), (rows, spec["rows"])):
+            box.setRange(field["min"], field["max"])
+            box.setValue(field["value"])
+        form.addRow(spec["name"]["label"], title)
+        form.addRow(spec["cols"]["label"], cols)
+        form.addRow(spec["rows"]["label"], rows)
+        return title, cols, rows
+
     def _select_new_session(self, rows):
         self._show_session_list(rows)
         index = self.session_selector.findData(getattr(self, "_pending_session", None))
@@ -9091,15 +8956,7 @@ class MainWindow(QMainWindow):
         dialog = QDialog(self)
         dialog.setWindowTitle("Map size / name")
         form = QFormLayout(dialog)
-        title = QLineEdit(session["title"])
-        cols, rows = QSpinBox(), QSpinBox()
-        cols.setRange(4, 40)
-        cols.setValue(int(session["grid_cols"]))
-        rows.setRange(4, 30)
-        rows.setValue(int(session["grid_rows"]))
-        form.addRow("Name", title)
-        form.addRow("Map width (cells)", cols)
-        form.addRow("Map height (cells)", rows)
+        title, cols, rows = self._session_form_fields(form, battle_gm.session_form(session))
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
@@ -9135,46 +8992,42 @@ class MainWindow(QMainWindow):
                   lambda result: self._add_pin_dialog(session_id, *result), "LOADING PLAYERS")
 
     def _add_pin_dialog(self, session_id, users, sheets=()):
+        spec = battle_gm.add_pin_form(users, sheets)        # (kinds, players, fichas and ranges, as the phone)
+        labels = spec["labels"]
         dialog = QDialog(self)
         dialog.setWindowTitle("Add pin")
         form = QFormLayout(dialog)
         kind = QComboBox()
-        kind.addItems(["ENEMY", "PLAYER", "ALLY"])
+        kind.addItems(spec["kinds"])
         name = QLineEdit()
         player = QComboBox()
-        player.addItem("(not linked)", None)
-        users_by_discord = {}
-        for user in users:
-            user = _plain(user)
-            if user.get("active", True):
-                player.addItem(str(user.get("display_name") or user.get("username")), int(user["id"]))
-                if user.get("discord_id"):
-                    users_by_discord[str(user["discord_id"])] = int(user["id"])
+        player.addItem(labels["no_player"], None)
+        for user in spec["users"]:
+            player.addItem(user["name"], user["id"])
         sheet = QComboBox()
-        sheet.addItem("(no ficha)", None)
+        sheet.addItem(labels["no_sheet"], None)
         sheets_by_id = {}
-        for row in sheets or []:
-            sheets_by_id[int(row["id"])] = row
-            owner = f"  //  {row.get('owner_name')}" if row.get("owner_name") else ""
-            sheet.addItem(f"{row['name']}{owner}", int(row["id"]))
-        sheet.setToolTip("Discord ficha: HP = the ficha's VIDA, shared with !stats")
+        for row in spec["sheets"]:
+            sheets_by_id[row["id"]] = row
+            sheet.addItem(row["label"], row["id"])
+        sheet.setToolTip(labels["sheet_tip"])
         max_hp = QSpinBox()
-        max_hp.setRange(1, 9999)
-        max_hp.setValue(10)
+        max_hp.setRange(spec["max_hp"]["min"], spec["max_hp"]["max"])
+        max_hp.setValue(spec["max_hp"]["default"])
         preset = QSpinBox()
-        preset.setRange(0, 99)
-        preset.setSpecialValueText("ROLL d20")
-        hidden = QCheckBox("Hidden from players (reveal later)")
+        preset.setRange(spec["preset"]["min"], spec["preset"]["max"])
+        preset.setSpecialValueText(spec["preset"]["zero_text"])
+        hidden = QCheckBox(labels["hidden"])
         count = QSpinBox()
-        count.setRange(1, 12)
-        count.setToolTip("Add several copies at once, numbered (Thug 1, Thug 2...)")
+        count.setRange(spec["copies"]["min"], spec["copies"]["max"])
+        count.setToolTip(spec["copies"]["tip"])
 
         def kind_changed(value):
-            is_enemy = value == "ENEMY"
-            preset.setEnabled(is_enemy)
+            enables = spec["enables"].get(value) or {}
+            preset.setEnabled(bool(enables.get("preset")))
             hidden.setEnabled(True)
-            player.setEnabled(value == "PLAYER")
-            count.setEnabled(value != "PLAYER" and sheet.currentData() is None)
+            player.setEnabled(bool(enables.get("player")))
+            count.setEnabled(bool(enables.get("copies")) and sheet.currentData() is None)
 
         def player_changed(_index):
             if kind.currentText() == "PLAYER" and player.currentData() is not None and not name.text():
@@ -9183,27 +9036,25 @@ class MainWindow(QMainWindow):
         def sheet_changed(_index):
             chosen = sheets_by_id.get(sheet.currentData())
             max_hp.setEnabled(chosen is None)
-            count.setEnabled(chosen is None and kind.currentText() != "PLAYER")
+            count.setEnabled(chosen is None and bool((spec["enables"].get(kind.currentText()) or {}).get("copies")))
             if chosen is None:
                 return
-            data = chosen.get("data") or {}
-            max_hp.setValue(int(data.get("vida") or 10))
+            max_hp.setValue(chosen["vida"])
             if not name.text():
                 name.setText(chosen["name"])
-            owner_user = users_by_discord.get(str(chosen.get("owner_discord_id") or ""))
-            if owner_user is not None:
+            if chosen["owner_user_id"] is not None:
                 kind.setCurrentText("PLAYER")
-                player.setCurrentIndex(max(0, player.findData(owner_user)))
+                player.setCurrentIndex(max(0, player.findData(chosen["owner_user_id"])))
 
         kind.currentTextChanged.connect(kind_changed)
         player.currentIndexChanged.connect(player_changed)
         sheet.currentIndexChanged.connect(sheet_changed)
         kind_changed(kind.currentText())
-        for label, widget in (
-            ("Type", kind), ("Ficha", sheet), ("Name", name), ("Player account", player),
-            ("Max HP", max_hp), ("Enemy turn value", preset), ("How many", count), ("", hidden),
+        for key, widget in (
+            ("kind", kind), ("sheet", sheet), ("name", name), ("player", player),
+            ("max_hp", max_hp), ("preset", preset), ("copies", count), (None, hidden),
         ):
-            form.addRow(label, widget)
+            form.addRow(labels[key] if key else "", widget)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
@@ -9211,28 +9062,10 @@ class MainWindow(QMainWindow):
         if _exec_dialog(dialog) != QDialog.DialogCode.Accepted:
             return
         actor = int(self.user["id"])
-        base = name.text().strip() or kind.currentText().title()
-        sheet_id = sheet.currentData()
-        copies = count.value() if kind.currentText() != "PLAYER" and sheet_id is None else 1
-        values = dict(
-            kind=kind.currentText(), max_hp=max_hp.value(),
-            user_id=player.currentData() if kind.currentText() == "PLAYER" else None,
-            preset_initiative=(preset.value() or None) if kind.currentText() == "ENEMY" else None,
-            hidden=hidden.isChecked(), sheet_id=sheet_id,
-        )
-
-        def add_all():
-            return [
-                self.battle.add_pin(
-                    session_id, values["kind"], base if copies == 1 else f"{base} {number}", actor,
-                    max_hp=values["max_hp"], user_id=values["user_id"],
-                    preset_initiative=values["preset_initiative"], hidden=values["hidden"],
-                    sheet_id=values["sheet_id"],
-                )
-                for number in range(1, copies + 1)
-            ]
-
-        self._battle_call(add_all, "ADDING PIN")
+        values = {"kind": kind.currentText(), "name": name.text(), "user_id": player.currentData(),
+                  "sheet_id": sheet.currentData(), "max_hp": max_hp.value(), "preset_initiative": preset.value(),
+                  "hidden": hidden.isChecked(), "copies": count.value()}
+        self._battle_call(lambda: battle_gm.add_pins(self.battle, session_id, actor, values), "ADDING PIN")
 
     def start_battle(self):
         session_id = self._session_id()
@@ -9263,9 +9096,7 @@ class MainWindow(QMainWindow):
 
         def opened(result):
             session_id, created = result
-            self.app_status_bar.showMessage(
-                "MISSION BATTLE MAP READY // place pins, then START BATTLE" if created
-                else "THIS MISSION ALREADY HAS A BATTLE MAP // opened it", 8000)
+            self.app_status_bar.showMessage(battle_gm.mission_battle_message(created), 8000)
             self.nav.setCurrentRow(9)
             user_id = int(self.user["id"])
 

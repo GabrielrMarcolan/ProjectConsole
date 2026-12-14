@@ -108,6 +108,7 @@ def carry_penalty(mode, vigor):
     """Blocks the carrier loses per turn."""
     return max(0, CARRY_WEIGHT.get(mode, 4) - max(0, int(vigor or 0)))
 MAX_NPC_ATTACKS = 12
+ATTACK_CHANGED = "That attack changed on the PC. Reopen the pin."
 NPC_CATEGORIES = ("fisico", "arma", "poder")
 
 
@@ -3564,12 +3565,99 @@ class BattleService:
             self._touch(con, pin["session_id"])
         return cleaned
 
+    def _saved_npc_attack(self, pin, index, expected_name):
+        """(attacks, the one at ``index``): the pin's saved attacks as read now. An index out of range,
+        or another attack there than the one the GM saw (``expected_name``), is ATTACK_CHANGED."""
+        try:
+            attacks = clean_npc_attacks(pin.get("attacks_json"))
+        except ValueError:
+            attacks = []
+        if index is None:
+            return attacks, None
+        try:
+            index = int(index)
+        except (TypeError, ValueError):
+            raise ValueError(ATTACK_CHANGED) from None
+        if not 0 <= index < len(attacks):
+            raise ValueError(ATTACK_CHANGED)
+        if expected_name is not None and attacks[index]["nome"] != str(expected_name):
+            raise ValueError(ATTACK_CHANGED)
+        return attacks, attacks[index]
+
+    def edit_npc_attack(self, pin_id, index, entry, actor_id, expected_name=None, copy=False, keep_shape=False):
+        """GM: one saved attack of a pin, read and written in one transaction (the pin locked):
+        ``index`` None adds ``entry``; ``entry`` None deletes the one at ``index``; ``copy`` adds
+        ``entry`` as a new one. ``expected_name``: the attack the GM had open (another one there
+        now = ATTACK_CHANGED, nothing saved). ``keep_shape``: the stored shape (``ataque``) stays
+        (the phone can't edit shapes). Returns the saved attacks."""
+        if entry is None and index is None:
+            raise ValueError(ATTACK_CHANGED)
+        if entry is not None and not isinstance(entry, dict):
+            raise ValueError("The attack must be an object.")
+        with self.db.connect() as con:
+            self._admin(con, actor_id)
+            pin = self._locked_pin(con, pin_id)
+            attacks, current = self._saved_npc_attack(pin, index, expected_name)
+            attacks = list(attacks)
+            if entry is None:
+                del attacks[int(index)]
+            else:
+                entry = dict(entry)
+                if keep_shape:
+                    entry.pop("ataque", None)
+                    if current is not None and current.get("ataque"):
+                        entry["ataque"] = current["ataque"]
+                if index is None or copy:
+                    attacks.append(entry)
+                else:
+                    attacks[int(index)] = entry
+            cleaned = clean_npc_attacks(attacks)
+            for attack in cleaned:
+                check_on_hit(con, attack.get("condicao"), attack["nome"])
+            con.execute("UPDATE battle_pins SET attacks_json=?, updated_at=? WHERE id=?",
+                        (json.dumps(cleaned, ensure_ascii=False), _now(), int(pin["id"])))
+            self._touch(con, pin["session_id"])
+        return cleaned
+
+    def fire_npc_attack(self, pin_id, index, expected_name, target_pin_id, aim, actor_id):
+        """GM: roll the attack saved at ``index`` (named ``expected_name``) — read in the same
+        transaction as the roll, so one reordered on the PC meanwhile is ATTACK_CHANGED. A shape
+        is cast at ``aim`` (x, y); a single-target one hits ``target_pin_id``. As ``npc_attack``."""
+        with self.db.connect() as con:
+            self._admin(con, actor_id)
+            pin = self._locked_pin(con, pin_id)
+            _attacks, attack = self._saved_npc_attack(pin, index, expected_name)
+            if attack is None:
+                raise ValueError(ATTACK_CHANGED)
+            label, acerto, dano, categoria, shape, on_hit = self._npc_attack_args(
+                attack["nome"], attack["acerto"], attack["dano"], attack.get("ataque"),
+                attack.get("categoria", "fisico"), attack.get("condicao"))
+            if shape:
+                if aim is None:
+                    raise ValueError("Click where it goes on the map.")
+                return self._npc_shape_in(con, pin_id, label, acerto, dano, actor_id, aim, shape, categoria,
+                                          on_hit)
+            if target_pin_id is None:
+                raise ValueError("Pick someone else on this map as the target.")
+            return self._npc_single_in(con, pin_id, target_pin_id, label, acerto, dano, actor_id, categoria,
+                                       on_hit)
+
     def npc_attack(self, pin_id, target_pin_id, label, acerto, dano, actor_id, aim=None, ataque=None,
                    categoria="fisico", condicao=None):
         """GM: an attack by a pin without a ficha (or any pin): the GM types
         its ACERTO and DANO (formulas like 1d20+3 / 2d6+1, or numbers), or
         uses one it saved on the pin. With a shape (``ataque``) it is cast at
         the cell ``aim`` and hits everyone the shape hits."""
+        label, acerto, dano, categoria, shape, on_hit = self._npc_attack_args(label, acerto, dano, ataque,
+                                                                              categoria, condicao)
+        if shape:
+            return self._npc_shape_attack(pin_id, label, acerto, dano, actor_id, aim, shape, categoria, on_hit)
+        with self.db.connect() as con:
+            return self._npc_single_in(con, pin_id, target_pin_id, label, acerto, dano, actor_id, categoria, on_hit)
+
+    @staticmethod
+    def _npc_attack_args(label, acerto, dano, ataque, categoria, condicao):
+        """npc_attack's checks before anything is read: (label, acerto, dano, categoria, shape, on_hit)."""
         label = " ".join(str(label or "").split())[:30] or "Ataque"
         acerto = str(acerto or "").replace(" ", "") or DEFAULT_ACERTO
         dano = str(dano or "").replace(" ", "")
@@ -3578,37 +3666,38 @@ class BattleService:
             raise ValueError("Type the DANO (a number or a roll like 2d6+1).")
         shape = clean_attack(ataque) if isinstance(ataque, dict) else None
         on_hit = clean_on_hit(condicao)               # ENVENENADO 2: its origin is this pin
-        if shape:
-            return self._npc_shape_attack(pin_id, label, acerto, dano, actor_id, aim, shape, categoria, on_hit)
-        with self.db.connect() as con:
-            self._admin(con, actor_id)
-            viewer = self._viewer(con, actor_id)
-            pin = self._locked_pin(con, pin_id)
-            session = self._session(con, pin["session_id"])
-            if session["status"] != "BATTLE":
-                raise ValueError("Attacks are for a live battle.")
-            check_on_hit(con, on_hit, label)        # (a typo did nothing, silently)
-            self._spend_action(con, session, pin, True)
-            target = self._pin(con, target_pin_id)
-            if target["session_id"] != pin["session_id"] or target["id"] == pin["id"]:
-                raise ValueError("Pick someone else on this map as the target.")
-            rolar_expr(dano, "quantitativo", random.Random(0))                   # (checks the formula first)
-            hit_details, hit = rolar_expr(acerto, "quantitativo", self.rng)      # attack first...
-            acerto_roll = {"expr": acerto, "formula": acerto, "details": [str(d) for d in hit_details],
-                           "total": int(hit), "category": categoria, "bonus": 0}
-            spec = self._damage_spec(None, dano, "quantitativo")
-            roll_now = self._shared_roll(lambda: rolar_expr(dano, "quantitativo", self.rng))   # ...then damage
-            events = []
-            state = self._strike(con, session, pin, target, label, dano, "quantitativo", spec, roll_now,
-                                 acerto_roll, viewer["id"], events, categoria, condition=on_hit)
-            rolled = roll_now.rolled()
-            if not pin["hidden"]:
-                events.insert(0, f"{pin['name']} attacks {target['name']} with {label}"
-                              + (f": ACERTO {hit}, {_amount_text(rolled[1])}" if rolled
-                                 else " (damage after the reaction)"))
-            self._touch(con, session["id"], events)
-            return {"label": label, "acerto": int(hit), "total": int(rolled[1]) if rolled else None, "state": state,
-                    "waiting": state is None and rolled is None, "targets": [target["name"]]}
+        return label, acerto, dano, categoria, shape, on_hit
+
+    def _npc_single_in(self, con, pin_id, target_pin_id, label, acerto, dano, actor_id, categoria, on_hit):
+        """npc_attack on one target, inside the caller's transaction."""
+        self._admin(con, actor_id)
+        viewer = self._viewer(con, actor_id)
+        pin = self._locked_pin(con, pin_id)
+        session = self._session(con, pin["session_id"])
+        if session["status"] != "BATTLE":
+            raise ValueError("Attacks are for a live battle.")
+        check_on_hit(con, on_hit, label)        # (a typo did nothing, silently)
+        self._spend_action(con, session, pin, True)
+        target = self._pin(con, target_pin_id)
+        if target["session_id"] != pin["session_id"] or target["id"] == pin["id"]:
+            raise ValueError("Pick someone else on this map as the target.")
+        rolar_expr(dano, "quantitativo", random.Random(0))                   # (checks the formula first)
+        hit_details, hit = rolar_expr(acerto, "quantitativo", self.rng)      # attack first...
+        acerto_roll = {"expr": acerto, "formula": acerto, "details": [str(d) for d in hit_details],
+                       "total": int(hit), "category": categoria, "bonus": 0}
+        spec = self._damage_spec(None, dano, "quantitativo")
+        roll_now = self._shared_roll(lambda: rolar_expr(dano, "quantitativo", self.rng))   # ...then damage
+        events = []
+        state = self._strike(con, session, pin, target, label, dano, "quantitativo", spec, roll_now,
+                             acerto_roll, viewer["id"], events, categoria, condition=on_hit)
+        rolled = roll_now.rolled()
+        if not pin["hidden"]:
+            events.insert(0, f"{pin['name']} attacks {target['name']} with {label}"
+                          + (f": ACERTO {hit}, {_amount_text(rolled[1])}" if rolled
+                             else " (damage after the reaction)"))
+        self._touch(con, session["id"], events)
+        return {"label": label, "acerto": int(hit), "total": int(rolled[1]) if rolled else None, "state": state,
+                "waiting": state is None and rolled is None, "targets": [target["name"]]}
 
     def _npc_shape_attack(self, pin_id, label, acerto, dano, actor_id, aim, shape, categoria, on_hit=None):
         """An NPC attack with a shape: everyone it hits; who can react does,
@@ -3616,55 +3705,59 @@ class BattleService:
         if aim is None:
             raise ValueError("Click where it goes on the map.")
         with self.db.connect() as con:
-            self._admin(con, actor_id)
-            viewer = self._viewer(con, actor_id)
-            pin = self._locked_pin(con, pin_id)
-            session = self._session(con, pin["session_id"])
-            if session["status"] != "BATTLE":
-                raise ValueError("Attacks are for a live battle.")
-            check_on_hit(con, on_hit, label)        # (a typo did nothing, silently)
-            self._spend_action(con, session, pin, True)
-            board = self._board(con, session, True)
-            shot = resolve((int(pin["grid_x"]), int(pin["grid_y"])), shape, (int(aim[0]), int(aim[1])), board,
-                           caster=pin, ignore_range=True)
-            if not shot["ok"]:
-                raise ValueError(shot["error"])
-            targets = shot["hits"] if deals_damage_now(shape) else []
-            lasting = effect_cells(shot, board)
-            if not targets and not lasting:
-                raise ValueError("Nobody is hit there.")
-            events = []
-            if lasting:
-                self._place_effect(con, session, pin, viewer, True, label, dano, "quantitativo", shape, lasting,
-                                   events)
-            states, hit = {}, None
-            if targets:
-                rolar_expr(dano, "quantitativo", random.Random(0))
-                hit_details, hit = rolar_expr(acerto, "quantitativo", self.rng)          # one ACERTO, first
-                acerto_roll = {"expr": acerto, "formula": acerto, "details": [str(d) for d in hit_details],
-                               "total": int(hit), "category": categoria, "bonus": 0,
-                               "arco": shape.get("trajetoria") == "ARCO"}
-                spec = self._damage_spec(None, dano, "quantitativo", single=len(targets) == 1,
-                                         area=self._is_area(shape))
-                roll_now = self._shared_roll(lambda: rolar_expr(dano, "quantitativo", self.rng))
-                line = len(events)
-                for target in targets:
-                    states[target["name"]] = self._strike(con, session, pin, target, label, dano, "quantitativo",
-                                                          spec, roll_now, acerto_roll, viewer["id"], events,
-                                                          categoria, condition=on_hit)
-                rolled = roll_now.rolled()
-                if not pin["hidden"]:
-                    waits = any(state is None for state in states.values())
-                    events.insert(line, f"{pin['name']} uses {label} on {', '.join(t['name'] for t in targets)}"
-                                        + ("" if waits else f": ACERTO {hit}")
-                                        + (f", {_amount_text(rolled[1])}" if rolled else ""))
-            else:
-                rolled = None
-            self._touch(con, session["id"], events)
-            waiting = [name for name, state in states.items() if state is None]
-            return {"label": label, "acerto": int(hit) if hit is not None else None,
-                    "total": int(rolled[1]) if rolled else None, "state": None, "states": states,
-                    "waiting": bool(waiting), "targets": [t["name"] for t in targets], "placed": bool(lasting)}
+            return self._npc_shape_in(con, pin_id, label, acerto, dano, actor_id, aim, shape, categoria, on_hit)
+
+    def _npc_shape_in(self, con, pin_id, label, acerto, dano, actor_id, aim, shape, categoria, on_hit):
+        """_npc_shape_attack inside the caller's transaction."""
+        self._admin(con, actor_id)
+        viewer = self._viewer(con, actor_id)
+        pin = self._locked_pin(con, pin_id)
+        session = self._session(con, pin["session_id"])
+        if session["status"] != "BATTLE":
+            raise ValueError("Attacks are for a live battle.")
+        check_on_hit(con, on_hit, label)        # (a typo did nothing, silently)
+        self._spend_action(con, session, pin, True)
+        board = self._board(con, session, True)
+        shot = resolve((int(pin["grid_x"]), int(pin["grid_y"])), shape, (int(aim[0]), int(aim[1])), board,
+                       caster=pin, ignore_range=True)
+        if not shot["ok"]:
+            raise ValueError(shot["error"])
+        targets = shot["hits"] if deals_damage_now(shape) else []
+        lasting = effect_cells(shot, board)
+        if not targets and not lasting:
+            raise ValueError("Nobody is hit there.")
+        events = []
+        if lasting:
+            self._place_effect(con, session, pin, viewer, True, label, dano, "quantitativo", shape, lasting,
+                               events)
+        states, hit = {}, None
+        if targets:
+            rolar_expr(dano, "quantitativo", random.Random(0))
+            hit_details, hit = rolar_expr(acerto, "quantitativo", self.rng)          # one ACERTO, first
+            acerto_roll = {"expr": acerto, "formula": acerto, "details": [str(d) for d in hit_details],
+                           "total": int(hit), "category": categoria, "bonus": 0,
+                           "arco": shape.get("trajetoria") == "ARCO"}
+            spec = self._damage_spec(None, dano, "quantitativo", single=len(targets) == 1,
+                                     area=self._is_area(shape))
+            roll_now = self._shared_roll(lambda: rolar_expr(dano, "quantitativo", self.rng))
+            line = len(events)
+            for target in targets:
+                states[target["name"]] = self._strike(con, session, pin, target, label, dano, "quantitativo",
+                                                      spec, roll_now, acerto_roll, viewer["id"], events,
+                                                      categoria, condition=on_hit)
+            rolled = roll_now.rolled()
+            if not pin["hidden"]:
+                waits = any(state is None for state in states.values())
+                events.insert(line, f"{pin['name']} uses {label} on {', '.join(t['name'] for t in targets)}"
+                                    + ("" if waits else f": ACERTO {hit}")
+                                    + (f", {_amount_text(rolled[1])}" if rolled else ""))
+        else:
+            rolled = None
+        self._touch(con, session["id"], events)
+        waiting = [name for name, state in states.items() if state is None]
+        return {"label": label, "acerto": int(hit) if hit is not None else None,
+                "total": int(rolled[1]) if rolled else None, "state": None, "states": states,
+                "waiting": bool(waiting), "targets": [t["name"] for t in targets], "placed": bool(lasting)}
 
     def _place_effect(self, con, session, pin, viewer, admin, label, expr, modo, ability, cells, events):
         round_now = int(session.get("battle_round") or 0)
