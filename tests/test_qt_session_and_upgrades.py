@@ -189,14 +189,13 @@ class QtUpgradeTests(unittest.TestCase):
             send.assert_not_called()
             self.assertIn("owner of Docks", window.map_undo_button.text())
             calls = []
-            window.operations.list_plots = lambda *_a, **_k: [dict(plot, owner="ENEMY", custom_color=None)]
-            window.operations.set_owner = lambda *args: calls.append(("owner", args[1]))
-            window.operations.update_plot_boundary = lambda *args: calls.append(("boundary",))
-            window.operations.update_plot_details = lambda *args: calls.append(("details", args[1], args[2]))
+            # 11.0.20: the restore is one OperationService.restore_plot save (only what differs).
+            window.operations.restore_plot = lambda *args: calls.append(args)
             window.undo_map_change()
             operation, _success, _failure = auth.requests[-1]
             operation()
-            self.assertEqual(calls, [("owner", "LSH"), ("details", "Docks", "#AA1122")])
+            self.assertEqual(calls, [(7, {"name": "Docks", "custom_color": "#AA1122", "owner": "LSH",
+                                          "polygon": [[0.0, 0.0], [9.0, 0.0], [9.0, 9.0]]}, 1)])
             self.assertFalse(window.map_undo_button.isEnabled())
         finally:
             window.close()

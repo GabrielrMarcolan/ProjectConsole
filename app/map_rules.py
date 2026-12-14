@@ -21,6 +21,14 @@ MANUAL_RECON_REASONS = {
 
 COMPLETE_MISSION_REASON = "Mission completion is reserved for administrators/DMs."
 
+# A plot's fill per owner (the PC map's colours; the default custom colour is LSH's).
+OWNER_COLORS = {
+    "NEUTRAL": "#e6c45a",
+    "LSH": "#45db88",
+    "ENEMY": "#ed4245",
+    "GOVERNMENT": "#a678df",
+}
+
 # (name, code, fixed cost in BP, label suffix), in the PC's ACTION order.
 # The faction recons cost 1 BP for the whole attending group ("total").
 MAP_ACTIONS = (
@@ -62,21 +70,29 @@ def _log_error(error):
     log.warning("Discord capture post failed: %s", error)
 
 
-def announce_capture(plot_name, before, after, plot_id=None, on_error=None):
-    """Post a capture to the missions channel when LSH gained or lost the
-    plot (any other owner change stays secret: it would leak hidden
-    ownership). True when the post was queued. Never raises: failures go to
-    on_error (default: logged)."""
+def capture_announcement_applies(before, after):
+    """True when an owner change may go to Discord: LSH gained or lost the plot
+    (any other change stays secret: it would leak hidden ownership)."""
     before, after = str(before or "").upper(), str(after or "").upper()
-    if before == after or "LSH" not in (before, after):
+    return before != after and "LSH" in (before, after)
+
+
+def announce_capture(plot_name, before, after, plot_id=None, on_error=None, send=None):
+    """Post a capture to the missions channel when LSH gained or lost the
+    plot (capture_announcement_applies). True when the post was queued. Never
+    raises: failures go to on_error (default: logged). send = the poster
+    (default: discord_webhooks.send_capture; tests pass their own)."""
+    if not capture_announcement_applies(before, after):
         return False
+    after = str(after or "").upper()
     report = on_error or _log_error
     try:
-        try:
-            from .discord_webhooks import send_capture
-        except ImportError:
-            from discord_webhooks import send_capture
-        return bool(send_capture(plot_name, after == "LSH", on_error=report, plot_id=plot_id))
+        if send is None:
+            try:
+                from .discord_webhooks import send_capture as send
+            except ImportError:
+                from discord_webhooks import send_capture as send
+        return bool(send(plot_name, after == "LSH", on_error=report, plot_id=plot_id))
     except Exception as exc:  # noqa: BLE001  (a Discord problem never breaks the game)
         report(type(exc).__name__)
         return False

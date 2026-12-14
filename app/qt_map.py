@@ -18,17 +18,12 @@ from PySide6.QtWidgets import (
 )
 
 try:
+    from .map_rules import OWNER_COLORS  # (the logic layer's: phones get the same colours)
     from .operations import MAP_HEIGHT, MAP_WIDTH, point_in_polygon
 except ImportError:
+    from map_rules import OWNER_COLORS
     from operations import MAP_HEIGHT, MAP_WIDTH, point_in_polygon
 
-
-OWNER_COLORS = {
-    "NEUTRAL": "#e6c45a",
-    "LSH": "#45db88",
-    "ENEMY": "#ed4245",
-    "GOVERNMENT": "#a678df",
-}
 OWNER_TAGS = {
     "NEUTRAL": "NEUTRAL",
     "LSH": "LSH",

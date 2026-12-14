@@ -75,8 +75,8 @@ from datetime import datetime
 
 try:
     from .database import CLEARANCES, CREDIT_GRADES, DIVISIONS, DOC_TYPES, is_admin_role
-    from .operations import MAP_HEIGHT, MAP_WIDTH, MAX_ATTACHMENT_BYTES, REACTIONS, OperationService, OWNERS, SETTING_LABELS, setting_range
-    from .map_rules import MANUAL_RECON_REASONS, announce_capture, map_actions_for
+    from .operations import ENEMY_CATEGORIES, MAP_HEIGHT, MAP_WIDTH, MAX_ATTACHMENT_BYTES, REACTIONS, OperationService, OWNERS
+    from .map_rules import MANUAL_RECON_REASONS, announce_capture, capture_announcement_applies, map_actions_for
     from .template_samples import ALL_FIELDS_TEST_NAME, all_fields_test_template
     from .postgres_connection import (
         LIVE_HOST, default_connection_settings, load_app_preferences, save_app_preferences,
@@ -85,6 +85,8 @@ try:
     from .crt_sounds import CRTSounds
     from . import gm_forms
     from . import battle_gm
+    from . import audit
+    from . import campaign_gm
     from .research import TIER_LABELS, ResearchService
     from . import easter_eggs
     from .qt_icons import arsenal_icon, auto_icon, icon_for
@@ -125,8 +127,8 @@ try:
     )
 except ImportError:
     from database import CLEARANCES, CREDIT_GRADES, DIVISIONS, DOC_TYPES, is_admin_role
-    from operations import MAP_HEIGHT, MAP_WIDTH, MAX_ATTACHMENT_BYTES, REACTIONS, OperationService, OWNERS, SETTING_LABELS, setting_range
-    from map_rules import MANUAL_RECON_REASONS, announce_capture, map_actions_for
+    from operations import ENEMY_CATEGORIES, MAP_HEIGHT, MAP_WIDTH, MAX_ATTACHMENT_BYTES, REACTIONS, OperationService, OWNERS
+    from map_rules import MANUAL_RECON_REASONS, announce_capture, capture_announcement_applies, map_actions_for
     from template_samples import ALL_FIELDS_TEST_NAME, all_fields_test_template
     from postgres_connection import (
         LIVE_HOST, default_connection_settings, load_app_preferences, save_app_preferences,
@@ -135,6 +137,8 @@ except ImportError:
     from crt_sounds import CRTSounds
     import gm_forms
     import battle_gm
+    import audit
+    import campaign_gm
     from research import TIER_LABELS, ResearchService
     import easter_eggs
     from qt_icons import arsenal_icon, auto_icon, icon_for
@@ -4432,8 +4436,9 @@ class MainWindow(QMainWindow):
         return page
 
     def open_audit_log(self):
-        if not is_admin_role(self.user["role"]) and int(self.user["clearance"]) < 3:
-            QMessageBox.warning(self, "Access denied", "Audit log access requires clearance level 3.")
+        # Who may read it, the rows and their masking are audit's (shared with phones).
+        if not audit.can_view(self.user):
+            QMessageBox.warning(self, "Access denied", audit.ACCESS_DENIED)
             return
         dialog = QDialog(self)
         dialog.setWindowTitle("System audit log")
@@ -4443,62 +4448,15 @@ class MainWindow(QMainWindow):
         output.setReadOnly(True)
         layout.addWidget(output, 1)
         refresh = QPushButton("REFRESH")
+        viewer_id = int(self.user["id"])
         refresh.clicked.connect(lambda: self._run(
-            self._read_audit_log,
-            lambda rows: output.setPlainText(self._format_audit_log(rows)),
+            lambda: audit.read_log(self.db, viewer_id),
+            lambda rows: output.setPlainText(audit.format_log(rows)),
             "LOADING AUDIT LOG",
         ))
         layout.addWidget(refresh)
         refresh.click()
         _exec_dialog(dialog)
-
-    def _read_audit_log(self):
-        with self.db.connect() as con:
-            return con.execute(
-                """SELECT u.username, u.role, audit_log.actor_id, audit_log.action,
-                          audit_log.object_type, audit_log.object_id, audit_log.details,
-                          audit_log.created_at, d.clearance AS doc_clearance, d.division AS doc_division
-                   FROM audit_log
-                   LEFT JOIN users u ON u.id = audit_log.actor_id
-                   LEFT JOIN documents d ON audit_log.object_type = 'document' AND d.id = audit_log.object_id
-                   ORDER BY audit_log.id DESC
-                   LIMIT 100"""   # newest first: times from PCs in other zones sorted wrong as text
-            ).fetchall()
-
-    def _audit_document_visible(self, row):
-        if is_admin_role(self.user["role"]):
-            return True
-        entry = _plain(row)
-        if entry.get("doc_clearance") is None:
-            return False          # no longer exists (purged): can't tell, keep it hidden
-        return self.db.can_access_document(self.user, {
-            "clearance": entry["doc_clearance"], "division": entry.get("doc_division"), "deleted_at": None})
-
-    def _format_audit_log(self, rows):
-        lines = []
-        viewer_role = str(self.user["role"]).upper()
-        for row in rows:
-            role = str(row["role"] or "").upper()
-            details = str(row["details"] or "")
-            if role == "MOON" and viewer_role != "MOON":
-                actor = "CLASSIFIED"
-                details = details.replace("role=MOON", "role=CLASSIFIED")
-            else:
-                if viewer_role != "MOON":
-                    details = details.replace("role=MOON", "role=CLASSIFIED")
-                actor = row["username"] or ("SYSTEM" if row["role"] is None else "Unknown")
-            object_ref = ""
-            if row["object_type"] is not None:
-                object_ref = f" // {row['object_type']} #{row['object_id']}"
-            if row["object_type"] == "document" and not self._audit_document_visible(row):
-                # Its title and clearance were readable here by anyone with
-                # clearance 3, though READ won't even confirm such a document exists.
-                object_ref, details = " // document #—", "details classified (above your clearance or division)"
-            lines.append(
-                f"[{row['created_at']}] {actor}: {row['action']}{object_ref}"
-                + (f" // {details}" if details else "")
-            )
-        return "\n".join(lines) if lines else "No audit records found."
 
     def configure_webhooks(self):
         if not is_admin_role(self.user["role"]):
@@ -4593,10 +4551,6 @@ class MainWindow(QMainWindow):
         settings_page = QWidget()
         settings_form = QFormLayout(settings_page)
         settings_fields = {}
-        settings_labels = {
-            key: label for key, label in SETTING_LABELS.items()
-            if key not in ("auto_recon_cost", "manual_recon_cost")
-        }
         settings_page.setProperty("settingsFields", settings_fields)
         tabs.addTab(settings_page, "POINT / RELOCATION RULES")
 
@@ -4647,14 +4601,13 @@ class MainWindow(QMainWindow):
         layout.addLayout(bottom)
         save_settings.setEnabled(False)
 
-        def loaded_settings(values):
-            for key, label in settings_labels.items():
+        def loaded_settings(rows):
+            for row in rows:           # (campaign_gm.settings_form: the server's labels and limits)
                 field = QSpinBox()
-                # Same limits as the server (FV regen is on/off: 0 or 1).
-                field.setRange(*setting_range(key))
-                field.setValue(int(values.get(key, setting_range(key)[0])))
-                settings_fields[key] = field
-                settings_form.addRow(label, field)
+                field.setRange(int(row["min"]), int(row["max"]))
+                field.setValue(int(row["value"]))
+                settings_fields[row["key"]] = field
+                settings_form.addRow(row["label"], field)
             save_settings.setEnabled(True)
 
         def loaded_npcs(rows):
@@ -4664,7 +4617,7 @@ class MainWindow(QMainWindow):
             name, ok = QInputDialog.getText(dialog, "NPC points", "NPC name:")
             if not ok or not name.strip():
                 return
-            balance, ok = QInputDialog.getInt(dialog, "NPC points", "Base points:", 0, 0, 1000000)
+            balance, ok = QInputDialog.getInt(dialog, "NPC points", "Base points:", 0, 0, campaign_gm.NPC_POINTS_MAX)
             if not ok:
                 return
             self._run(
@@ -4680,7 +4633,8 @@ class MainWindow(QMainWindow):
                 return
             name = npc_table.item(row, 1).text()
             balance, ok = QInputDialog.getInt(
-                dialog, "NPC points", f"Base points for {name}:", int(npc_table.item(row, 2).text()), 0, 1000000
+                dialog, "NPC points", f"Base points for {name}:", int(npc_table.item(row, 2).text()), 0,
+                campaign_gm.NPC_POINTS_MAX,
             )
             if ok:
                 self._run(
@@ -4703,7 +4657,7 @@ class MainWindow(QMainWindow):
         save_npc.clicked.connect(save_npc_balance)
         refresh_placements.clicked.connect(load_placements)
         self._run(
-            lambda: (self.operations.settings(), self.operations.npc_point_balances()),
+            lambda: (campaign_gm.settings_form(self.operations), self.operations.npc_point_balances()),
             lambda result: (loaded_settings(result[0]), loaded_npcs(result[1])),
             "LOADING CAMPAIGN SETTINGS",
         )
@@ -4781,60 +4735,39 @@ class MainWindow(QMainWindow):
     def _populate_mission_bank(widget, state, rows):
         state["rows"] = [_plain(row) for row in rows]
         widget.clear()
-        for row in rows:
-            status = "ARCHIVED" if row.get("archived_at") else "AVAILABLE"
-            widget.addItem(
-                f"#{row['id']} // {status} // {row['danger']} // {row['title']}"
-            )
+        for row in state["rows"]:
+            widget.addItem(campaign_gm.bank_row_label(row))
 
     def edit_bank_mission(self, existing, on_saved):
+        # The fields, their choices and the stored enemies are campaign_gm's (shared with phones).
         dialog = QDialog(self)
         dialog.setWindowTitle("Edit mission bank entry" if existing else "Create mission bank entry")
         dialog.resize(760, 760)
         form = QFormLayout(dialog)
-        title = QLineEdit(str(existing.get("title", "")) if existing else "")
-        description = QPlainTextEdit(str(existing.get("description", "")) if existing else "")
-        threats = QPlainTextEdit(str(existing.get("threats", "")) if existing else "")
-        team = QLineEdit(str(existing.get("recommended_team", "")) if existing else "")
-        intel = QPlainTextEdit(str(existing.get("intel", "")) if existing else "")
-        rewards = QLineEdit(str(existing.get("rewards", "")) if existing else "")
-        inference = QPlainTextEdit(str(existing.get("inferential_report", "")) if existing else "")
-        danger = QComboBox()
-        danger.addItems(["LOW", "MEDIUM", "HIGH", "EXTREME"])
-        relocation = QComboBox()
-        relocation.addItems(["LOW", "MEDIUM", "HIGH", "EXTREME"])
-        if existing:
-            danger.setCurrentText(str(existing.get("danger", "LOW")))
-            relocation.setCurrentText(str(existing.get("relocation_risk", "LOW")))
-        image = QLineEdit(str(existing.get("image_url", "")) if existing else "")
-        thumbnail = QLineEdit(str(existing.get("thumbnail_url", "")) if existing else "")
+        widgets = {}
+        for field in campaign_gm.bank_form_fields(existing):
+            if field["kind"] == "choice":
+                widget = QComboBox()
+                widget.addItems(field["choices"])
+                widget.setCurrentText(field["value"])
+            elif field["kind"] == "text":
+                widget = QPlainTextEdit(field["value"])
+            else:
+                widget = QLineEdit(field["value"])
+            widgets[field["key"]] = widget
+            form.addRow(field["label"], widget)
         enemies = QListWidget()
-        enemy_state = {"rows": []}
 
         def populate_enemies(rows):
-            enemy_state["rows"] = [_plain(row) for row in rows]
             enemies.clear()
-            current_ids = set()
-            if existing:
-                try:
-                    current_ids = {int(item["id"]) for item in json.loads(existing.get("enemy_entries_json") or "[]")}
-                except (json.JSONDecodeError, TypeError, ValueError):
-                    current_ids = set()
-            for enemy in rows:
-                item = QListWidgetItem(f"{enemy['name']} // {enemy['category']}")
-                item.setData(Qt.ItemDataRole.UserRole, int(enemy["id"]))
+            for enemy in campaign_gm.bank_enemy_choices(existing, [_plain(row) for row in rows]):
+                item = QListWidgetItem(enemy["label"])
+                item.setData(Qt.ItemDataRole.UserRole, enemy["id"])
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                item.setCheckState(Qt.CheckState.Checked if int(enemy["id"]) in current_ids else Qt.CheckState.Unchecked)
+                item.setCheckState(Qt.CheckState.Checked if enemy["checked"] else Qt.CheckState.Unchecked)
                 enemies.addItem(item)
 
-        for label, widget in (
-            ("Title", title), ("Briefing", description), ("Danger", danger),
-            ("Threats", threats), ("Recommended team", team), ("Intel", intel),
-            ("Rewards", rewards), ("Relocation risk", relocation),
-            ("Inferential report", inference), ("Image URL", image),
-            ("Thumbnail URL", thumbnail), ("Enemy entries", enemies),
-        ):
-            form.addRow(label, widget)
+        form.addRow("Enemy entries", enemies)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
@@ -4852,24 +4785,20 @@ class MainWindow(QMainWindow):
         )
         if _exec_dialog(dialog) != QDialog.DialogCode.Accepted:
             return
-        enemy_ids = [
+        values = {
+            key: (widget.currentText() if isinstance(widget, QComboBox)
+                  else widget.toPlainText() if isinstance(widget, QPlainTextEdit) else widget.text())
+            for key, widget in widgets.items()
+        }
+        values["enemy_ids"] = [
             int(enemies.item(index).data(Qt.ItemDataRole.UserRole))
             for index in range(enemies.count())
             if enemies.item(index).checkState() == Qt.CheckState.Checked
         ]
-        values = (
-            title.text(), description.toPlainText(), danger.currentText(),
-            threats.toPlainText(), team.text(), intel.toPlainText(), rewards.text(),
-            int(self.user["id"]), relocation.currentText(), inference.toPlainText(),
-            enemy_ids, {}, 0, 0, 0, image.text(), thumbnail.text(),
-        )
-        if existing:
-            operation = lambda: self.operations.update_bank_mission(
-                int(existing["id"]), *values
-            )
-        else:
-            operation = lambda: self.operations.create_bank_mission(*values)
-        self._run(operation, lambda _result: on_saved(), "SAVING MISSION BANK ENTRY")
+        mission_id = int(existing["id"]) if existing else None
+        actor = int(self.user["id"])
+        self._run(lambda: self.operations.save_bank_mission(actor, mission_id, **values),
+                  lambda _result: on_saved(), "SAVING MISSION BANK ENTRY")
 
     def open_enemy_registry(self):
         if not is_admin_role(self.user["role"]):
@@ -4902,7 +4831,7 @@ class MainWindow(QMainWindow):
             name, ok = QInputDialog.getText(dialog, "Enemy register", "Name:", text=initial[0])
             if not ok:
                 return
-            category, ok = QInputDialog.getItem(dialog, "Enemy register", "Category:", ["ARMED", "VEHICLE", "SUPERHUMAN", "OTHER"], 0, False)
+            category, ok = QInputDialog.getItem(dialog, "Enemy register", "Category:", list(ENEMY_CATEGORIES), 0, False)
             if not ok:
                 return
             equipment, ok = QInputDialog.getText(dialog, "Enemy register", "Equipment:", text=initial[2])
@@ -11931,22 +11860,16 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Access denied", "Only administrators can start operations.")
             return
         self._run(
-            lambda: (
-                self.operations.operation_start_blocker(),
-                [_plain(row) for row in self.operations.list_users() if row["active"]],
-                [_plain(row) for row in self.operations.squads()],
-                [_plain(row) for row in self.operations.available_mission_bank()],
-                [_plain(row) for row in self.operations.npc_point_balances()],
-            ),
+            lambda: campaign_gm.start_operation_form(self.operations),
             self._show_start_operation,
             "LOADING USERS",
         )
 
-    def _show_start_operation(self, records):
-        blocker, users, squads, missions, npcs = records
-        if blocker:
+    def _show_start_operation(self, choices):
+        # The choices are campaign_gm.start_operation_form's (shared with phones).
+        if choices["blocker"]:
             # No mission = nothing to play: say so before the setup dialog.
-            QMessageBox.information(self, "Can't start an operation", blocker)
+            QMessageBox.information(self, "Can't start an operation", choices["blocker"])
             return
         dialog = QDialog(self)
         dialog.setWindowTitle("Start operation")
@@ -11955,35 +11878,29 @@ class MainWindow(QMainWindow):
         title = QLineEdit()
         form.addRow("Operation name", title)
         attendees = QListWidget()
-        for user in users:
-            item = QListWidgetItem(f"{user['display_name']} ({user['username']})")
-            item.setData(Qt.ItemDataRole.UserRole, int(user["id"]))
-            item.setCheckState(Qt.CheckState.Checked)
+        for user in choices["users"]:
+            item = QListWidgetItem(user["label"])
+            item.setData(Qt.ItemDataRole.UserRole, user["id"])
+            item.setCheckState(Qt.CheckState.Checked if user["checked"] else Qt.CheckState.Unchecked)
             attendees.addItem(item)
         form.addRow("Invited / present users", attendees)
         squad_list = QListWidget()
-        for squad in squads:
-            item = QListWidgetItem(f"{squad['name']} // {squad['member_count']} MEMBERS")
-            item.setData(Qt.ItemDataRole.UserRole, int(squad["id"]))
+        for squad in choices["squads"]:
+            item = QListWidgetItem(squad["label"])
+            item.setData(Qt.ItemDataRole.UserRole, squad["id"])
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(Qt.CheckState.Unchecked)
+            item.setCheckState(Qt.CheckState.Checked if squad["checked"] else Qt.CheckState.Unchecked)
             squad_list.addItem(item)
         form.addRow("Include squads", squad_list)
         leader = QComboBox()
-        leader.addItem("No named leader", ("none", None))
-        for user in users:
-            leader.addItem(f"PLAYER // {user['display_name']}", ("player", int(user["id"])))
-        for npc in npcs:
-            leader.addItem(f"NPC // {npc['name']}", ("npc", int(npc["id"])))
+        for choice in choices["leaders"]:
+            leader.addItem(choice["label"], (choice["kind"], choice["id"]))
         form.addRow("Operation leader", leader)
         auto_mission = QComboBox()
         manual_mission = QComboBox()
-        auto_mission.addItem("None", None)
-        manual_mission.addItem("None", None)
-        for mission in missions:
-            text = f"#{mission['id']} // {mission['danger']} // {mission['title']}"
-            auto_mission.addItem(text, int(mission["id"]))
-            manual_mission.addItem(text, int(mission["id"]))
+        for mission in choices["missions"]:
+            auto_mission.addItem(mission["label"], mission["id"])
+            manual_mission.addItem(mission["label"], mission["id"])
         form.addRow("Automatic mission", auto_mission)
         form.addRow("Manual mission", manual_mission)
         buttons = QDialogButtonBox(
@@ -12021,31 +11938,12 @@ class MainWindow(QMainWindow):
         self, title, user_ids, squad_ids, leader_kind, leader_value,
         automatic_mission, manual_mission,
     ):
-        operation_id = self.operations.start_operation(
-            title, user_ids, int(self.user["id"]),
-            squad_ids=squad_ids,
-            leader_id=leader_value if leader_kind == "player" else None,
-            leader_npc_id=leader_value if leader_kind == "npc" else None,
-            auto_mission_template_id=automatic_mission,
-            manual_mission_template_id=manual_mission,
-        )
-        active = self.operations.active_operation()
-        missions = self.operations.operation_briefing_missions(operation_id)
-        balances = self.operations.operation_economy_summary(operation_id)
-        try:
-            from .discord_webhooks import send_webhook
-        except ImportError:
-            from discord_webhooks import send_webhook
-        configured = send_webhook(
-            "operation_briefing",
-            {
-                "missions": missions,
-                **balances,
-                "operation_title": (active or {}).get("title") or title,
-            },
-            on_error=self.webhookError.emit,
-        )
-        return operation_id, configured
+        # Start + the briefing post are campaign_gm's (the phone service makes the same post).
+        started = campaign_gm.start_operation(self.operations, int(self.user["id"]), {
+            "title": title, "user_ids": user_ids, "squad_ids": squad_ids, "leader_kind": leader_kind,
+            "leader_id": leader_value, "auto_mission_id": automatic_mission, "manual_mission_id": manual_mission,
+        }, on_error=self.webhookError.emit)
+        return started["operation_id"], started["posted"]
 
     def _operation_started(self, result):
         _operation_id, webhook_configured = result
@@ -12150,23 +12048,9 @@ class MainWindow(QMainWindow):
         matches what the table sees; without one, a non-attendee's view.
         Returns (plots, viewer_name).
         """
-        if active is None:
-            active = self.operations.active_operation()
-        attendees = sorted(
-            (_plain(person) for person in (active or {}).get("attendees", [])),
-            key=lambda person: str(person.get("display_name", "")).casefold(),
-        )
-        if attendees:
-            viewer = attendees[0]
-            return (
-                self.operations.list_plots(include_unrevealed=False, viewer_id=int(viewer["id"])),
-                str(viewer.get("display_name") or viewer.get("username") or "player"),
-            )
-        return (
-            # A non-attendee viewer gets no operation intel, like such a player.
-            self.operations.list_plots(include_unrevealed=False, viewer_id=int(self.user["id"])),
-            "a player outside the operation",
-        )
+        # The viewer choice is campaign_gm.player_view's (the phone's VIEW AS PLAYER too).
+        view = campaign_gm.player_view(self.operations, int(self.user["id"]), active)
+        return view["plots"], view["viewer"]
 
     def _load_map_image(self, shown):
         """11.0.0 Phase 2 (worker thread): the map image is the database's.
@@ -12316,15 +12200,8 @@ class MainWindow(QMainWindow):
         plot = getattr(self, "_map_plots_by_id", {}).get(int(plot_id))
         if not plot:
             return
-        self._map_undo.append({
-            "plot_id": int(plot_id),
-            "label": label,
-            "name": plot.get("name"),
-            "color": plot.get("custom_color") or "",
-            "owner": None if plot.get("intervention_plot_id") is not None
-            else str(plot.get("owner") or "NEUTRAL").upper(),
-            "polygon": [tuple(point) for point in plot.get("polygon") or []],
-        })
+        self._map_undo.append({"plot_id": int(plot_id), "label": label,
+                               "snapshot": campaign_gm.plot_snapshot(plot)})
         del self._map_undo[:-20]
         self._update_undo_button()
 
@@ -12342,22 +12219,9 @@ class MainWindow(QMainWindow):
         self._update_undo_button()
         actor = int(self.user["id"])
 
-        def restore():
-            current = next(
-                (_plain(row) for row in self.operations.list_plots(True, actor)
-                 if int(row["id"]) == entry["plot_id"]), None,
-            )
-            if current is None:
-                raise ValueError("That plot no longer exists.")
-            if entry["owner"] and str(current.get("owner", "")).upper() != entry["owner"]:
-                self.operations.set_owner(entry["plot_id"], entry["owner"], actor)
-            if entry["polygon"] and [tuple(p) for p in current.get("polygon") or []] != entry["polygon"]:
-                self.operations.update_plot_boundary(entry["plot_id"], entry["polygon"], actor)
-            color = entry["color"] if entry["owner"] in (None, "LSH") else ""
-            self.operations.update_plot_details(entry["plot_id"], entry["name"], color, actor)
-
         self._run(
-            restore,
+            # Only what differs from the stored plot, in one save (OperationService.restore_plot).
+            lambda: self.operations.restore_plot(entry["plot_id"], entry["snapshot"], actor),
             lambda _result: (
                 self.app_status_bar.showMessage(f"UNDONE // {entry['label']}", 5000),
                 self.refresh_map(),
@@ -12688,42 +12552,40 @@ class MainWindow(QMainWindow):
             header.setEnabled(False)
             menu.addSeparator()
             actions = menu.addMenu("Operation action")
-            for index in range(self.map_action.count()):
-                code = self.map_action.itemData(index)
-                if code in ("recon_government", "recon_enemy"):
-                    continue
-                if code == "complete_mission" and not admin:
-                    continue
-                entry = actions.addAction(self.map_action.itemText(index))
-                if code == "manual_recon":
-                    recon = self._manual_recon_state(plot_id)
-                    if recon is not None and not recon.get("available"):
-                        entry.setEnabled(False)
-                        entry.setText(
-                            f"{self.map_action.itemText(index)}  ({MANUAL_RECON_REASONS.get(str(recon.get('reason')), recon.get('reason'))})"
-                        )
-                entry.triggered.connect(
-                    lambda _checked=False, i=index: self._map_action_from_menu(i)
-                )
-            if admin:
-                owner_menu = menu.addMenu("Set owner")
-                current = str(plot.get("owner", "NEUTRAL")).upper()
-                for owner in OWNERS:
-                    entry = owner_menu.addAction(owner)
+            # Which entries, their labels and greyed reasons are campaign_gm's (the
+            # phone's plot menu too); the combo holds the labels with today's costs.
+            indexes = {self.map_action.itemData(i): i for i in range(self.map_action.count())}
+            owner_menu = None
+            listed = [{"code": code, "label": self.map_action.itemText(i)} for code, i in indexes.items()]
+            for item in campaign_gm.plot_menu_entries(plot, admin, listed, self._manual_recon_state(plot_id)):
+                key, group = item["key"], item["group"]
+                if group == "Operation action":
+                    entry = actions.addAction(item["label"])
+                    entry.setEnabled(item["enabled"])
+                    entry.triggered.connect(
+                        lambda _checked=False, i=indexes[key.split(":", 1)[1]]: self._map_action_from_menu(i)
+                    )
+                elif group == "Set owner":
+                    owner_menu = owner_menu or menu.addMenu("Set owner")
+                    owner = key.split(":", 1)[1]
+                    entry = owner_menu.addAction(item["label"])
                     entry.setCheckable(True)
-                    entry.setChecked(owner == current)
+                    entry.setChecked(item["checked"])
                     entry.triggered.connect(
                         lambda _checked=False, value=owner: self._set_map_owner_to(plot_id, value)
                     )
-                if plot.get("mission"):
-                    menu.addAction("⚔ Battle map for this mission",
-                                   lambda: self.open_mission_battle(plot_id))
-                menu.addSeparator()
-                menu.addAction("Rename / color...", self.edit_map_plot)
-                menu.addAction("Edit boundary", self.edit_map_boundary)
-                menu.addAction("Manual neighbors...", self.edit_map_neighbors)
-                menu.addSeparator()
-                menu.addAction("Delete plot...", self.delete_map_plot)
+                elif key == "battle_map":
+                    menu.addAction(item["label"], lambda: self.open_mission_battle(plot_id))
+                elif key == "rename":
+                    menu.addSeparator()
+                    menu.addAction(item["label"], self.edit_map_plot)
+                elif key == "boundary":
+                    menu.addAction(item["label"], self.edit_map_boundary)
+                elif key == "neighbours":
+                    menu.addAction(item["label"], self.edit_map_neighbors)
+                elif key == "delete":
+                    menu.addSeparator()
+                    menu.addAction(item["label"], self.delete_map_plot)
         else:
             recon = menu.addMenu("Faction recon")
             for index in range(self.map_action.count()):
@@ -12754,7 +12616,7 @@ class MainWindow(QMainWindow):
         # A manual owner change is usually the GM fixing the map, not a
         # capture in play: only post it to Discord when asked to.
         announce = False
-        if before != str(owner).upper() and "LSH" in (before, str(owner).upper()):
+        if capture_announcement_applies(before, owner):
             from_discord = QMessageBox.question(
                 self, "Post to Discord?",
                 f"LSH {'gains' if str(owner).upper() == 'LSH' else 'loses'} {plot.get('name', 'this plot')}.\n\n"
@@ -12764,13 +12626,15 @@ class MainWindow(QMainWindow):
             )
             announce = from_discord == QMessageBox.StandardButton.Yes
 
-        def done(_result):
-            if announce:
-                self._announce_capture(plot.get("name"), before, owner, plot_id)
+        def done(result):
+            if (result or {}).get("announced"):
+                self.app_status_bar.showMessage("CAPTURE POSTED TO DISCORD", 4000)
             self.refresh_map()
 
+        actor = int(self.user["id"])
         self._run(
-            lambda: self.operations.set_owner(int(plot_id), owner, int(self.user["id"])),
+            lambda: campaign_gm.set_owner(self.operations, int(plot_id), owner, actor, announce=announce,
+                                          plot=dict(plot, id=int(plot_id)), on_error=self.webhookError.emit),
             done,
             f"SETTING OWNER {owner}",
         )
@@ -12902,7 +12766,7 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(dialog)
         state = {"color": str((plot or {}).get("custom_color") or ""), "rows": list(palette_rows)}
         lsh = bool(plot) and str(plot.get("owner", "")).upper() == "LSH"
-        default_color = OWNER_COLORS["LSH"]
+        default_color = OWNER_COLORS["LSH"]           # (map_rules': the phone's default too)
         name = None
         if plot:
             form = QFormLayout()
@@ -12920,10 +12784,7 @@ class MainWindow(QMainWindow):
             current_row.addWidget(reset)
             layout.addLayout(current_row)
             if not lsh:
-                note = QLabel(
-                    "Custom colors apply only while LSH holds a plot; this plot shows its "
-                    "faction color. You can still manage the palette below."
-                )
+                note = QLabel(campaign_gm.COLOR_ONLY_LSH)
                 note.setObjectName("muted")
                 note.setWordWrap(True)
                 layout.addWidget(note)
@@ -13096,10 +12957,10 @@ class MainWindow(QMainWindow):
         color_value = state["color"] if lsh else ""
         plot_id = int(plot["id"])
         self._remember_map_state(plot_id, f"rename/color of {plot.get('name', 'plot')}")
+        actor = int(self.user["id"])
         self._run(
-            lambda: self.operations.update_plot_details(
-                plot_id, new_name, color_value, int(self.user["id"]),
-            ),
+            # (the colour counts only while LSH holds the plot: campaign_gm's rule)
+            lambda: campaign_gm.save_plot_style(self.operations, plot_id, new_name, color_value, actor),
             lambda _result: self.refresh_map(),
             "UPDATING PLOT",
         )
@@ -13168,16 +13029,14 @@ class MainWindow(QMainWindow):
             layout.addWidget(buttons)
             if _exec_dialog(dialog) != QDialog.DialogCode.Accepted:
                 return
-            changes = [
-                (int(choices.item(index).data(Qt.ItemDataRole.UserRole)),
-                 choices.item(index).checkState() == Qt.CheckState.Checked)
+            chosen = [
+                int(choices.item(index).data(Qt.ItemDataRole.UserRole))
                 for index in range(choices.count())
+                if choices.item(index).checkState() == Qt.CheckState.Checked
             ]
+            actor = int(self.user["id"])
             self._run(
-                lambda: [
-                    self.operations.set_manual_adjacency(plot_id, other_id, int(self.user["id"]), linked)
-                    for other_id, linked in changes
-                ],
+                lambda: self.operations.set_neighbours(plot_id, chosen, actor),   # (one save)
                 lambda _result: self.app_status_bar.showMessage("NEIGHBORS SAVED", 3000),
                 "SAVING MANUAL NEIGHBORS",
             )
@@ -13197,27 +13056,22 @@ class MainWindow(QMainWindow):
             self._selected_npc_id(self.map_npc)
             if is_admin_role(self.user["role"]) else None
         )
+        user_id = int(self.user["id"])
         if (
             is_admin_role(self.user["role"]) and npc_id is None
             and action != "complete_mission"
-            and getattr(self, "_map_operation_active", False)
-            and int(self.user["id"]) not in getattr(self, "_map_attendee_ids", {int(self.user["id"])})
+            and campaign_gm.not_attending(getattr(self, "_map_operation_active", False),
+                                          getattr(self, "_map_attendee_ids", {user_id}), user_id)
         ):
-            QMessageBox.information(
-                self, "Choose who acts",
-                "You are not an attendee of this operation, so PLAYER BP can't pay for it.\n"
-                "Pick an NPC in the BP box next to ACTION to act for a faction.",
-            )
+            QMessageBox.information(self, campaign_gm.NEEDS_NPC_TITLE, campaign_gm.NEEDS_NPC_TEXT)
             self.map_npc.setFocus()
             if self.map_npc.count() > 1:
                 self.map_npc.showPopup()
             return
-        if action in ("recon_government", "recon_enemy"):
+        if action in campaign_gm.FACTION_RECONS:
             faction = "GOVERNMENT" if action == "recon_government" else "ENEMY"
-            operation = lambda: self.operations.faction_recon(
-                faction, int(self.user["id"]), npc_id=npc_id
-            )
-            self._run(operation, lambda result: self._action_complete(result), f"RECONNING {faction}")
+            operation = lambda: campaign_gm.run_gm_action(self.operations, user_id, None, action, npc_id=npc_id)
+            self._run(operation, lambda out: self._action_complete(out["result"]), f"RECONNING {faction}")
             return
         plot = self._selected_map_plot()
         if not plot:
@@ -13231,42 +13085,30 @@ class MainWindow(QMainWindow):
                 MANUAL_RECON_REASONS.get(str(recon.get("reason")), str(recon.get("reason"))) + ".",
             )
             return
-        if action == "manual_recon":
-            operation = lambda: self.operations.recon(
-                plot_id, int(self.user["id"]), manual=True, npc_id=npc_id
-            )
-        elif action == "complete_mission":
+        territory_name, success = None, True
+        if action == "complete_mission":
             if not is_admin_role(self.user["role"]):
                 QMessageBox.warning(self, "Access denied", "Only administrators can complete missions.")
                 return
             territory_name = self._ask_conquest_name(self, plot)
             if territory_name is None:
                 return
-            operation = lambda: self.operations.complete_mission(
-                plot_id, int(self.user["id"]), npc_id=npc_id, territory_name=territory_name
-            )
-        elif action in ("conquer", "defend"):
-            success = True
-            if action == "defend":
-                success = QMessageBox.question(
-                    self, "Defense result", "Did the defense succeed?"
-                ) == QMessageBox.StandardButton.Yes
-            operation = lambda: self.operations.perform_territory_action(
-                plot_id, int(self.user["id"]), action.upper(), success=success,
-                npc_id=npc_id,
-            )
-        else:
-            operation = lambda: self.operations.extract_plot(
-                plot_id, int(self.user["id"]), npc_id=npc_id
-            )
-        def completed(result):
-            # The conquest renames the plot after its mission: the hook posts the new
-            # name (the same call the phone service makes after its conquests).
-            if action == "conquer" and self.operations.announce_capture(
-                result, dict(plot, id=plot_id), int(self.user["id"]), on_error=self.webhookError.emit,
-            ):
+        elif action == "defend":
+            success = QMessageBox.question(
+                self, "Defense result", "Did the defense succeed?"
+            ) == QMessageBox.StandardButton.Yes
+        # After the prompts it is campaign_gm.run_gm_action (the phone's GM action too). The
+        # conquest renames the plot after its mission: the post carries the new name.
+        operation = lambda: campaign_gm.run_gm_action(
+            self.operations, user_id, plot_id, action, npc_id=npc_id, success=success,
+            territory_name=territory_name, announce=action == "conquer",
+            plot_before=dict(plot, id=plot_id), on_error=self.webhookError.emit,
+        )
+
+        def completed(out):
+            if out["announced"]:
                 self.app_status_bar.showMessage("CAPTURE POSTED TO DISCORD", 4000)
-            self._action_complete(result)
+            self._action_complete(out["result"])
 
         self._run(
             operation,
@@ -13280,13 +13122,12 @@ class MainWindow(QMainWindow):
         it. Pre-filled with the mission title (just OK); empty keeps the
         plot's current name. None = cancelled."""
         plot = plot or {}
-        title = str((plot.get("mission") or {}).get("title") or "").strip()
         current = str(plot.get("name") or "").strip()
         name, ok = QInputDialog.getText(
             parent, "Complete mission",
             "Name for this plot when LSH conquers it\n"
             f"(current name: {current or '-'}; leave empty to keep it):",
-            QLineEdit.EchoMode.Normal, title or current,
+            QLineEdit.EchoMode.Normal, campaign_gm.conquest_name_default(plot),
         )
         return name.strip() if ok else None
 

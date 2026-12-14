@@ -39,6 +39,17 @@ PNG_MAGIC = AVATAR_FORMATS[0][0]
 MAP_HEIGHT = 831
 OWNERS = ("NEUTRAL", "LSH", "ENEMY", "GOVERNMENT")
 RISKS = ("LOW", "MEDIUM", "HIGH", "EXTREME")
+ENEMY_CATEGORIES = ("ARMED", "VEHICLE", "SUPERHUMAN", "OTHER")   # the enemy register's categories
+NPC_POINTS_MAX = 1_000_000          # the PC NPC POINTS dialog's highest balance
+# Uniform answers for a map / bank target that is gone (the PC and the phone routes).
+PLOT_GONE = "That territory is no longer on the map."
+MISSION_GONE = "That mission is no longer in the bank."
+# The mission bank's fields (save_bank_mission): name -> value a new entry starts with.
+BANK_FIELDS = {
+    "title": "", "description": "", "danger": "LOW", "threats": "", "recommended_team": "", "intel": "",
+    "rewards": "", "relocation_risk": "LOW", "inferential_report": "", "image_url": "", "thumbnail_url": "",
+    "enemy_ids": (), "enemy_quantities": None,
+}
 SETTING_LABELS = {
     "auto_recon_cost": "Auto recon base-point cost (fixed at 0 BP)",
     "manual_recon_cost": "Manual recon base-point cost (fixed at 1 BP)",
@@ -1180,6 +1191,104 @@ class OperationService:
                         (first, second),
                     )
 
+    def set_neighbours(self, plot_id, neighbour_ids, actor_id):
+        """The GM's Manual neighbors dialog in one save: exactly ``neighbour_ids``
+        become the plot's manual neighbours (both directions); links to any other
+        plot are removed. Every id must be another plot on the map. Returns
+        {"added": [ids], "removed": [ids]}."""
+        plot_id = int(plot_id)
+        wanted = {int(value) for value in neighbour_ids}
+        if plot_id in wanted:
+            raise ValueError("A plot cannot be linked as its own neighbor.")
+        with self.db.connect() as con:
+            self._admin(con, actor_id)
+            lock = " FOR UPDATE" if getattr(self.db, "is_postgres", False) else ""
+            if not con.execute("SELECT id FROM map_plots WHERE id=?" + lock, (plot_id,)).fetchone():
+                raise ValueError(PLOT_GONE)
+            if wanted:
+                ids = sorted(wanted)
+                found = con.execute(
+                    f"SELECT COUNT(*) FROM map_plots WHERE id IN ({','.join('?' for _ in ids)})", ids,
+                ).fetchone()[0]
+                if int(found) != len(ids):
+                    raise ValueError("One of those plots no longer exists. Refresh the map.")
+            linked = con.execute(
+                "SELECT plot_id, adjacent_plot_id FROM operation_plot_adjacency WHERE plot_id=? OR adjacent_plot_id=?",
+                (plot_id, plot_id),
+            ).fetchall()
+            current = {int(row["adjacent_plot_id"]) if int(row["plot_id"]) == plot_id else int(row["plot_id"])
+                       for row in linked}
+            removed = sorted(current - wanted)
+            for other in removed:
+                con.execute(
+                    "DELETE FROM operation_plot_adjacency WHERE (plot_id=? AND adjacent_plot_id=?) "
+                    "OR (plot_id=? AND adjacent_plot_id=?)",
+                    (plot_id, other, other, plot_id),
+                )
+            mine = {int(row["adjacent_plot_id"]) for row in linked if int(row["plot_id"]) == plot_id}
+            theirs = {int(row["plot_id"]) for row in linked if int(row["adjacent_plot_id"]) == plot_id}
+            added = sorted(wanted - (mine & theirs))
+            for other in added:
+                for first, second in ((plot_id, other), (other, plot_id)):
+                    con.execute(
+                        "INSERT INTO operation_plot_adjacency(plot_id,adjacent_plot_id) VALUES(?,?) "
+                        "ON CONFLICT DO NOTHING", (first, second),
+                    )
+            return {"added": sorted(wanted - current), "removed": removed}
+
+    def restore_plot(self, plot_id, snapshot, actor_id):
+        """UNDO of a GM map edit: put back a plot_snapshot (campaign_gm) in one
+        save, changing only what differs from the stored plot: the owner (None
+        = an intervention plot: left alone), the boundary, the name and custom
+        colour (kept only when the plot ends up LSH's). Returns {"changed": [...]}."""
+        plot_id = int(plot_id)
+        snapshot = snapshot or {}
+        owner = snapshot.get("owner")
+        owner = str(owner).upper() if owner else None
+        if owner is not None and owner not in OWNERS:
+            raise ValueError("Unknown territory owner.")
+        polygon = normalize_polygon(snapshot["polygon"]) if snapshot.get("polygon") else None
+        name = str(snapshot.get("name") or "").strip()
+        if not name:
+            raise ValueError("Plot name is required.")
+        _check_length(name, 100, "A plot name")
+        color = str(snapshot.get("custom_color") or "").strip()
+        if color and not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
+            raise ValueError("Plot color must be a six-digit hex color (for example #FF69B4).")
+        changed = []
+        with self.db.connect() as con:
+            self._admin(con, actor_id)
+            lock = " FOR UPDATE" if getattr(self.db, "is_postgres", False) else ""
+            row = con.execute(
+                "SELECT name, owner, custom_color, polygon_json FROM map_plots WHERE id=?" + lock, (plot_id,),
+            ).fetchone()
+            if not row:
+                raise ValueError(PLOT_GONE)
+            stored_owner = str(row["owner"] or "NEUTRAL").upper()
+            stored_color = row["custom_color"] or ""
+            if owner is not None and owner != stored_owner:
+                con.execute("UPDATE map_plots SET owner=?, updated_at=? WHERE id=?", (owner, now_iso(), plot_id))
+                con.execute("DELETE FROM map_plot_intel WHERE plot_id=?", (plot_id,))
+                stored_owner = owner
+                if owner != "LSH":
+                    stored_color = ""           # (set_owner drops the colour of a non-LSH plot)
+                    con.execute("UPDATE map_plots SET custom_color=NULL WHERE id=?", (plot_id,))
+                changed.append("owner")
+            if polygon is not None and [tuple(p) for p in stored_polygon(row["polygon_json"])] != polygon:
+                con.execute("UPDATE map_plots SET polygon_json=?, updated_at=? WHERE id=?",
+                            (json.dumps(polygon), now_iso(), plot_id))
+                changed.append("boundary")
+            if stored_owner != "LSH":
+                color = ""
+            if name != row["name"] or color != stored_color:
+                if con.execute("SELECT id FROM map_plots WHERE LOWER(name)=LOWER(?) AND id<>?",
+                               (name, plot_id)).fetchone():
+                    raise ValueError(f'A plot named "{name}" already exists. Names are case-insensitive.')
+                con.execute("UPDATE map_plots SET name=?, custom_color=?, updated_at=? WHERE id=?",
+                            (name, color or None, now_iso(), plot_id))
+                changed.append("details")
+        return {"plot_id": plot_id, "changed": changed}
+
     def add_saved_color(self, name, color, actor_id):
         """Save (or re-colour) a named palette colour.
 
@@ -1255,7 +1364,7 @@ class OperationService:
         if not name:
             raise ValueError("Enemy name is required.")
         _check_length(name, 80, "An enemy name")
-        if category not in ("ARMED", "VEHICLE", "SUPERHUMAN", "OTHER"):
+        if category not in ENEMY_CATEGORIES:
             raise ValueError("Choose a valid enemy category.")
         with self.db.connect() as con:
             self._admin(con, actor_id)
@@ -1340,6 +1449,62 @@ class OperationService:
                  str(rewards).strip(), relocation_risk, str(inferential_report).strip(), enemy_json, *counts,
                  str(image_url or "").strip(), str(thumbnail_url or "").strip(), int(mission_id)))
             if not cur.fetchone(): raise ValueError("Mission template not found.")
+            return int(mission_id)
+
+    def save_bank_mission(self, actor_id, mission_id=None, **fields):
+        """Create (mission_id None) or edit a mission bank entry by field name
+        (BANK_FIELDS). Editing: a field not sent keeps the stored value, read in
+        the same save; the enemy entries are re-read from the register only
+        when enemy_ids is sent. Same checks as create/update_bank_mission."""
+        unknown = set(fields) - set(BANK_FIELDS)
+        if unknown:
+            raise ValueError("Unknown mission field: " + ", ".join(sorted(unknown)) + ".")
+        with self.db.connect() as con:
+            self._admin(con, actor_id)
+            stored = None
+            if mission_id is not None:
+                lock = " FOR UPDATE" if getattr(self.db, "is_postgres", False) else ""
+                stored = con.execute("SELECT * FROM operation_mission_bank WHERE id=?" + lock,
+                                     (int(mission_id),)).fetchone()
+                if not stored:
+                    raise ValueError(MISSION_GONE)
+            values = {}
+            for key, default in BANK_FIELDS.items():
+                if key in fields:
+                    values[key] = fields[key]
+                elif stored is not None and key not in ("enemy_ids", "enemy_quantities"):
+                    values[key] = stored[key] if stored[key] is not None else default
+                else:
+                    values[key] = default
+            title, description = str(values["title"]).strip(), str(values["description"]).strip()
+            danger, relocation_risk = str(values["danger"]).upper(), str(values["relocation_risk"]).upper()
+            if not title or not description or danger not in RISKS or relocation_risk not in RISKS:
+                raise ValueError("Mission title, briefing, danger, and relocation risk are required.")
+            parse_economy_rewards(values["rewards"])
+            if stored is not None and "enemy_ids" not in fields:
+                enemy_json = stored["enemy_entries_json"] or "[]"
+            else:
+                enemy_json = self._enemy_snapshot(con, values["enemy_ids"], values["enemy_quantities"])
+            row = (title, description, danger, str(values["threats"]).strip(),
+                   str(values["recommended_team"]).strip(), str(values["intel"]).strip(),
+                   str(values["rewards"]).strip(), relocation_risk, str(values["inferential_report"]).strip(),
+                   enemy_json, 0, 0, 0,  # (recon quantities live in the selected register entries)
+                   str(values["image_url"] or "").strip(), str(values["thumbnail_url"] or "").strip())
+            if stored is None:
+                cursor = con.execute(
+                    """INSERT INTO operation_mission_bank
+                       (title,description,danger,threats,recommended_team,intel,rewards,
+                        relocation_risk,inferential_report,enemy_entries_json,
+                        recon_vehicle_count,recon_armed_count,recon_superhuman_count,image_url,thumbnail_url,
+                        created_by,created_at)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
+                    (*row, actor_id, now_iso()),
+                )
+                return int(cursor.fetchone()[0])
+            con.execute("""UPDATE operation_mission_bank SET title=?,description=?,danger=?,threats=?,
+                recommended_team=?,intel=?,rewards=?,relocation_risk=?,inferential_report=?,enemy_entries_json=?,
+                recon_vehicle_count=?,recon_armed_count=?,recon_superhuman_count=?,image_url=?,thumbnail_url=?
+                WHERE id=?""", (*row, int(mission_id)))
             return int(mission_id)
 
     def mission_bank(self):
@@ -3102,6 +3267,8 @@ class OperationService:
             raise ValueError("NPC name is required.")
         if balance < 0:
             raise ValueError("NPC base-point balance cannot be negative.")
+        if balance > NPC_POINTS_MAX:
+            raise ValueError("NPC base-point balance cannot be more than 1,000,000.")
         with self.db.connect() as con:
             self._admin(con, actor_id)
             con.execute(
@@ -3282,7 +3449,7 @@ class OperationService:
             settings = self._settings(con)
         return map_actions_for(bool(user and user["active"] and is_admin_role(user["role"])), settings)
 
-    def announce_capture(self, result, plot_before, actor_id=None, on_error=None):
+    def announce_capture(self, result, plot_before, actor_id=None, on_error=None, send=None):
         """After a CONQUER: post the capture to Discord when LSH gained the
         plot (the PC's rule; result = perform_territory_action's answer,
         plot_before = the plot as the actor saw it). The post uses the plot's
@@ -3294,7 +3461,7 @@ class OperationService:
         return _post_capture(
             result.get("name") or plot_before.get("name"),
             plot_before.get("actual_owner") or plot_before.get("owner"), "LSH",
-            result.get("plot_id") or plot_before.get("id"), on_error=on_error,
+            result.get("plot_id") or plot_before.get("id"), on_error=on_error, send=send,
         )
 
     def manual_recon_availability(self, user_id, plot_id=None):

@@ -410,7 +410,9 @@ class QtAppTests(unittest.TestCase):
                 "details": "role=MOON",
                 "created_at": "2025-01-01",
             }
-            output = window._format_audit_log([row])
+            # 11.0.20: the masking moved to app/audit.py (the dialog reads audit.read_log).
+            import audit
+            output = audit.format_log([audit.mask_row(row, window.user, lambda _row: True)])
             self.assertIn("CLASSIFIED: USER_UPDATE", output)
             self.assertNotIn("classified-user", output)
             self.assertNotIn("role=MOON", output)
@@ -434,7 +436,14 @@ class QtAppTests(unittest.TestCase):
                             "object_type": "document", "object_id": doc_id, "details": f"title={title}",
                             "created_at": "2026-01-01", "doc_clearance": clearance, "doc_division": division}
 
-                output = window._format_audit_log([
+                import audit                   # (11.0.20: the rule moved to app/audit.py)
+
+                def formatted(rows):
+                    return audit.format_log([
+                        audit.mask_row(row, window.user, lambda r: audit.document_visible(auth._db, window.user, r))
+                        for row in rows])
+
+                output = formatted([
                     entry(9, "Projeto Omega", 5, "GENERAL"), entry(10, "Relatorio aberto", 2, "GENERAL"),
                     entry(11, "Plano da Conquista", 1, "CONQUISTA"), entry(12, "Apagado de vez", None, None),
                 ])
@@ -443,7 +452,7 @@ class QtAppTests(unittest.TestCase):
                     self.assertNotIn(hidden, output)
                 self.assertEqual(output.count("details classified"), 3)
                 window.user = {**window.user, "role": "ADMIN"}            # the GM sees everything
-                self.assertIn("Projeto Omega", window._format_audit_log([entry(9, "Projeto Omega", 5, "GENERAL")]))
+                self.assertIn("Projeto Omega", formatted([entry(9, "Projeto Omega", 5, "GENERAL")]))
             finally:
                 window.close()
 
@@ -1271,12 +1280,11 @@ class AuditLogMoonTests(unittest.TestCase):
 
     @staticmethod
     def _format(viewer_role, actor_role, details):
-        window = SimpleNamespace(user={"role": viewer_role},
-                                 _audit_document_visible=lambda row: True)
+        import audit                           # (11.0.20: moved from MainWindow._format_audit_log)
         row = {"role": actor_role, "username": "moon-operator", "details": details,
                "object_type": None, "object_id": None, "action": "LOGIN",
                "created_at": "2026-11-26 10:00"}
-        return MainWindow._format_audit_log(window, [row])
+        return audit.format_log([audit.mask_row(row, {"role": viewer_role}, lambda _row: True)])
 
     def test_moon_identity_and_role_are_hidden_from_other_viewers(self):
         line = self._format("ADMIN", "MOON", "username=x; role=MOON")
