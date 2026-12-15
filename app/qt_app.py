@@ -4462,9 +4462,9 @@ class MainWindow(QMainWindow):
         if not is_admin_role(self.user["role"]):
             return
         try:
-            from .discord_webhooks import get_webhook_url, save_webhook_url, test_webhook
+            from .discord_webhooks import get_webhook_url, save_webhooks
         except ImportError:
-            from discord_webhooks import get_webhook_url, save_webhook_url, test_webhook
+            from discord_webhooks import get_webhook_url, save_webhooks
         dialog = QDialog(self)
         dialog.setWindowTitle("Discord webhook configuration")
         form = QFormLayout(dialog)
@@ -4510,17 +4510,7 @@ class MainWindow(QMainWindow):
             battle = battle_url.text().strip()
 
             def operation():
-                save_webhook_url(mission, "missions")
-                save_webhook_url(developer, "developer")
-                save_webhook_url(battle, "battle")
-                sent = []
-                if send_test and battle and test_webhook(battle, "battle"):
-                    sent.append("battle")
-                if send_test and mission and test_webhook(mission, "missions"):
-                    sent.append("mission")
-                if send_test and developer and test_webhook(developer, "developer"):
-                    sent.append("developer")
-                return sent
+                return save_webhooks({"missions": mission, "developer": developer, "battle": battle}, send_test)
 
             def saved(sent):
                 message = "Webhook settings saved."
@@ -11943,13 +11933,21 @@ class MainWindow(QMainWindow):
             "title": title, "user_ids": user_ids, "squad_ids": squad_ids, "leader_kind": leader_kind,
             "leader_id": leader_value, "auto_mission_id": automatic_mission, "manual_mission_id": manual_mission,
         }, on_error=self.webhookError.emit)
-        return started["operation_id"], started["posted"]
+        return started["operation_id"], started["posted"], started.get("error")
 
     def _operation_started(self, result):
-        _operation_id, webhook_configured = result
+        _operation_id, webhook_configured, error = result
+        try:
+            from .discord_webhooks import get_webhook_url
+        except ImportError:
+            from discord_webhooks import get_webhook_url
         if webhook_configured:
             self.app_status_bar.showMessage(
                 "OPERATION STARTED // MISSION BRIEFING SENT TO WEBHOOK", 8000
+            )
+        elif error or get_webhook_url("missions"):
+            self.app_status_bar.showMessage(
+                f"OPERATION STARTED // BRIEFING POST FAILED: {error or 'unknown error'}", 10000
             )
         else:
             self.app_status_bar.showMessage(

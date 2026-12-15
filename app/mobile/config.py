@@ -145,6 +145,28 @@ def _rule_name(port: int) -> str:
     return f"LSH phones {int(port)}" + (" (dev)" if channel.is_dev() else "")
 
 
+def _netsh(command) -> int:
+    done = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=8,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return done.returncode
+
+
+def firewall_rule_present(cfg: MobileConfig, runner=None) -> bool | None:
+    """Whether the phone firewall rule still exists (``netsh advfirewall firewall show rule``;
+    it answers non-zero when no rule has that name). None when it cannot be told: not Windows,
+    netsh missing or too slow. ``runner(command) -> exit code`` is injected by tests. Read-only:
+    nothing here needs administrator rights or changes the firewall."""
+    command = ["netsh", "advfirewall", "firewall", "show", "rule", f"name={_rule_name(cfg.port)}"]
+    try:
+        if runner is None:
+            if sys.platform != "win32":
+                return None
+            runner = _netsh
+        return runner(command) == 0
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def phone_firewall_commands(port: int, mode: str, cidrs) -> list:
     """The rule leaves out this PC's own addresses (127.0.0.1/32, ::1/128 from allowed_cidrs):
     loopback never crosses the firewall, and netsh rejects ::1 in remoteip, which failed the

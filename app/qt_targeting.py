@@ -13,17 +13,17 @@ try:
     from .qt_session import EFFECT_COLORS, TARGET_COLORS
     from .targeting import (
         AFFECT_LABELS, AFFECTS, AIM_LABELS, AIM_MODES, AOE_LABELS, AOE_SHAPES, BASE, COLLISION_LABELS,
-        COLLISIONS, EFFECT_LABELS, EFFECTS, KIND_FIELDS, KIND_LABELS, KINDS, MAX_DURATION, MAX_JUMPS, MAX_RANGE,
-        MAX_SIZE, MAX_WIDTH, PRESETS, TRAJECTORIES, TRAJECTORY_LABELS, Board, ability_text, clean_ability,
-        effect_cells, resolve, target_tiles,
+        COLLISIONS, EFFECT_LABELS, EFFECTS, KIND_FIELDS, KIND_HINTS, KIND_LABELS, KINDS, MAX_DURATION, MAX_JUMPS,
+        MAX_RANGE, MAX_SIZE, MAX_WIDTH, PRESETS, TRAJECTORIES, TRAJECTORY_LABELS, Board, ability_text, clean_ability,
+        effect_cells, field_needed, resolve, target_tiles,
     )
 except ImportError:
     from qt_session import EFFECT_COLORS, TARGET_COLORS
     from targeting import (
         AFFECT_LABELS, AFFECTS, AIM_LABELS, AIM_MODES, AOE_LABELS, AOE_SHAPES, BASE, COLLISION_LABELS,
-        COLLISIONS, EFFECT_LABELS, EFFECTS, KIND_FIELDS, KIND_LABELS, KINDS, MAX_DURATION, MAX_JUMPS, MAX_RANGE,
-        MAX_SIZE, MAX_WIDTH, PRESETS, TRAJECTORIES, TRAJECTORY_LABELS, Board, ability_text, clean_ability,
-        effect_cells, resolve, target_tiles,
+        COLLISIONS, EFFECT_LABELS, EFFECTS, KIND_FIELDS, KIND_HINTS, KIND_LABELS, KINDS, MAX_DURATION, MAX_JUMPS,
+        MAX_RANGE, MAX_SIZE, MAX_WIDTH, PRESETS, TRAJECTORIES, TRAJECTORY_LABELS, Board, ability_text, clean_ability,
+        effect_cells, field_needed, resolve, target_tiles,
     )
 
 PRACTICE_COLS, PRACTICE_ROWS = 15, 11
@@ -37,26 +37,6 @@ PRACTICE_PINS = [
 ]
 PRACTICE_WALLS = {"6,6": "WALL", "6,7": "WALL", "6,8": "WALL", "11,2": "WALL", "12,2": "WALL"}
 PIN_COLORS = {"PLAYER": "#2f7fe0", "ALLY": "#2fa866", "ENEMY": "#d03a3a"}
-KIND_HINTS = {
-    "PROJETIL": "A shot from your pin to a tile: stops at the first one it meets (or goes through). WIDTH makes it "
-                "a wide shot; AREA makes it explode where it lands.",
-    "LINHA": "A beam or a wave in the mouse's direction, up to RANGE blocks: hits everyone in its path. WIDTH 3+ "
-             "= a wave (e.g. a water wave: RANGE 6, WIDTH 3).",
-    "CONE": "Opens from you in the mouse's direction. SIZE = how far it reaches; RANGE = how far from you it "
-            "starts (0 = from your own tile).",
-    "AREA": "Lands on a tile in range and hits a shape around it (circle, square, cross ...) of SIZE.",
-    "CORRENTE": "Hits someone in range, then jumps to the nearest others (JUMPS times, each up to JUMP DISTANCE).",
-    "COLOCACAO": "Puts something on the map for some rounds: a zone, a trap or a barrier.",
-}
-# Settings that only matter for some values of another one.
-FIELD_NEEDS = {
-    "perfura": lambda spec: spec["colisao"] == "ATRAVESSA",
-    "raio": lambda spec: spec["aoe"] not in ("UNICO", "TRAJETO") or spec["tipo"] == "CONE",
-    "efeito": lambda spec: spec["duracao"] > 0,
-    "colisao": lambda spec: spec["trajetoria"] == "RETA",
-    "largura": lambda spec: spec["tipo"] in ("LINHA", "PROJETIL") or spec["aoe"] == "TRAJETO",
-    "alcance_min": lambda spec: spec["mira"] != "DIRECAO",
-}
 
 
 def _alpha(name, alpha):
@@ -352,7 +332,7 @@ class AttackDialog(QDialog):
         if self.all_options.isChecked():
             return set(self.fields)
         shown = set(KIND_FIELDS[spec["tipo"]])
-        return {key for key in shown if FIELD_NEEDS.get(key, lambda _spec: True)(spec)}
+        return {key for key in shown if field_needed(spec, key)}
 
     def _field_changed(self, *_args):
         """Editing any property means this die is an attack."""

@@ -109,6 +109,77 @@ KIND_FIELDS = {
     "COLOCACAO": ("alcance", "alcance_min", "trajetoria", "aoe", "raio", "afeta", "duracao", "efeito"),
 }
 
+KIND_HINTS = {
+    "PROJETIL": "A shot from your pin to a tile: stops at the first one it meets (or goes through). WIDTH makes it "
+                "a wide shot; AREA makes it explode where it lands.",
+    "LINHA": "A beam or a wave in the mouse's direction, up to RANGE blocks: hits everyone in its path. WIDTH 3+ "
+             "= a wave (e.g. a water wave: RANGE 6, WIDTH 3).",
+    "CONE": "Opens from you in the mouse's direction. SIZE = how far it reaches; RANGE = how far from you it "
+            "starts (0 = from your own tile).",
+    "AREA": "Lands on a tile in range and hits a shape around it (circle, square, cross ...) of SIZE.",
+    "CORRENTE": "Hits someone in range, then jumps to the nearest others (JUMPS times, each up to JUMP DISTANCE).",
+    "COLOCACAO": "Puts something on the map for some rounds: a zone, a trap or a barrier.",
+}
+
+
+def field_needed(spec, key):
+    """Settings that only matter for some values of another one (the
+    attack form hides the rest). ``spec`` is a clean ability."""
+    if key == "perfura":
+        return spec["colisao"] == "ATRAVESSA"
+    if key == "raio":
+        return spec["aoe"] not in ("UNICO", "TRAJETO") or spec["tipo"] == "CONE"
+    if key == "efeito":
+        return spec["duracao"] > 0
+    if key == "colisao":
+        return spec["trajetoria"] == "RETA"
+    if key == "largura":
+        return spec["tipo"] in ("LINHA", "PROJETIL") or spec["aoe"] == "TRAJETO"
+    if key == "alcance_min":
+        return spec["mira"] != "DIRECAO"
+    return True
+
+
+# The attack form, in the order the PC dialog shows it: key, label, and
+# either its choices (value -> label table) or its number range.
+_FORM_FIELDS = (
+    ("mira", "AIM", AIM_LABELS, None, "Where the attack is aimed"),
+    ("alcance", "RANGE", None, (0, MAX_RANGE, 1), "Blocks from your pin (0 = from your own tile)"),
+    ("alcance_min", "MIN RANGE", None, (0, MAX_RANGE, 1), "Can't aim closer than this"),
+    ("trajetoria", "TRAJECTORY", TRAJECTORY_LABELS, None, "Straight needs line of sight; lobbed flies over walls"),
+    ("largura", "WIDTH", None, (1, MAX_WIDTH, 2),
+     "Width of the shot in tiles: 1 = a line, 3 = a wave 3 tiles wide (odd numbers, centred on the line)"),
+    ("colisao", "COLLISION", COLLISION_LABELS, None, "What happens when it meets someone"),
+    ("perfura", "PIERCES", None, (0, MAX_JUMPS, 1), "Goes through at most this many (0 = no limit)"),
+    ("aoe", "AREA", AOE_LABELS, None, "The shape it hits where it lands"),
+    ("raio", "SIZE", None, (0, MAX_SIZE, 1), "Size of the area (0 = only the tile it lands on)"),
+    ("afeta", "AFFECTS", AFFECT_LABELS, None, "Who it hits (the attacker is never hit)"),
+    ("saltos", "CHAIN JUMPS", None, (0, MAX_JUMPS, 1), "Chain: extra targets it jumps to"),
+    ("distancia_salto", "JUMP DISTANCE", None, (0, MAX_RANGE, 1), "Chain: blocks each jump may go"),
+    ("duracao", "LASTS (ROUNDS)", None, (0, MAX_DURATION, 1), "Rounds it stays on the map (0 = instant)"),
+    ("efeito", "LEAVES", EFFECT_LABELS, None, "What stays on the map"),
+)
+
+
+def attack_form(spec=None):
+    """Everything an attack editor needs, no Qt: the fields in display
+    order, the delivery types (hint, fields it uses, preset) and the spec
+    to start from (``clean_ability(spec)``, or ``BASE`` when there is none)."""
+    fields = []
+    for key, label, labels, number, tip in _FORM_FIELDS:
+        if labels is not None:
+            fields.append({"key": key, "label": label, "kind": "choice", "tip": tip,
+                           "choices": [{"key": k, "label": labels[k]} for k in labels]})
+        else:
+            low, high, step = number
+            fields.append({"key": key, "label": label, "kind": "number", "min": low, "max": high,
+                           "step": step, "tip": tip})
+    kinds = [{"key": kind, "label": KIND_LABELS[kind], "hint": KIND_HINTS[kind],
+              "fields": list(KIND_FIELDS[kind]), "preset": dict(PRESETS[kind])} for kind in KINDS]
+    cleaned = clean_ability(spec) if spec else None
+    return {"fields": fields, "kinds": kinds, "spec": cleaned if cleaned else dict(BASE)}
+
+
 DIRECTIONS = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
 
 

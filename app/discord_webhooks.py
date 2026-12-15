@@ -413,6 +413,35 @@ def _safe_post_batch(url, payloads, on_error=None):
             return
 
 
+def webhook_status():
+    """Which channels have a webhook set (never the URL itself)."""
+    return {"missions": bool(get_webhook_url("missions")), "developer": bool(get_webhook_url("developer")),
+            "battle": bool(get_webhook_url("battle")), "captures": capture_posts_enabled()}
+
+
+def save_webhooks(values, send_test=False):
+    """Save the channels present in ``values`` ("" clears one; "captures" is
+    a bool) and optionally send a test to each channel that has a URL.
+    Returns the channels a test was dispatched to. Validates every URL first,
+    so a bad one saves nothing."""
+    channels = [name for name in ("missions", "developer", "battle") if name in values]
+    urls = {name: str(values[name] or "").strip() for name in channels}
+    for url in urls.values():
+        if url and not url.startswith(("https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/")):
+            raise ValueError("Enter a Discord webhook URL beginning with https://discord.com/api/webhooks/.")
+    for name in channels:
+        save_webhook_url(urls[name], name)
+    if "captures" in values:
+        set_capture_posts(bool(values["captures"]))
+    sent = []
+    if send_test:
+        for name, label in (("battle", "battle"), ("missions", "mission"), ("developer", "developer")):
+            url = urls.get(name) or (get_webhook_url(name) if name not in urls else "")
+            if url and test_webhook(url, name):
+                sent.append(label)
+    return sent
+
+
 def capture_posts_enabled():
     return bool(_settings().get("post_captures", True))
 

@@ -51,9 +51,17 @@ def _gone(message: str) -> Refused:
     return Refused(_error(403, "forbidden", message))
 
 
+# What the PC's own dialogs say when a required value is left empty.
+_BLANK = {"The reason": "Enter a non-zero amount and a short reason.",
+          "The username": "Username and display name are required.",
+          "The display name": "Display name is required."}
+
+
 def _text(value, what: str, required: bool = True) -> str:
-    if not isinstance(value, str) or (required and not value.strip()):
+    if not isinstance(value, str):
         raise invalid(f"{what} must be text.")
+    if required and not value.strip():
+        raise invalid(_BLANK.get(what, f"{what} is required."))
     if len(value) > MAX_TEXT:
         raise invalid(f"{what} is too long.")
     return value

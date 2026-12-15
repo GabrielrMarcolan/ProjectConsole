@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
 
@@ -17,6 +18,8 @@ log = logging.getLogger("lsh.mobile.live")
 
 POLL_S = 1.0
 TYPING_WINDOW_S = 8            # (OperationService.typing_users shows the same 8 seconds)
+_MESSAGE_LOOKBACK = 200        # (ids read behind the newest one: a commit can land late)
+_MESSAGE_SEEN_S = 60           # (and how long an announced id is remembered)
 _RECENT_MESSAGES = 500         # (messages remembered to find a notification's chat)
 _CHAT_CATEGORIES = ("MESSAGE", "SQUAD")
 # What the arsenal / cart / economy / inventory / storage / research screens read: one statement
@@ -110,6 +113,7 @@ class GameWatcher:
         self.interval = POLL_S if interval is None else interval
         self._primed = False
         self._last_message = 0
+        self._seen_messages: dict[int, float] = {}   # message id -> when seen (monotonic)
         self._last_notification = 0
         self._chats: dict[int, tuple] = {}        # user -> (memberships, newest conversation)
         self._typing: dict[int, frozenset] = {}   # conversation -> users typing
@@ -312,6 +316,10 @@ class GameWatcher:
         """Start from the database as it is now: nothing that already happened is published."""
         with self.db.connect() as con:
             self._last_message = int(con.execute("SELECT COALESCE(MAX(id),0) FROM user_messages").fetchone()[0])
+            # (history inside the lookback window is already "seen")
+            now = time.monotonic()
+            self._seen_messages = {int(row[0]): now for row in con.execute(
+                "SELECT id FROM user_messages WHERE id>?", (max(0, self._last_message - _MESSAGE_LOOKBACK),)).fetchall()}
             self._last_notification = int(
                 con.execute("SELECT COALESCE(MAX(id),0) FROM user_notifications").fetchone()[0])
             self._chats = self._chat_tokens(con)
@@ -343,7 +351,10 @@ class GameWatcher:
                    WHERE n.id>? ORDER BY n.id""", (self._last_notification,)).fetchall()
             messages = con.execute(
                 "SELECT id, conversation_id, sender_id FROM user_messages WHERE id>? ORDER BY id",
-                (self._last_message,)).fetchall()
+                (max(0, self._last_message - _MESSAGE_LOOKBACK),)).fetchall()
+            # PostgreSQL hands out ids before the commit, so a lower id can show up after a higher
+            # one: read a little behind the newest id and skip the ids already announced.
+            messages = [row for row in messages if int(row["id"]) not in self._seen_messages]
             chats = self._chat_tokens(con)
             typing = self._typing_rows(con)
             reactions = self._reaction_tokens(con)
@@ -403,7 +414,16 @@ class GameWatcher:
         # (state moves on only after the whole database pass worked: a failed pass is redone)
         self._recent.extend(seen)
         if seen:
-            self._last_message = max(self._last_message, seen[-1][0])
+            self._last_message = max(self._last_message, max(mid for mid, _cid, _sender in seen))
+        now = time.monotonic()
+        for mid, _cid, _sender in seen:
+            self._seen_messages[mid] = now
+        # An id is forgotten once it is old (60 s) AND below the lookback window: while it can
+        # still be read again it must stay in the set, or it would be announced twice.
+        floor = self._last_message - _MESSAGE_LOOKBACK
+        for mid in [mid for mid, at in self._seen_messages.items()
+                    if mid <= floor and now - at > _MESSAGE_SEEN_S]:
+            del self._seen_messages[mid]
         if notes:
             self._last_notification = max(self._last_notification, max(int(n["id"]) for n in notes))
         events: list = []

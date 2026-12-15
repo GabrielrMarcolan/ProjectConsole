@@ -24,7 +24,9 @@ import ipaddress
 import json
 import logging
 import math
+import sqlite3
 import time
+import traceback
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -117,6 +119,22 @@ def peer_allowed(ip: str, cidrs: list[str]) -> bool:
 
 def _error(status: int, code: str, message: str, headers=None) -> web.Response:
     return web.json_response({"error": code, "message": message}, status=status, headers=headers)
+
+
+def _database_down(exc: BaseException) -> bool:
+    """True when ``exc`` means the game's database cannot be reached (PostgreSQL stopped or not
+    up yet, the SQLite file missing), not a bug in a route."""
+    kind = type(exc)
+    if kind.__module__.split(".")[0] == "psycopg" and kind.__name__ in ("OperationalError", "InterfaceError"):
+        return True
+    if isinstance(exc, sqlite3.OperationalError):
+        return "unable to open" in str(exc).lower()
+    if isinstance(exc, ConnectionError):
+        return True
+    if isinstance(exc, OSError):      # only when it came out of the database layer
+        return any("database" in frame.filename.replace("\\", "/").rsplit("/", 1)[-1]
+                   for frame in traceback.extract_tb(exc.__traceback__))
+    return False
 
 
 def _ready(binding) -> bool:
@@ -343,7 +361,11 @@ def make_app(games: dict[str, GameBinding], sessions, bus, cidrs: Callable[[], l
                 raise
             code = {404: "not_found", 405: "method_not_allowed", 413: "too_large"}.get(exc.status, "bad_request")
             return _error(exc.status, code, exc.reason)
-        except Exception:
+        except Exception as exc:
+            if _database_down(exc):
+                log.warning("phone service: the database is unreachable (%s %s): %s", request.method,
+                            request.path, type(exc).__name__)
+                return _error(503, "game_offline", "The game is offline right now.")
             log.exception("phone service: unhandled error on %s %s", request.method, request.path)
             return _error(500, "internal", "Something went wrong on the PC.")
 

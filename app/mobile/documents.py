@@ -47,8 +47,10 @@ def _display_name(db, user_id):
 
 
 def _text(value, what: str, required: bool = True) -> str:
-    if not isinstance(value, str) or (required and not value.strip()):
+    if not isinstance(value, str):
         raise invalid(f"{what} must be text.")
+    if required and not value.strip():
+        raise invalid(f"{what} is required.")
     return value
 
 

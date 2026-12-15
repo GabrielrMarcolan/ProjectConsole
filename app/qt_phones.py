@@ -82,6 +82,9 @@ def user_names(entry_id: str) -> dict:
     return dict(result) if not thread.is_alive() else {}
 
 
+FIREWALL_MISSING = "The phone firewall rule is missing. Press APPLY to add it again."
+
+
 class _Done(QObject):
     finished = Signal(object)
 
@@ -200,6 +203,14 @@ class PhonesDialog(QDialog):
         self._show_invite(cfg)
         self._names = user_names(entry_id)        # (read once per dialog: REVOKE / APPLY reuse it)
         self._load_sessions()
+        self._check_firewall(cfg)
+
+    def _check_firewall(self, cfg):
+        """The rule can vanish (Windows reset, another tool): say so, never fix it unasked
+        (adding it needs the administrator prompt APPLY already shows)."""
+        if self.entry_id in cfg.games and cfg.mode != "local" and cfg.firewall \
+                and config.firewall_rule_present(cfg) is False:
+            self.status.setText(FIREWALL_MISSING)
 
     # -- invite
     def _show_invite(self, cfg):
@@ -288,7 +299,8 @@ class PhonesDialog(QDialog):
                     # (the firewall needs an administrator prompt: only when the reach changed
                     # since its last successful run)
                     signature = config.firewall_signature(cfg, cidrs)
-                    if signature != cfg.firewall:
+                    if signature != cfg.firewall or (cfg.mode != "local"
+                                                     and config.firewall_rule_present(cfg) is False):
                         commands = config.phone_firewall_commands(cfg.port, cfg.mode, cidrs)
                         if hosting.run_firewall(commands):
                             cfg.firewall = signature
