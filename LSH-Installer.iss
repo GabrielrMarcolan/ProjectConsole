@@ -166,21 +166,18 @@ end;
 procedure StopPreviousPhoneService(PreviousLocation: string);
 var
   Exe: string;
-  ResultCode: Integer;
-  Started: Cardinal;
+  ResultCode, Round: Integer;
 begin
   Exe := AddBackslash(PreviousLocation) + 'LSH.exe';
   if not FileExists(Exe) then
     Exit;
   if not PreviousHasPhoneService() then
     Exit;
-  Started := GetTickCount;
-  while True do
+  // Each --mobile-service-stop waits up to 20 s itself (11.1.0): 8 rounds cover ~160 s.
+  for Round := 1 to 8 do
   begin
     ResultCode := 1;
     if Exec(Exe, '--mobile-service-stop', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
-      Exit;
-    if (GetTickCount - Started) > 150000 then
       Exit;
     ShowSplash('Updating LSH DATA BANK to {#AppVersion}...' + #13#10 + 'Waiting for the phone service to stop.');
     Sleep(500);
