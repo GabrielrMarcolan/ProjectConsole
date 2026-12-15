@@ -124,6 +124,45 @@ end;
 // file of it could then be deleted while it still runs. Ask it to stop here, before the
 // uninstaller, and keep asking (--mobile-service-stop exits 0 once no service runs)
 // for up to 150 s.
+// The next dot-separated number of Version (which is consumed), 0 when missing.
+function NextVersionPart(var Version: string): Integer;
+var
+  Dot: Integer;
+begin
+  Dot := Pos('.', Version);
+  if Dot = 0 then
+  begin
+    Result := StrToIntDef(Trim(Version), 0);
+    Version := '';
+  end
+  else
+  begin
+    Result := StrToIntDef(Trim(Copy(Version, 1, Dot - 1)), 0);
+    Version := Copy(Version, Dot + 1, Length(Version));
+  end;
+end;
+
+// True when the installed version (the uninstall entry's DisplayVersion) is 11.1.0 or newer:
+// only those LSH.exe know --mobile-service-stop. An older one (11.0.20, every player's
+// before 11.1.0) would open its window instead and the setup would wait on it.
+function PreviousHasPhoneService(): Boolean;
+var
+  Version: string;
+  Major, Minor: Integer;
+begin
+  Result := False;
+  if not RegQueryStringValue(
+    HKCU,
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#AppGuid}}_is1',
+    'DisplayVersion',
+    Version
+  ) then
+    Exit;
+  Major := NextVersionPart(Version);
+  Minor := NextVersionPart(Version);
+  Result := (Major > 11) or ((Major = 11) and (Minor >= 1));
+end;
+
 procedure StopPreviousPhoneService(PreviousLocation: string);
 var
   Exe: string;
@@ -132,6 +171,8 @@ var
 begin
   Exe := AddBackslash(PreviousLocation) + 'LSH.exe';
   if not FileExists(Exe) then
+    Exit;
+  if not PreviousHasPhoneService() then
     Exit;
   Started := GetTickCount;
   while True do
