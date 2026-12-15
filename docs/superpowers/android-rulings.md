@@ -185,3 +185,44 @@ Decisions taken on the GM's behalf while building each stage (collected from the
 - Parked (left for later, none blocks the test): save_plot_style reads then writes in two steps; Task 1 tests SQLite only (PG covered by Task 2's runner); PC "MISSION WEBHOOK IS NOT CONFIGURED" after any failed briefing (older text); clearance-3 audit route test does not prove filtering (logic tests do); gm_plot duplicates campaign_gm._gm_plot; delete_enemy two-connection existence check; palette and NPC points have no uniform gone text; write_action ignores announce for non-conquer (as the PC); undo snapshot read in a separate connection; a re-read resets settings fields while typing; after a refused bank EDIT the form stays open on the stale mission; no test for audit 403 on load and audit lines not re-read on resync; no render tests for DRAW / EDIT BOUNDARY and not run on a device; empty audit text "No audit entries." vs the PC's; audit limit up to 500 vs the PC's 100; put_settings allowed keys via a DB read on the event loop; NPC POINTS cannot add an NPC; palette note says "below" on non-LSH plots; COMPLETE MISSION with an empty territory name (the PC keeps the name).
 - Full PC suite (final code): every test passed — 1697 in one discover run of tests/run_all.py. PG: Task 2 runner on the throwaway PG 18 cluster at 54329 (22/22 after the fix round), data deleted.
 
+
+## Stage 7c (2026-12-15)
+
+- Ruling: work on main in both repos (as 7b-1..7b-3) — the GM has used main throughout; a branch would change their routine — cost: a revert of commits if wrong.
+- Ruling: executed without the GM reading the plan — GM said "fix bugs and ... finish making everything work"; same as 7b-3 delegation — cost: rework of scope if they wanted less.
+- Ruling: preflight scan skipped beyond the sizing Explore (same files as 7b-3, no other session in ProjectConsole) — cost: a conflict found late.
+- Ruling: Task 2 dispatched while Task 1's scoped re-review runs — the re-reviewer is read-only and Task 2 only consumes the already-reviewed names — cost: a Task 1 re-fix touching server.py/live.py could collide with Task 2's edits.
+- Ruling: Task 3 (android-app repo) dispatched in parallel with Task 2 (ProjectConsole repo) — separate repos, no shared files; Task 3 uses Task 2's names fixed in the plan (campaign frame, ?tab=requests) — cost: a name drift caught at Task 3 review.
+- Ruling: COPY on the crash screen via a tiny copyText Function in the existing lsh-link Kotlin module (Android ClipboardManager), not expo-clipboard — no new native dependency or prebuild — cost: an uncompiled Kotlin line until Task 4's build.
+- Ruling: Task 4 split into 4a (screens + versions, implementer now) and 4b (build, docs, ship — after the final review, fix wave and full suite, as the SDD final-review order requires) — cost: none beyond one more dispatch.
+- Ruling: Task 4a dispatched while Task 2's review runs (separate repo; route shapes read from task-2-report) — cost: a route change from Task 2's fix round means a small phone follow-up.
+- Ruling: the fix wave takes the 3 Important findings (phone never sent client_id; PostgreSQL id gap on user_notifications and the phone's loadNewer; webhooks keyed by the PC's selected DB instead of the phone's game) and minors 4-7 (pin menu deps, ficha die shape not cleaned, `_database_down` OSError path dead in PyInstaller, discord store re-read on failure and stale linkHint) — all cheap and table-visible — cost: a larger fix diff to re-review.
+- Ruling: a second PG 54329 run for the notification-cursor fix (the plan allows one) — it is the only way to prove the PG id-gap fix — cost: disk (2.3 GB free, guard 1 GB).
+- Ruling: full PC suite and the 0.11.0 build started while the fix-wave re-review runs (as 7b-2/7b-3) — the build is the first Kotlin compile — cost: a rebuild if the re-review needs app changes.
+- Review outcomes: Task 1 two Important fixed in one round (AttackDialog labels/tips read from targeting; `_database_down` mapped any ConnectionError to offline); Task 3 three Important fixed (routeFor stripped `?tab=requests`; Toast nonce no-op on identical repeat; COPY missing); Task 2 and Task 4a approved with no Critical/Important. Final review (Opus): With fixes, 3 Important; fix wave re-review 7/7 addressed, approved. Task 3 found fix 4 (per-notification PendingIntent) already correct in the code, so nothing changed there. The phone cannot apply `field_needed` (attack-form carries none).
+- Fix wave tests: PG run 2 22/22, data deleted; jest 37 suites / 514 tests; tsc clean.
+
+### Deferred minors
+
+- Task 1: PhonesDialog._check_firewall runs netsh (8 s timeout) synchronously in the dialog constructor.
+- Task 1: _operation_started reads get_webhook_url on the UI thread; "BRIEFING POST FAILED: unknown error" wording.
+- Task 1: OperationErrorTests leaks OperationService.require_mission=False; no-op close_operation line; psycopg faked via __module__.
+- Task 1: qt_targeting import line long, some MAX_* imports maybe unused.
+- Task 1: choice-field tips blank in attack_form (PC combos had none) — phone loses helper text for choice fields.
+- Task 1: server.py import order (pathlib before dataclasses).
+- Task 3: paintBusy state never read (dead state).
+- Task 3: background read trigger during an in-flight read is dropped, not queued (stale until next refresh).
+- Task 3: GmPanels pin menu keyed on pin row only; pinMenu may depend on phase/turn (fixed in the fix wave by menuSignature).
+- Task 3: catalog live-refresh test covers economy only; no render tests for CrashGate/bank error/users back.
+- Task 3: global feedback sequence re-keys every mounted Toast on any store's error/notice; bump fires before set (one extra key change).
+- Task 2: ficha die keep-by-name — a renamed die without ataque loses its shape; normalised-name collision shares a shape (phone 4a told to always send ataque).
+- Task 2: chat lock pruning corner (failed send + prune in same instant → theoretical double store).
+- Task 2: client_id key omits conversation id (per brief).
+- Task 2: campaign-frame test's player assertion vacuous; no socket-level test.
+- Task 2: _CAMPAIGN_SQL SELECT * every tick; gm_battle attack_entry lost its annotation.
+- Task 4a: LINK DISCORD blur stops the poll but keeps the code shown; return shows a stale code with no poll.
+- Task 4a: NPC attack screen shows the ATTACK label twice; form.ataque.single unused.
+- Task 4a: AttackShapeForm load() sets state after unmount; attackForm cache is module state outside resetStores (token-keyed).
+- Task 4a: attack-form has no field_needed → phone shows fields the PC hides by value (needs a server needed_when).
+- Final: notes query reads a 200-id window every poll (bounded); test path string "\p" DeprecationWarning in test_bug_sweep_1215.
+- Final: battle-event Discord posts still use the PC's selected DB settings (posted by the GM's PC app); pre-11.0.10 webhook settings apply only to the LIVE_HOST game.
