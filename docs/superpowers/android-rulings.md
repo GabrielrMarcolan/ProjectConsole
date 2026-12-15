@@ -240,3 +240,10 @@ Decisions taken on the GM's behalf while building each stage (collected from the
 - rebuild 0.12.0 arm64-only and rewrite the 3 unpushed android-app commits (070fafd, 3b33f30, ba1b9c9) to drop the 116 MB APK blobs (commit-tree with the same messages/authors/dates, backup ref refs/backup/pre-apk-fix) — GitHub rejects any pushed commit holding a >100 MB file; nothing was pushed and no other session works in android-app — cost: commit hashes change from 070fafd on.
 - the 4 stable-channel test failures (a version pin, two dev-guard tests that do not skip on stable, a test that read the real netsh) fixed by the controller directly — test-only edits, faster than a dispatch — cost: no review of these 4 test edits (commit a840c0d).
 - Not done here: a smoke start of the stable LSH.exe (running a stable build on this PC would sign in to the live game); the stable-channel suite passed instead.
+
+## Review fix release 11.1.1 / 0.12.1 (2026-12-15)
+
+- A bug-hunt review (Opus) found 3 problems; one Sonnet review of the fixes approved them. Fixed: the phone service took 60-120 s to stop with a phone connected (sockets now closed on shutdown, shutdown_timeout 2 s, setup stops an 11.1.0 service first); closed-app notifications stopped after an in-app update (MY_PACKAGE_REPLACED); a 426 halted the phone for good (10-minute retry; release the PC first).
+- Ruling: the setup's phone-service stop runs only when the installed DisplayVersion is 11.1.0 or newer — 11.0.20's LSH.exe does not know --mobile-service-stop and would open its window while the setup waited — cost: an 11.0.20 dev install with a running service falls back to the old uninstaller's 20 s wait.
+- Ruling: GetTickCount is not in Inno's Pascal Script; the stop loop is 8 rounds (each stop waits up to 20 s itself) — cost: none.
+- Ruling: after the stable build's suite passed (1736) and only the installer compile failed, the installer was compiled by hand with the stable channel (build.bat's steps 4-5) instead of re-running the 22-minute suite on unchanged app code — cost: none expected; the .iss compile itself was checked twice.
