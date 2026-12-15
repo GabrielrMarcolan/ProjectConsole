@@ -226,3 +226,17 @@ Decisions taken on the GM's behalf while building each stage (collected from the
 - Task 4a: attack-form has no field_needed → phone shows fields the PC hides by value (needs a server needed_when).
 - Final: notes query reads a 200-id window every poll (bounded); test path string "\p" DeprecationWarning in test_bug_sweep_1215.
 - Final: battle-event Discord posts still use the PC's selected DB settings (posted by the GM's PC app); pre-11.0.10 webhook settings apply only to the LIVE_HOST game.
+
+## Stage 7d (2026-12-15): auto-update, last bug batch, first stable release
+
+- version 11.1.0 stable / phone 0.12.0 — first stable with phones; no migration — cost: a renumber if the GM wanted 11.0.21.
+- Tasks 1 (android-app) and 2 (ProjectConsole + android-app/tools only) run in parallel — no shared files — cost: none expected.
+- firewall-rule-on-uninstall left as known — the installer runs without admin (PrivilegesRequired=lowest), so the uninstaller cannot delete it silently — cost: a stale rule after uninstall.
+- after the usage-limit stop, the two Sonnet task reviews are replaced by one Opus review over both tasks (with the fix wave after it) — the GM hit the 5-hour limit; one seat instead of three — cost: a task-level slip is caught only by the broader review.
+- the 0.12.0 APK build starts before the review — it is the first compile of the updater Kotlin — cost: a rebuild if the review changes app code.
+- no new pg_dump before 11.1.0 — the release has no migration and no schema write (stable MIGRATIONS = live 46; the only CREATE TABLE outside migrations is the phone service's own SQLite), and a dump would need the stable saved credential from Credential Manager — cost: if 11.1.0 somehow damaged data, the newest backup is the GM's own (LSH_Backup_Manager) or the 12-02 dump.
+- the stable PC build runs in the shared tree (channel flipped to stable only for the build by a script that restores dev in a finally) instead of a scratchpad copy — 1.2 GB free cannot hold a ~300 MB copy plus the build, and no other session is working in ProjectConsole — cost: if the script were killed mid-build, the tree would stay on stable until restored by hand.
+- the 0.12.0 rebuild waits for the stable PC build (disk 2.4 GB: gradle's 1.9 GB plus PyInstaller would not fit together) — cost: ~25 min more wall time.
+- rebuild 0.12.0 arm64-only and rewrite the 3 unpushed android-app commits (070fafd, 3b33f30, ba1b9c9) to drop the 116 MB APK blobs (commit-tree with the same messages/authors/dates, backup ref refs/backup/pre-apk-fix) — GitHub rejects any pushed commit holding a >100 MB file; nothing was pushed and no other session works in android-app — cost: commit hashes change from 070fafd on.
+- the 4 stable-channel test failures (a version pin, two dev-guard tests that do not skip on stable, a test that read the real netsh) fixed by the controller directly — test-only edits, faster than a dispatch — cost: no review of these 4 test edits (commit a840c0d).
+- Not done here: a smoke start of the stable LSH.exe (running a stable build on this PC would sign in to the live game); the stable-channel suite passed instead.
