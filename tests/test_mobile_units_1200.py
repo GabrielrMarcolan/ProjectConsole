@@ -26,6 +26,7 @@ class GuardTests(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    @unittest.skipUnless(channel.is_dev(), "the dev guard only runs in dev builds")
     def test_dev_refuses_published_database(self):
         with tempfile.TemporaryDirectory() as folder:
             db = LSHDatabase(Path(folder) / "x.sqlite3")
@@ -574,6 +575,7 @@ class PhonesDialogTests(unittest.TestCase):
         adapters = [hosting.Adapter("Tailscale", "100.101.102.103", 32)]
         with patch.object(hosting, "list_adapters", return_value=adapters), \
                 patch.object(hosting, "run_firewall", return_value=True) as fw, \
+                patch.object(mc, "firewall_rule_present", return_value=True), \
                 patch.object(mc, "set_start_with_windows"), patch.object(mc, "start_with_windows", return_value=False), \
                 patch.object(runner, "start_mobile_service", return_value="started") as start, \
                 patch.object(control, "reload", side_effect=[False, True, True]) as reload, \

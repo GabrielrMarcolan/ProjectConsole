@@ -729,6 +729,7 @@ class RunnerTests(unittest.TestCase):
         self.config.save_config(self.config.MobileConfig(port=self.port, mode="local", games=[]))
         self.assertEqual(self.runner.run_mobile_service("t", threading.Event(), 0.1), 1)
 
+    @unittest.skipUnless(__import__("channel").is_dev(), "the dev guard only runs in dev builds")
     def test_open_game_refuses_foreign_db(self):
         db = LSHDatabase(self.tmp / "foreign.sqlite3")
         with db.connect() as con:
