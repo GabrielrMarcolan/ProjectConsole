@@ -78,6 +78,7 @@ class GameBinding:
     battle: Any = None  # its battle service (rolls go to Discord), made on first use (sheets.battle_for)
     inventory: Any = None  # its InventoryService, made on first use (resources.inventory_for)
     research: Any = None   # its ResearchService, made on first use (research.research_for)
+    webhooks: Any = None   # the game's Discord settings scope ("login@database", players flag); None = the PC's open database
 
 
 def _clock() -> float:
@@ -126,6 +127,22 @@ _APP_DIR = Path(__file__).resolve().parent.parent
 _DB_LAYER = ("database.py", "postgres_connection.py")      # (the SQLite / PostgreSQL layer of the game)
 
 
+def _in_db_layer(frame) -> bool:
+    """The frame runs in database.py / postgres_connection.py of this app. A PyInstaller build
+    reports a relative file name, so a bare or app-folder-relative name counts too, as does the
+    module's own name (``database`` or ``<app folder>.database``)."""
+    module = str(frame.f_globals.get("__name__") or "")
+    head, _dot, last = module.rpartition(".")
+    if last + ".py" in _DB_LAYER and head in ("", _APP_DIR.name):
+        return True
+    path = Path(frame.f_code.co_filename)
+    if path.name not in _DB_LAYER:
+        return False
+    if path.is_absolute():
+        return path.resolve().parent == _APP_DIR
+    return path.parent.name in ("", _APP_DIR.name)
+
+
 def _database_down(exc: BaseException) -> bool:
     """True when ``exc`` means the game's database cannot be reached (PostgreSQL stopped or not
     up yet, the SQLite file missing), not a bug in a route."""
@@ -135,8 +152,7 @@ def _database_down(exc: BaseException) -> bool:
     if isinstance(exc, sqlite3.OperationalError):
         return "unable to open" in str(exc).lower()
     if isinstance(exc, OSError):      # (ConnectionError is one) only when raised inside the database layer
-        return any(Path(frame.filename).name in _DB_LAYER and Path(frame.filename).resolve().parent == _APP_DIR
-                   for frame in traceback.extract_tb(exc.__traceback__))
+        return any(_in_db_layer(frame) for frame, _line in traceback.walk_tb(exc.__traceback__))
     return False
 
 

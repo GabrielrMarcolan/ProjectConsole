@@ -50,9 +50,9 @@ def clean_values(data: dict) -> tuple[dict, bool]:
     return values, bool(data.get("test", False))
 
 
-def save(values: dict, test: bool) -> dict:
-    sent = discord_webhooks.save_webhooks(values, test)
-    return {"sent": list(sent), "status": discord_webhooks.webhook_status()}
+def save(values: dict, test: bool, key=None) -> dict:
+    sent = discord_webhooks.save_webhooks(values, test, key)
+    return {"sent": list(sent), "status": discord_webhooks.webhook_status(key)}
 
 
 def add_discord_routes(app: web.Application, games: dict) -> None:
@@ -65,14 +65,14 @@ def add_discord_routes(app: web.Application, games: dict) -> None:
 
     @route
     async def get_webhooks(request):
-        await gate(request)
-        return web.json_response(await logic(discord_webhooks.webhook_status))
+        binding, _uid = await gate(request)
+        return web.json_response(await logic(discord_webhooks.webhook_status, getattr(binding, "webhooks", None)))
 
     @route
     async def put_webhooks(request):
-        await gate(request)
+        binding, _uid = await gate(request)
         values, test = clean_values(await body(request))
-        return web.json_response(await logic(save, values, test))
+        return web.json_response(await logic(save, values, test, getattr(binding, "webhooks", None)))
 
     @route
     async def get_link(request):

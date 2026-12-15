@@ -98,6 +98,30 @@ class BugSweepMixin:
         self.assertEqual((cleared["sent"], cleared["status"]["missions"], cleared["status"]["battle"]),
                          ([], False, True))
 
+    async def test_each_game_keeps_its_own_webhooks(self):
+        # the PC has "gm@game" open (setUp); this game is another one
+        self.games["g1"].webhooks = ("gm@other", False)
+        await self.call("gm", "PUT", "gm/discord", base=P, json={"missions": URL, "captures": False})
+        found = await self.call("gm", "GET", "gm/discord", base=P)
+        self.assertEqual(found, {"missions": True, "developer": False, "battle": False, "captures": False})
+        self.assertEqual(discord_webhooks.get_webhook_url("missions", "gm@other"), URL)
+        self.assertEqual(discord_webhooks.get_webhook_url("missions"), "")        # (the PC's open game: untouched)
+        self.games["g1"].webhooks = ("gm@third", False)
+        self.assertEqual(await self.call("gm", "GET", "gm/discord", base=P),
+                         {"missions": False, "developer": False, "battle": False, "captures": True})
+        discord_webhooks.save_webhooks({"battle": URL2}, False, "gm@third")
+        self.assertEqual(discord_webhooks.get_webhook_url("battle", "gm@third"), URL2)
+        self.assertEqual(discord_webhooks.get_webhook_url("battle", "gm@other"), "")
+
+    def test_posts_use_the_games_key(self):
+        from mobile import gm_map
+        ops = SimpleNamespace(webhook_key=("gm@other", False))
+        sender = gm_map.keyed(ops, None, discord_webhooks.send_capture)
+        self.assertEqual(sender.keywords, {"key": ("gm@other", False)})
+        self.assertIsNone(gm_map.keyed(SimpleNamespace(), None, discord_webhooks.send_capture))
+        marker = object()
+        self.assertIs(gm_map.keyed(ops, marker, discord_webhooks.send_capture), marker)
+
     async def test_a_bad_url_is_the_logics_text_and_saves_nothing(self):
         await self.call("gm", "PUT", "gm/discord", base=P, json={"missions": URL})
         bad = await self.call("gm", "PUT", "gm/discord", 400, base=P, json={
@@ -163,6 +187,23 @@ class BugSweepMixin:
         await self.gm_call("POST", f"pins/{thug}/attacks", 400, json={"entry": {**entry, "ataque": "x"}})
 
     # ------------------------------------------------------------ ficha dice
+    def test_the_sheet_answer_cleans_each_dies_attack_like_the_pc_editor(self):
+        from mobile import sheets
+        legacy = {"expr": "1d6", "alcance": 5, "forma": "CONE"}      # (the pre-ability format)
+        sheet = {"data": {"dados": {"custom": {"A": {"expr": "1d6", "ataque": dict(legacy)},
+                                               "B": {"expr": "1d6", "ataque": None},
+                                               "C": {"expr": "1d6"},
+                                               "D": {"expr": "1d6", "ataque": {**SHAPE, "alcance": 9999}}}}}}
+        wanted = {"A": targeting.clean_ability(legacy), "D": targeting.clean_ability({**SHAPE, "alcance": 9999})}
+        sheets.clean_dice_attacks(sheet)
+        custom = sheet["data"]["dados"]["custom"]
+        self.assertEqual(custom["A"]["ataque"], wanted["A"])
+        self.assertEqual(custom["D"]["ataque"], wanted["D"])
+        self.assertLess(custom["D"]["ataque"]["alcance"], 9999)
+        self.assertIsNone(custom["B"]["ataque"])
+        self.assertNotIn("ataque", custom["C"])
+        sheets.clean_dice_attacks({})                                 # (nothing to clean: no crash)
+
     async def test_ficha_die_shape_saved_and_kept_when_omitted(self):
         sid = self.sheet_id
         dice = {"Raio": {"expr": "1d20", "modo": "quantitativo", "ataque": {**SHAPE, "alcance": 9999}}}
@@ -295,6 +336,29 @@ class BugSweepMixin:
         self.assertEqual(seen, [second + 100])
         again = [e for e in watcher.poll_once() if e[0] == "message"]
         self.assertEqual(again, [])
+
+    def test_a_late_lower_notification_id_is_still_announced_once(self):
+        watcher = self.watcher()
+        with self.db.connect() as con:
+            for nid in (900, 850):
+                con.execute("INSERT INTO user_notifications(id,user_id,title,body,category,created_at) "
+                            "VALUES(?,?,?,?,?,?)", (nid, self.ana, f"t{nid}", "b", "SYSTEM", "2026-12-15T10:00:00"))
+        # (the higher id is visible first; the lower one commits late)
+        with self.db.connect() as con:
+            con.execute("UPDATE user_notifications SET id=id+1000 WHERE id=850")
+            late = con.execute("SELECT id FROM user_notifications WHERE id=1850").fetchone()
+        self.assertIsNotNone(late)
+
+        def titles():
+            return [e[1].get("title") or e[1] for e in watcher.poll_once() if e[0] == "notification"]
+        first = titles()
+        self.assertEqual(len(first), 2)
+        self.assertEqual(titles(), [])
+        with self.db.connect() as con:             # a lower id than the newest, committed after it
+            con.execute("INSERT INTO user_notifications(id,user_id,title,body,category,created_at) "
+                        "VALUES(?,?,?,?,?,?)", (1700, self.ana, "late", "b", "SYSTEM", "2026-12-15T10:00:01"))
+        self.assertEqual(len(titles()), 1)
+        self.assertEqual(titles(), [])
 
     def test_battle_request_notification_opens_the_requests_tab(self):
         from test_mobile_gm_battle_1214 import insert_request

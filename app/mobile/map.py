@@ -133,8 +133,12 @@ def perform(ops, uid: int, action: str, plot_id, success) -> dict:
                  if int(plot["id"]) == plot_id), {})
     result = ops.perform_territory_action(plot_id, uid, "CONQUER", success=True)
     try:
-        announced = bool(ops.announce_capture(result, dict(seen, id=plot_id), uid,
-                                              on_error=_log_webhook_error))
+        try:
+            from . import gm_map
+        except ImportError:
+            from mobile import gm_map
+        announced = bool(ops.announce_capture(result, dict(seen, id=plot_id), uid, on_error=_log_webhook_error,
+                                              send=gm_map.keyed(ops, None, gm_map._real("send_capture"))))
     except Exception as exc:  # noqa: BLE001  (never raises by contract; a post never fails the conquest)
         _log_webhook_error(type(exc).__name__)
         announced = False

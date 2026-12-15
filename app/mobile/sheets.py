@@ -87,6 +87,20 @@ def _keep_attacks(service, sid: int, uid: int, dice):
     return kept
 
 
+def clean_dice_attacks(sheet) -> None:
+    """The phone's die editor shows what the PC editor shows: each die's ``ataque`` through
+    ``clean_attack`` (legacy shapes converted; null stays null; one that cannot be read, null)."""
+    custom = (((sheet or {}).get("data") or {}).get("dados") or {}).get("custom")
+    if not isinstance(custom, dict):
+        return
+    for spec in custom.values():
+        if isinstance(spec, dict) and spec.get("ataque") is not None:
+            try:
+                spec["ataque"] = fichas.clean_attack(spec["ataque"]) if isinstance(spec["ataque"], dict) else None
+            except (ValueError, TypeError):
+                spec["ataque"] = None
+
+
 def _equipment(value):
     value = _object(value, "The equipment")
     if value is not None and "apetrechos" in value and not isinstance(value["apetrechos"], list):
@@ -147,6 +161,7 @@ def add_sheet_routes(app: web.Application, games: dict) -> None:
         def load():
             # as FichasView._load_extras: my request still waiting for this ficha, and WHY
             sheet = service.get_sheet(sid, uid)
+            clean_dice_attacks(sheet)
             requests = service.sheet_requests(uid, history=0)
             mine = [item for item in requests.get("pending") or []
                     if item.get("sheet_id") == sid and int(item["requester_id"]) == uid]

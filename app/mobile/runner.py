@@ -12,7 +12,7 @@ import threading
 import time
 
 try:
-    from .. import db_guard, db_registry, hosting, process_env, systems
+    from .. import db_guard, db_registry, hosting, postgres_connection, process_env, systems
     from . import PHONE_SYSTEMS, config, live
     from .events import EventBus
     from .server import GameBinding, make_app
@@ -21,6 +21,7 @@ except ImportError:
     import db_guard
     import db_registry
     import hosting
+    import postgres_connection
     import process_env
     import systems
     from mobile import PHONE_SYSTEMS, config, live
@@ -63,7 +64,9 @@ def open_game(entry_id: str) -> GameBinding:
         if refusal or not phone_supports(info):
             _close_db(db)
             return GameBinding(entry_id, name, system, None, "system_unsupported")
-        return GameBinding(entry_id, name, system, db, "ready")
+        scope = (f"{entry.get('username') or ''}@{entry.get('database') or ''}",
+                 str(entry.get("host") or "").strip().lower() == postgres_connection.LIVE_HOST.lower())
+        return GameBinding(entry_id, name, system, db, "ready", webhooks=scope)
     except Exception:
         _close_db(db)                 # (or its connection pool keeps retrying in the background)
         return GameBinding(entry_id, name, system, None, "offline")

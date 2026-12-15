@@ -159,6 +159,16 @@ class ErrorsMiddlewareTests(unittest.IsolatedAsyncioTestCase):
         except BaseException as raised:
             return raised
 
+    @staticmethod
+    def _raised_from(exc, filename, name=None):
+        namespace = {"__name__": name} if name else {}
+        source = "def fail(exc):" + chr(10) + "    raise exc" + chr(10)
+        exec(compile(source, filename, "exec"), namespace)
+        try:
+            namespace["fail"](exc)
+        except BaseException as raised:
+            return raised
+
     async def _probe(self, exc):
         """GET a route that raises ``exc`` (the errors middleware wraps every route)."""
         async def boom(request):
@@ -184,6 +194,21 @@ class ErrorsMiddlewareTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(status, 503, exc)
             self.assertIn("game_offline", json.dumps(body))
             self.assertIn("The game is offline right now.", json.dumps(body))
+
+    async def test_database_down_with_a_relative_file_name(self):
+        # (a PyInstaller build reports relative names)
+        for filename, name in (("database.py", None), ("app/database.py", None), ("app\postgres_connection.py", None),
+                               ("<frozen>", "app.database"), ("<frozen>", "postgres_connection")):
+            exc = self._raised_from(ConnectionRefusedError("refused"), filename, name)
+            status, _body = await self._probe(exc)
+            self.assertEqual(status, 503, (filename, name))
+
+    async def test_a_relative_file_outside_the_database_layer_stays_500(self):
+        for filename, name in (("other/database.py", None), ("app/discord_webhooks.py", None),
+                               ("<frozen>", "requests.database"), ("<frozen>", "discord_webhooks")):
+            exc = self._raised_from(ConnectionResetError("webhook"), filename, name)
+            status, _body = await self._probe(exc)
+            self.assertEqual(status, 500, (filename, name))
 
     async def test_other_errors_stay_500(self):
         # (a connection reset by Discord, or any OSError, outside the database layer is a bug)

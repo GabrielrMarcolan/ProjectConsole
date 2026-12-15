@@ -52,6 +52,7 @@ def operations_for(binding) -> "operations.OperationService":
     ops = binding.ops
     if ops is None or ops.db is not binding.db:
         ops = binding.ops = operations.OperationService(binding.db)
+    ops.webhook_key = binding.webhooks      # (this game's Discord settings, not the PC's open database)
     return ops
 
 

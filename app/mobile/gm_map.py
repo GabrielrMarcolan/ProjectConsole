@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import functools
 import logging
 import math
 
@@ -59,6 +60,23 @@ GONE = {
 # The Discord senders; None = the real ones (the GM's saved webhook; none saved: skipped). Tests replace them.
 capture_sender = None
 briefing_sender = None
+
+
+def keyed(ops, override, real):
+    """The sender for this game: a test's ``override``; else ``real`` posting with the game's own
+    webhooks (``ops.webhook_key``); None (the PC's open database) when the game has no key."""
+    if override is not None:
+        return override
+    key = getattr(ops, "webhook_key", None)
+    return None if key is None else functools.partial(real, key=key)
+
+
+def _real(name):
+    try:
+        from .. import discord_webhooks
+    except ImportError:
+        import discord_webhooks
+    return getattr(discord_webhooks, name)
 
 
 def _log_webhook_error(error) -> None:
@@ -178,7 +196,7 @@ def write_style(ops, uid: int, plot_id: int, data: dict) -> dict:
 
 def write_owner(ops, uid: int, plot_id: int, owner: str, announce: bool) -> dict:
     found = campaign_gm.set_owner(ops, plot_id, owner, uid, announce=announce,
-                                  on_error=_log_webhook_error, send=capture_sender)
+                                  on_error=_log_webhook_error, send=keyed(ops, capture_sender, _real("send_capture")))
     return jsonable(found)
 
 
@@ -206,7 +224,7 @@ def write_action(ops, uid: int, plot_id: int, code: str, npc_id, success, territ
     found = campaign_gm.run_gm_action(
         ops, uid, plot_id, code, npc_id=npc_id, success=True if success is None else success,
         territory_name=territory_name, announce=announce, plot_before=before,
-        on_error=_log_webhook_error, send=capture_sender)
+        on_error=_log_webhook_error, send=keyed(ops, capture_sender, _real("send_capture")))
     return {"snapshot": None if before is None else campaign_gm.plot_snapshot(before), **found}
 
 
@@ -237,7 +255,8 @@ def start_values(data: dict) -> dict:
 
 
 def start(ops, uid: int, values: dict) -> dict:
-    found = campaign_gm.start_operation(ops, uid, values, on_error=_log_webhook_error, send=briefing_sender)
+    found = campaign_gm.start_operation(ops, uid, values, on_error=_log_webhook_error,
+                                      send=keyed(ops, briefing_sender, _real("send_webhook")))
     out = {"operation_id": int(found["operation_id"]), "posted": bool(found.get("posted"))}
     if found.get("error"):
         out["error"] = str(found["error"])

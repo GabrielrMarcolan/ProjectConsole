@@ -50,13 +50,23 @@ def _database():
     return postgres_connection.database_key(), str(host or "").strip().lower() == postgres_connection.LIVE_HOST.lower()
 
 
-def _settings(config=None):
+def _scope(key):
+    """(database key, it is the players' database): the PC's open database when ``key`` is None,
+    else the phone game's own ``key`` (a "login@database" text, or that and the players flag)."""
+    if key is None:
+        return _database()
+    if isinstance(key, (tuple, list)):
+        return str(key[0] or ""), bool(key[1])
+    return str(key or ""), False
+
+
+def _settings(config=None, key=None):
     """11.0.10: the open database's webhooks. They were the PC's: a GM who
     opened another game (a test game, a D&D one, someone else's) posted its
     missions and battles in the campaign's Discord channels. Settings saved
     before 11.0.10 are the players' database's (the only one there was)."""
     config = _load_config() if config is None else config
-    key, players = _database()
+    key, players = _scope(key)
     games = config.get("databases") if isinstance(config.get("databases"), dict) else {}
     if key and isinstance(games.get(key), dict):
         return games[key]
@@ -65,12 +75,12 @@ def _settings(config=None):
     return {}
 
 
-def _save_settings(**values):
+def _save_settings(_key=None, **values):
     config = _load_config()
-    key, _players = _database()
+    key, _players = _scope(_key)
     if not key:
         raise ValueError("Choose a database first: its Discord webhooks are saved with it.")
-    section = dict(_settings(config))
+    section = dict(_settings(config, _key))
     section.update(values)
     games = config.get("databases") if isinstance(config.get("databases"), dict) else {}
     games[key] = section
@@ -82,21 +92,21 @@ def _save_settings(**values):
     os.replace(temp, path)
 
 
-def get_webhook_url(channel="missions"):
-    key, env_key = _CHANNEL_KEYS.get(channel, _CHANNEL_KEYS["missions"])
-    settings = _settings()
+def get_webhook_url(channel="missions", key=None):
+    field, env_key = _CHANNEL_KEYS.get(channel, _CHANNEL_KEYS["missions"])
+    settings = _settings(key=key)
     fallback = settings.get("url", "") if channel == "missions" else ""
-    return os.environ.get(env_key, "").strip() or str(settings.get(key, fallback) or "").strip()
+    return os.environ.get(env_key, "").strip() or str(settings.get(field, fallback) or "").strip()
 
 
-def save_webhook_url(url, channel="missions"):
+def save_webhook_url(url, channel="missions", key=None):
     url = str(url or "").strip()
     if url and not url.startswith(("https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/")):
         raise ValueError("Enter a Discord webhook URL beginning with https://discord.com/api/webhooks/.")
     values = {_CHANNEL_KEYS.get(channel, _CHANNEL_KEYS["missions"])[0]: url}
     if channel == "missions":
         values["url"] = url
-    _save_settings(**values)
+    _save_settings(key, **values)
 
 
 def _danger_pt(value):
@@ -362,14 +372,14 @@ def _drain_outbox():
             _OUTBOX.task_done()
 
 
-def send_webhook(event, mission, url=None, channel="missions", on_error=None):
+def send_webhook(event, mission, url=None, channel="missions", on_error=None, key=None):
     explicit_url = bool(url)
-    url = (url or get_webhook_url(channel)).strip()
+    url = (url or get_webhook_url(channel, key)).strip()
     if not url: return False
     payloads = [build_developer_payload(event, mission)] if channel == "developer" else build_payloads(event, mission)
     _enqueue(url, payloads, on_error)
     if not explicit_url and channel == "missions":
-        dev_url = get_webhook_url("developer")
+        dev_url = get_webhook_url("developer", key)
         if dev_url and dev_url != url:
             _enqueue(dev_url, [build_developer_payload(event, mission)], on_error)
     return True
@@ -413,13 +423,13 @@ def _safe_post_batch(url, payloads, on_error=None):
             return
 
 
-def webhook_status():
+def webhook_status(key=None):
     """Which channels have a webhook set (never the URL itself)."""
-    return {"missions": bool(get_webhook_url("missions")), "developer": bool(get_webhook_url("developer")),
-            "battle": bool(get_webhook_url("battle")), "captures": capture_posts_enabled()}
+    return {"missions": bool(get_webhook_url("missions", key)), "developer": bool(get_webhook_url("developer", key)),
+            "battle": bool(get_webhook_url("battle", key)), "captures": capture_posts_enabled(key)}
 
 
-def save_webhooks(values, send_test=False):
+def save_webhooks(values, send_test=False, key=None):
     """Save the channels present in ``values`` ("" clears one; "captures" is
     a bool) and optionally send a test to each channel that has a URL.
     Returns the channels a test was dispatched to. Validates every URL first,
@@ -430,24 +440,24 @@ def save_webhooks(values, send_test=False):
         if url and not url.startswith(("https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/")):
             raise ValueError("Enter a Discord webhook URL beginning with https://discord.com/api/webhooks/.")
     for name in channels:
-        save_webhook_url(urls[name], name)
+        save_webhook_url(urls[name], name, key)
     if "captures" in values:
-        set_capture_posts(bool(values["captures"]))
+        set_capture_posts(bool(values["captures"]), key)
     sent = []
     if send_test:
         for name, label in (("battle", "battle"), ("missions", "mission"), ("developer", "developer")):
-            url = urls.get(name) or (get_webhook_url(name) if name not in urls else "")
+            url = urls.get(name) or (get_webhook_url(name, key) if name not in urls else "")
             if url and test_webhook(url, name):
                 sent.append(label)
     return sent
 
 
-def capture_posts_enabled():
-    return bool(_settings().get("post_captures", True))
+def capture_posts_enabled(key=None):
+    return bool(_settings(key=key).get("post_captures", True))
 
 
-def set_capture_posts(enabled):
-    _save_settings(post_captures=bool(enabled))
+def set_capture_posts(enabled, key=None):
+    _save_settings(key, post_captures=bool(enabled))
 
 
 def _territory_label(plot_name, plot_id=None):
@@ -477,9 +487,9 @@ def build_capture_payload(plot_name, captured, plot_id=None):
                         "footer": {"text": "LSH DATA BANK • mapa de operações"}}]}
 
 
-def send_capture(plot_name, captured, on_error=None, plot_id=None):
-    url = get_webhook_url("missions")
-    if not url or not capture_posts_enabled():
+def send_capture(plot_name, captured, on_error=None, plot_id=None, key=None):
+    url = get_webhook_url("missions", key)
+    if not url or not capture_posts_enabled(key):
         return False
     _enqueue(url, [build_capture_payload(plot_name, captured, plot_id)], on_error)
     return True
