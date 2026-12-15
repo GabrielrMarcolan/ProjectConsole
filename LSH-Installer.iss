@@ -1,4 +1,4 @@
-#define AppVersion "11.0.20"
+#define AppVersion "11.1.0"
 ; 11.0.0: "dev" builds install beside the players' version (own AppId, name,
 ; folder and settings folder); "stable" is the players' build. check_version.py
 ; compares this with CHANNEL in app\channel.py.

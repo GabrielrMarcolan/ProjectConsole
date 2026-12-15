@@ -13,16 +13,16 @@ try:
     from .qt_session import EFFECT_COLORS, TARGET_COLORS
     from .targeting import (
         AFFECT_LABELS, AFFECTS, AIM_LABELS, AIM_MODES, AOE_LABELS, AOE_SHAPES, BASE, COLLISION_LABELS,
-        COLLISIONS, EFFECT_LABELS, EFFECTS, KIND_FIELDS, KIND_HINTS, KIND_LABELS, KINDS, MAX_DURATION, MAX_JUMPS,
-        MAX_RANGE, MAX_SIZE, MAX_WIDTH, PRESETS, TRAJECTORIES, TRAJECTORY_LABELS, Board, ability_text, attack_form, clean_ability,
+        COLLISIONS, EFFECT_LABELS, EFFECTS, KIND_FIELDS, KIND_HINTS, KIND_LABELS, KINDS, PRESETS,
+        TRAJECTORIES, TRAJECTORY_LABELS, Board, ability_text, attack_form, clean_ability,
         effect_cells, field_needed, resolve, target_tiles,
     )
 except ImportError:
     from qt_session import EFFECT_COLORS, TARGET_COLORS
     from targeting import (
         AFFECT_LABELS, AFFECTS, AIM_LABELS, AIM_MODES, AOE_LABELS, AOE_SHAPES, BASE, COLLISION_LABELS,
-        COLLISIONS, EFFECT_LABELS, EFFECTS, KIND_FIELDS, KIND_HINTS, KIND_LABELS, KINDS, MAX_DURATION, MAX_JUMPS,
-        MAX_RANGE, MAX_SIZE, MAX_WIDTH, PRESETS, TRAJECTORIES, TRAJECTORY_LABELS, Board, ability_text, attack_form, clean_ability,
+        COLLISIONS, EFFECT_LABELS, EFFECTS, KIND_FIELDS, KIND_HINTS, KIND_LABELS, KINDS, PRESETS,
+        TRAJECTORIES, TRAJECTORY_LABELS, Board, ability_text, attack_form, clean_ability,
         effect_cells, field_needed, resolve, target_tiles,
     )
 

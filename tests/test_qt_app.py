@@ -1186,7 +1186,8 @@ class QtAppTests(unittest.TestCase):
                 result = window._start_operation_with_webhook(
                     "Night Watch", [1], [], "none", None, None, None
                 )
-            self.assertEqual(result, (77, True, None))
+            self.assertEqual(result[:3], (77, True, None))
+            self.assertIsInstance(result[3], bool)
             send.assert_called_once()
             args, kwargs = send.call_args
             self.assertEqual(args[0], "operation_briefing")

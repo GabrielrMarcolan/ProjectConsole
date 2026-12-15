@@ -136,6 +136,7 @@ class OperationErrorTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         db = LSHDatabase(Path(folder.name) / "x.sqlite3")
         ops = OperationService(db)
+        self.addCleanup(setattr, OperationService, "require_mission", OperationService.require_mission)
         OperationService.require_mission = False
         gm_id = db.create_user("gm", "GM", "secure-password-000", rank="AGENTE", role="ADMIN", clearance=5)
         zed = db.create_user("zed", "Zed", "secure-password-111", rank="AGENTE")
@@ -197,7 +198,7 @@ class ErrorsMiddlewareTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_database_down_with_a_relative_file_name(self):
         # (a PyInstaller build reports relative names)
-        for filename, name in (("database.py", None), ("app/database.py", None), ("app\postgres_connection.py", None),
+        for filename, name in (("database.py", None), ("app/database.py", None), (r"app\postgres_connection.py", None),
                                ("<frozen>", "app.database"), ("<frozen>", "postgres_connection")):
             exc = self._raised_from(ConnectionRefusedError("refused"), filename, name)
             status, _body = await self._probe(exc)

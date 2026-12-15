@@ -11933,21 +11933,22 @@ class MainWindow(QMainWindow):
             "title": title, "user_ids": user_ids, "squad_ids": squad_ids, "leader_kind": leader_kind,
             "leader_id": leader_value, "auto_mission_id": automatic_mission, "manual_mission_id": manual_mission,
         }, on_error=self.webhookError.emit)
-        return started["operation_id"], started["posted"], started.get("error")
+        try:
+            from .discord_webhooks import webhook_status
+        except ImportError:
+            from discord_webhooks import webhook_status
+        return (started["operation_id"], started["posted"], started.get("error"),
+                bool(webhook_status().get("missions")))
 
     def _operation_started(self, result):
-        _operation_id, webhook_configured, error = result
-        try:
-            from .discord_webhooks import get_webhook_url
-        except ImportError:
-            from discord_webhooks import get_webhook_url
+        _operation_id, webhook_configured, error, missions_set = result
         if webhook_configured:
             self.app_status_bar.showMessage(
                 "OPERATION STARTED // MISSION BRIEFING SENT TO WEBHOOK", 8000
             )
-        elif error or get_webhook_url("missions"):
+        elif error or missions_set:
             self.app_status_bar.showMessage(
-                f"OPERATION STARTED // BRIEFING POST FAILED: {error or 'unknown error'}", 10000
+                "OPERATION STARTED // BRIEFING POST FAILED" + (f": {error}" if error else ""), 10000
             )
         else:
             self.app_status_bar.showMessage(

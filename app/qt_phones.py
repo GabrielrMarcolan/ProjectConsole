@@ -97,6 +97,8 @@ class PhonesDialog(QDialog):
         self.applying = False
         self._done = _Done()
         self._done.finished.connect(self._applied)
+        self._firewall_done = _Done()
+        self._firewall_done.finished.connect(self._firewall_checked)
         self.setWindowTitle("PHONES")
         self.resize(640, 0)
         layout = QVBoxLayout(self)
@@ -207,9 +209,25 @@ class PhonesDialog(QDialog):
 
     def _check_firewall(self, cfg):
         """The rule can vanish (Windows reset, another tool): say so, never fix it unasked
-        (adding it needs the administrator prompt APPLY already shows)."""
-        if self.entry_id in cfg.games and cfg.mode != "local" and cfg.firewall \
-                and config.firewall_rule_present(cfg) is False:
+        (adding it needs the administrator prompt APPLY already shows). netsh can take
+        seconds, so it runs on a worker and the note appears when the answer comes."""
+        if not (self.entry_id in cfg.games and cfg.mode != "local" and cfg.firewall):
+            return
+
+        def work():
+            try:
+                missing = config.firewall_rule_present(cfg) is False
+            except Exception:
+                missing = False
+            try:
+                self._firewall_done.finished.emit(missing)
+            except RuntimeError:                      # (the dialog closed meanwhile)
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _firewall_checked(self, missing):
+        if missing and not self.applying and not self.status.text():
             self.status.setText(FIREWALL_MISSING)
 
     # -- invite
