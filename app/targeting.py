@@ -143,21 +143,21 @@ def field_needed(spec, key):
 # The attack form, in the order the PC dialog shows it: key, label, and
 # either its choices (value -> label table) or its number range.
 _FORM_FIELDS = (
-    ("mira", "AIM", AIM_LABELS, None, "Where the attack is aimed"),
+    ("mira", "AIM", AIM_LABELS, None, ""),
     ("alcance", "RANGE", None, (0, MAX_RANGE, 1), "Blocks from your pin (0 = from your own tile)"),
     ("alcance_min", "MIN RANGE", None, (0, MAX_RANGE, 1), "Can't aim closer than this"),
-    ("trajetoria", "TRAJECTORY", TRAJECTORY_LABELS, None, "Straight needs line of sight; lobbed flies over walls"),
+    ("trajetoria", "TRAJECTORY", TRAJECTORY_LABELS, None, ""),
     ("largura", "WIDTH", None, (1, MAX_WIDTH, 2),
      "Width of the shot in tiles: 1 = a line, 3 = a wave 3 tiles wide (odd numbers, centred on the line)"),
-    ("colisao", "COLLISION", COLLISION_LABELS, None, "What happens when it meets someone"),
+    ("colisao", "COLLISION", COLLISION_LABELS, None, ""),
     ("perfura", "PIERCES", None, (0, MAX_JUMPS, 1), "Goes through at most this many (0 = no limit)"),
-    ("aoe", "AREA", AOE_LABELS, None, "The shape it hits where it lands"),
+    ("aoe", "AREA", AOE_LABELS, None, ""),
     ("raio", "SIZE", None, (0, MAX_SIZE, 1), "Size of the area (0 = only the tile it lands on)"),
-    ("afeta", "AFFECTS", AFFECT_LABELS, None, "Who it hits (the attacker is never hit)"),
+    ("afeta", "AFFECTS", AFFECT_LABELS, None, ""),
     ("saltos", "CHAIN JUMPS", None, (0, MAX_JUMPS, 1), "Chain: extra targets it jumps to"),
     ("distancia_salto", "JUMP DISTANCE", None, (0, MAX_RANGE, 1), "Chain: blocks each jump may go"),
     ("duracao", "LASTS (ROUNDS)", None, (0, MAX_DURATION, 1), "Rounds it stays on the map (0 = instant)"),
-    ("efeito", "LEAVES", EFFECT_LABELS, None, "What stays on the map"),
+    ("efeito", "LEAVES", EFFECT_LABELS, None, ""),
 )
 
 

@@ -14,7 +14,7 @@ try:
     from .targeting import (
         AFFECT_LABELS, AFFECTS, AIM_LABELS, AIM_MODES, AOE_LABELS, AOE_SHAPES, BASE, COLLISION_LABELS,
         COLLISIONS, EFFECT_LABELS, EFFECTS, KIND_FIELDS, KIND_HINTS, KIND_LABELS, KINDS, MAX_DURATION, MAX_JUMPS,
-        MAX_RANGE, MAX_SIZE, MAX_WIDTH, PRESETS, TRAJECTORIES, TRAJECTORY_LABELS, Board, ability_text, clean_ability,
+        MAX_RANGE, MAX_SIZE, MAX_WIDTH, PRESETS, TRAJECTORIES, TRAJECTORY_LABELS, Board, ability_text, attack_form, clean_ability,
         effect_cells, field_needed, resolve, target_tiles,
     )
 except ImportError:
@@ -22,7 +22,7 @@ except ImportError:
     from targeting import (
         AFFECT_LABELS, AFFECTS, AIM_LABELS, AIM_MODES, AOE_LABELS, AOE_SHAPES, BASE, COLLISION_LABELS,
         COLLISIONS, EFFECT_LABELS, EFFECTS, KIND_FIELDS, KIND_HINTS, KIND_LABELS, KINDS, MAX_DURATION, MAX_JUMPS,
-        MAX_RANGE, MAX_SIZE, MAX_WIDTH, PRESETS, TRAJECTORIES, TRAJECTORY_LABELS, Board, ability_text, clean_ability,
+        MAX_RANGE, MAX_SIZE, MAX_WIDTH, PRESETS, TRAJECTORIES, TRAJECTORY_LABELS, Board, ability_text, attack_form, clean_ability,
         effect_cells, field_needed, resolve, target_tiles,
     )
 
@@ -181,24 +181,23 @@ class AttackDialog(QDialog):
         )
         left.addWidget(self.enabled)
         form = QFormLayout()
+        form_fields = {field["key"]: field for field in attack_form()["fields"]}
         self.kind = self._combo(KINDS, KIND_LABELS)
         self.kind.setToolTip("Delivery: a preset of the properties below (you can still change each one)")
         self.aim = self._combo(AIM_MODES, AIM_LABELS)
-        self.range_spin = self._spin(0, MAX_RANGE, "Blocks from your pin (0 = from your own tile)")
-        self.range_min = self._spin(0, MAX_RANGE, "Can't aim closer than this")
+        self.range_spin = self._spin(form_fields["alcance"])
+        self.range_min = self._spin(form_fields["alcance_min"])
         self.trajectory = self._combo(TRAJECTORIES, TRAJECTORY_LABELS)
         self.collision = self._combo(COLLISIONS, COLLISION_LABELS)
-        self.pierce = self._spin(0, MAX_JUMPS, "Goes through at most this many (0 = no limit)")
+        self.pierce = self._spin(form_fields["perfura"])
         self.aoe = self._combo(AOE_SHAPES, AOE_LABELS)
-        self.size_spin = self._spin(0, MAX_SIZE, "Size of the area (0 = only the tile it lands on)")
+        self.size_spin = self._spin(form_fields["raio"])
         self.affects = self._combo(AFFECTS, AFFECT_LABELS)
-        self.jumps = self._spin(0, MAX_JUMPS, "Chain: extra targets it jumps to")
-        self.jump_distance = self._spin(0, MAX_RANGE, "Chain: blocks each jump may go")
-        self.duration = self._spin(0, MAX_DURATION, "Rounds it stays on the map (0 = instant)")
+        self.jumps = self._spin(form_fields["saltos"])
+        self.jump_distance = self._spin(form_fields["distancia_salto"])
+        self.duration = self._spin(form_fields["duracao"])
         self.effect = self._combo(EFFECTS, EFFECT_LABELS)
-        self.width_spin = self._spin(1, MAX_WIDTH, "Width of the shot in tiles: 1 = a line, 3 = a wave 3 tiles "
-                                                   "wide (odd numbers, centred on the line)")
-        self.width_spin.setSingleStep(2)
+        self.width_spin = self._spin(form_fields["largura"])
         self.kind_hint = QLabel("")
         self.kind_hint.setWordWrap(True)
         self.kind_hint.setObjectName("muted")
@@ -210,13 +209,8 @@ class AttackDialog(QDialog):
         self.form = form
         form.addRow("TYPE", self.kind)
         form.addRow(self.kind_hint)
-        for label, widget in (("AIM", self.aim), ("RANGE", self.range_spin), ("MIN RANGE", self.range_min),
-                              ("TRAJECTORY", self.trajectory), ("WIDTH", self.width_spin),
-                              ("COLLISION", self.collision), ("PIERCES", self.pierce), ("AREA", self.aoe),
-                              ("SIZE", self.size_spin), ("AFFECTS", self.affects), ("CHAIN JUMPS", self.jumps),
-                              ("JUMP DISTANCE", self.jump_distance), ("LASTS (ROUNDS)", self.duration),
-                              ("LEAVES", self.effect)):
-            form.addRow(label, widget)
+        for key in form_fields:
+            form.addRow(form_fields[key]["label"], self.fields[key])
         left.addLayout(form)
         self.all_options = QCheckBox("ALL OPTIONS (mix the types: every setting)")
         self.all_options.setToolTip("Off = only the settings this TYPE uses. On = every setting, to build "
@@ -282,10 +276,11 @@ class AttackDialog(QDialog):
         return box
 
     @staticmethod
-    def _spin(low, high, tip):
+    def _spin(field):
         spin = QSpinBox()
-        spin.setRange(low, high)
-        spin.setToolTip(tip)
+        spin.setRange(field["min"], field["max"])
+        spin.setSingleStep(field["step"])
+        spin.setToolTip(field["tip"])
         return spin
 
     def _fill(self, ability):

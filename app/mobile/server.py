@@ -27,6 +27,7 @@ import math
 import sqlite3
 import time
 import traceback
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -121,6 +122,10 @@ def _error(status: int, code: str, message: str, headers=None) -> web.Response:
     return web.json_response({"error": code, "message": message}, status=status, headers=headers)
 
 
+_APP_DIR = Path(__file__).resolve().parent.parent
+_DB_LAYER = ("database.py", "postgres_connection.py")      # (the SQLite / PostgreSQL layer of the game)
+
+
 def _database_down(exc: BaseException) -> bool:
     """True when ``exc`` means the game's database cannot be reached (PostgreSQL stopped or not
     up yet, the SQLite file missing), not a bug in a route."""
@@ -129,10 +134,8 @@ def _database_down(exc: BaseException) -> bool:
         return True
     if isinstance(exc, sqlite3.OperationalError):
         return "unable to open" in str(exc).lower()
-    if isinstance(exc, ConnectionError):
-        return True
-    if isinstance(exc, OSError):      # only when it came out of the database layer
-        return any("database" in frame.filename.replace("\\", "/").rsplit("/", 1)[-1]
+    if isinstance(exc, OSError):      # (ConnectionError is one) only when raised inside the database layer
+        return any(Path(frame.filename).name in _DB_LAYER and Path(frame.filename).resolve().parent == _APP_DIR
                    for frame in traceback.extract_tb(exc.__traceback__))
     return False
 

@@ -75,7 +75,8 @@ class AttackFormTests(unittest.TestCase):
         choice = next(f for f in form["fields"] if f["key"] == "aoe")
         self.assertEqual(choice["kind"], "choice")
         self.assertEqual([c["key"] for c in choice["choices"]], list(targeting.AOE_SHAPES))
-        self.assertTrue(all(f["tip"] and f["label"] for f in form["fields"]))
+        self.assertTrue(all(f["label"] for f in form["fields"]))
+        self.assertTrue(all(f["tip"] for f in form["fields"] if f["kind"] == "number"))
         self.assertEqual([k["key"] for k in form["kinds"]], list(targeting.KINDS))
         cone = next(k for k in form["kinds"] if k["key"] == "CONE")
         self.assertEqual(cone["fields"], list(targeting.KIND_FIELDS["CONE"]))
@@ -148,6 +149,16 @@ class OperationErrorTests(unittest.TestCase):
 
 
 class ErrorsMiddlewareTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def _in_db_layer(exc):
+        """``exc`` raised from a frame of app/database.py (what a real driver failure looks like)."""
+        namespace = {}
+        exec(compile("def fail(exc):\n    raise exc\n", str(ROOT / "app" / "database.py"), "exec"), namespace)
+        try:
+            namespace["fail"](exc)
+        except BaseException as raised:
+            return raised
+
     async def _probe(self, exc):
         """GET a route that raises ``exc`` (the errors middleware wraps every route)."""
         async def boom(request):
@@ -167,14 +178,16 @@ class ErrorsMiddlewareTests(unittest.IsolatedAsyncioTestCase):
         PgOperational = type("OperationalError", (Exception,), {"__module__": "psycopg.errors"})
         PgInterface = type("InterfaceError", (Exception,), {"__module__": "psycopg"})
         for exc in (PgOperational("server closed the connection"), PgInterface("connection is closed"),
-                    sqlite3.OperationalError("unable to open database file"), ConnectionRefusedError("refused")):
+                    sqlite3.OperationalError("unable to open database file"),
+                    self._in_db_layer(ConnectionRefusedError("refused")), self._in_db_layer(OSError("disk"))):
             status, body = await self._probe(exc)
             self.assertEqual(status, 503, exc)
             self.assertIn("game_offline", json.dumps(body))
             self.assertIn("The game is offline right now.", json.dumps(body))
 
     async def test_other_errors_stay_500(self):
-        for exc in (RuntimeError("bug"), sqlite3.OperationalError("no such table: x"), KeyError("k")):
+        # (a connection reset by Discord, or any OSError, outside the database layer is a bug)
+        for exc in (ConnectionResetError("webhook"), OSError("x"), RuntimeError("bug"), sqlite3.OperationalError("no such table: x"), KeyError("k")):
             status, body = await self._probe(exc)
             self.assertEqual(status, 500, exc)
             self.assertIn("internal", json.dumps(body))
