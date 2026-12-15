@@ -98,6 +98,10 @@ def service_lock_path():
     return config.mobile_folder() / "service.lock"
 
 
+# 11.1.1: aiohttp waited 60 s for open phone sockets; they are closed on shutdown now.
+SHUTDOWN_TIMEOUT_S = 2
+
+
 def _stop_signal():
     return config.mobile_folder() / "service.stop"
 
@@ -230,7 +234,7 @@ async def _serve(version: str, stop: threading.Event, retry_every: float, cfg) -
     context.load_cert_chain(str(crt), str(key))
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     from aiohttp import web
-    runner = web.AppRunner(app, handle_signals=False)
+    runner = web.AppRunner(app, handle_signals=False, shutdown_timeout=SHUTDOWN_TIMEOUT_S)
     await runner.setup()                    # (computes the allowed networks once)
     try:
         # Every configured game answers "offline" from the first request on (opening one can
@@ -287,7 +291,7 @@ def run_mobile_service(version: str, stop: threading.Event | None = None, retry_
         release_service_lock(handle)
 
 
-def stop_mobile_service(timeout: float = 20) -> bool:
+def stop_mobile_service(timeout: float = 30) -> bool:
     """Ask the service to end and wait for it; takes it out of Windows' startup (the GM's wish stays)."""
     try:
         if not service_running():

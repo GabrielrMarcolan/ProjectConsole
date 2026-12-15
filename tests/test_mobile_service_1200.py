@@ -424,6 +424,22 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
                 await self.client.ws_connect("/api/g/g1/ws", headers=headers)
             self.assertEqual(caught.exception.status, 401)
 
+    async def test_shutdown_closes_open_sockets_fast(self):
+        """11.1.1: stopping the service with a phone connected used to wait for aiohttp's 60 s
+        shutdown timeout; now every socket gets 1012 (the phone retries) and cleanup is quick."""
+        token = await self._token()
+        ws = await self._ws(token)
+        await self._resume_new(ws)
+        self.assertEqual(len(self.client.app[server.SOCKETS_KEY]), 1)
+        started = time.monotonic()
+        closing = asyncio.ensure_future(self.client.server.close())
+        msg = await asyncio.wait_for(ws.receive(), 5)
+        await asyncio.wait_for(closing, 10)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(msg.type, WSMsgType.CLOSE)
+        self.assertEqual(ws.close_code, 1012)
+        self.assertEqual(len(self.client.app[server.SOCKETS_KEY]), 0)
+
     async def _closed_with(self, ws):
         msg = await asyncio.wait_for(ws.receive(), 5)
         self.assertEqual(msg.type, WSMsgType.CLOSE)

@@ -1,4 +1,4 @@
-#define AppVersion "11.1.0"
+#define AppVersion "11.1.1"
 ; 11.0.0: "dev" builds install beside the players' version (own AppId, name,
 ; folder and settings folder); "stable" is the players' build. check_version.py
 ; compares this with CHANNEL in app\channel.py.
@@ -119,6 +119,33 @@ begin
   end;
 end;
 
+// 11.1.1: the previous version's phone service (11.1.0 and older) can take up to
+// ~120 s to end while a phone is connected, and its uninstaller only waits 20 s: a
+// file of it could then be deleted while it still runs. Ask it to stop here, before the
+// uninstaller, and keep asking (--mobile-service-stop exits 0 once no service runs)
+// for up to 150 s.
+procedure StopPreviousPhoneService(PreviousLocation: string);
+var
+  Exe: string;
+  ResultCode: Integer;
+  Started: Cardinal;
+begin
+  Exe := AddBackslash(PreviousLocation) + 'LSH.exe';
+  if not FileExists(Exe) then
+    Exit;
+  Started := GetTickCount;
+  while True do
+  begin
+    ResultCode := 1;
+    if Exec(Exe, '--mobile-service-stop', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
+      Exit;
+    if (GetTickCount - Started) > 150000 then
+      Exit;
+    ShowSplash('Updating LSH DATA BANK to {#AppVersion}...' + #13#10 + 'Waiting for the phone service to stop.');
+    Sleep(500);
+  end;
+end;
+
 function InitializeSetup(): Boolean;
 var
   PreviousLocation, PreviousUninstaller: string;
@@ -158,6 +185,8 @@ begin
       Exit;
     end;
 
+    ShowSplash('Updating LSH DATA BANK to {#AppVersion}...' + #13#10 + 'Stopping the phone service.');
+    StopPreviousPhoneService(PreviousLocation);
     ShowSplash('Updating LSH DATA BANK to {#AppVersion}...' + #13#10 + 'Removing the previous version.');
     if not Exec(
       PreviousUninstaller,

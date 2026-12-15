@@ -317,6 +317,7 @@ class AllowedNetworks:
 
 
 NETWORKS_KEY = web.AppKey("lsh_networks", AllowedNetworks)
+SOCKETS_KEY = web.AppKey("lsh_sockets", set)           # (open phone WebSockets: closed on shutdown)
 SESSIONS_KEY = web.AppKey("lsh_sessions", object)      # (the SessionStore: the GM endpoints list / revoke phones)
 
 
@@ -546,12 +547,27 @@ def make_app(games: dict[str, GameBinding], sessions, bus, cidrs: Callable[[], l
             return WSCloseCode.TRY_AGAIN_LATER, b"game_offline"
         return (CLOSE_UNAUTHORIZED, b"unauthorized") if session is None else None
 
+    sockets: set = set()
+
+    async def close_sockets(_app) -> None:
+        """Shutdown: tell every phone to come back (1012, which it retries) so cleanup() doesn't
+        wait for handlers that loop forever."""
+        await asyncio.gather(*(asyncio.wait_for(ws.close(code=WSCloseCode.SERVICE_RESTART, message=b"restart"),
+                                                 SEND_TIMEOUT_S) for ws in list(sockets)),
+                             return_exceptions=True)
+
     @_flag(_lsh_websocket=True)
     async def socket(request):
         game_id = request.match_info["game"]
         ws = web.WebSocketResponse(heartbeat=HEARTBEAT_S, max_msg_size=4096)
         await ws.prepare(request)
+        sockets.add(ws)
+        try:
+            return await serve_socket(request, ws, game_id)
+        finally:
+            sockets.discard(ws)
 
+    async def serve_socket(request, ws, game_id):
         # Every write is bounded: aiohttp waits for the socket to drain once its buffer is
         # full, which never happens on a phone that stopped reading (zero TCP window), and
         # heartbeat can't end that wait. Such a phone is cut off without a close handshake.
@@ -658,6 +674,8 @@ def make_app(games: dict[str, GameBinding], sessions, bus, cidrs: Callable[[], l
                           client_max_size=max_upload)
     app[NETWORKS_KEY] = networks
     app[SESSIONS_KEY] = sessions
+    app[SOCKETS_KEY] = sockets
+    app.on_shutdown.append(close_sockets)
     app.cleanup_ctx.append(keep_networks_fresh)
     app.router.add_get("/api/hello", hello)
     app.router.add_get("/api/g/{game}/hello", game_hello)

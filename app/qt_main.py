@@ -23,7 +23,7 @@ except ImportError:
     from qt_auth import AuthController
     from postgres_connection import load_app_preferences
 
-BUILD = "11.1.0"
+BUILD = "11.1.1"
 QT_BUILD = BUILD
 APP_NAME = "LSH DATA BANK"
 
