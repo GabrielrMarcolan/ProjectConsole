@@ -122,12 +122,12 @@ class GmMapMixin:
         return next(p for p in self.ops.list_plots(True, self.gm) if p["id"] == plot_id)
 
     # ------------------------------------------------------------ access
-    def test_api_level_ten(self):
-        self.assertEqual((API_LEVEL, MIN_API), (10, 1))
+    def test_api_level_eleven(self):
+        self.assertEqual((API_LEVEL, MIN_API), (11, 1))
 
-    async def test_hello_says_api_10(self):
+    async def test_hello_says_api_11(self):
         resp = await self.client.get("/api/hello", headers=API)
-        self.assertEqual((await resp.json())["api"], 10)
+        self.assertEqual((await resp.json())["api"], 11)
 
     def _routes(self):
         p = self.p1

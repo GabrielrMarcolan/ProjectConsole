@@ -70,6 +70,23 @@ def _custom_dice(value):
     return value
 
 
+def _keep_attacks(service, sid: int, uid: int, dice):
+    """A die sent without ``ataque`` keeps the stored shape (the phone's editor leaves it out when it did not
+    touch it); one sent with ``ataque`` (a shape, or null / {} to clear it) is saved through the same
+    ``clean_attack`` rule as the PC's sheet editor (fichas.update_sheet)."""
+    if not dice or all(not isinstance(spec, dict) or "ataque" in spec for spec in dice.values()):
+        return dice
+    stored = ((service.get_sheet(sid, uid).get("data") or {}).get("dados") or {}).get("custom") or {}
+    kept = {}
+    for name, spec in dice.items():
+        if isinstance(spec, dict) and "ataque" not in spec:
+            old = stored.get(str(name).strip().replace(" ", "_")[:30])
+            if isinstance(old, dict) and old.get("ataque"):
+                spec = {**spec, "ataque": old["ataque"]}
+        kept[name] = spec
+    return kept
+
+
 def _equipment(value):
     value = _object(value, "The equipment")
     if value is not None and "apetrechos" in value and not isinstance(value["apetrechos"], list):
@@ -167,7 +184,11 @@ def add_sheet_routes(app: web.Application, games: dict) -> None:
         if not _is_admin(request):
             # as FichasView.save: a player sends no equipment / movement bonus / resistance
             args.update(dict.fromkeys(GM_FIELDS))
-        return web.json_response({"result": await logic(service.update_sheet, sid, uid, **args)})
+
+        def save():
+            args["custom_dice"] = _keep_attacks(service, sid, uid, args["custom_dice"])
+            return service.update_sheet(sid, uid, **args)
+        return web.json_response({"result": await logic(save)})
 
     @route
     async def adjust(request):

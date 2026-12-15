@@ -123,8 +123,8 @@ class GmBattleMixin:
         return next(p for p in state["pins"] if p["id"] == self.pins[name])
 
     # ------------------------------------------------------------ access
-    def test_api_level_ten(self):
-        self.assertEqual((API_LEVEL, MIN_API), (10, 1))
+    def test_api_level_eleven(self):
+        self.assertEqual((API_LEVEL, MIN_API), (11, 1))
 
     async def test_every_route_needs_a_session(self):
         s, p = self.sid, self.pins["thug"]
@@ -552,7 +552,7 @@ class RequestEventTests(unittest.TestCase):
         _kind, data, users, notify = events[0]
         self.assertEqual((data, users), ({"session_id": self.sid, "request_id": rid}, sorted([self.gm, self.gm2])))
         self.assertEqual(notify, {"title": "BATALHA", "tag": f"battle-gm:{self.sid}",
-                                  "open": f"lsh://gm/battle/{self.sid}",
+                                  "open": f"lsh://gm/battle/{self.sid}?tab=requests",
                                   "body": "⚔ Ana: pedido aguardando você"})
         self.assertEqual(self._new(), [])                                  # (once)
         self.battle.resolve_damage_request(rid, False, self.gm)

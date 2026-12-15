@@ -9,9 +9,11 @@ logic's player-facing message). Every database call runs in ``asyncio.to_thread`
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import math
+import time
 
 from aiohttp import web
 
@@ -36,6 +38,8 @@ MAX_UPLOAD = (operations.MAX_ATTACHMENTS
               * (4 * math.ceil(operations.MAX_ATTACHMENT_BYTES / 3) + MAX_THUMB_CHARS)
               + 1024 * 1024)
 MAX_TEXT = 4000
+MAX_CLIENT_ID = 64
+DUPLICATE_WINDOW_S = 600       # (a retried send with the same client_id inside 10 minutes is the same message)
 MAX_AVATAR_IDS = 500
 PRESENCE_STALE_S = 15
 NOTIFICATION_LIMIT = 50
@@ -188,6 +192,9 @@ def add_chat_routes(app: web.Application, games: dict) -> None:
         rows = await _logic(load)
         return web.json_response({"messages": [_plain(row) for row in rows]})
 
+    _sent: dict = {}            # (game, sender, client_id) -> (when, message id), per service
+    _send_locks: dict = {}
+
     @_flag(_lsh_upload=True)
     @_route
     async def send(request):
@@ -200,11 +207,29 @@ def add_chat_routes(app: web.Application, games: dict) -> None:
         if not isinstance(text, str):
             raise _invalid("Messages must contain 1 to 4000 characters.")
         attachments = _clean_attachments(body.get("attachments"))
+        client_id = body.get("client_id")
+        if client_id is not None and (not isinstance(client_id, str) or not 1 <= len(client_id) <= MAX_CLIENT_ID):
+            raise _invalid(f"The client_id must be 1 to {MAX_CLIENT_ID} characters.")
 
         def run():
             _check_base64(attachments)
             return ops.send_message(cid, uid, text, attachments)
-        return web.json_response({"id": await _logic(run)})
+        if client_id is None:               # (an older phone: as before)
+            return web.json_response({"id": await _logic(run)})
+        key = (request.match_info["game"], uid, client_id)
+        lock = _send_locks.setdefault(key, asyncio.Lock())
+        async with lock:                    # (two identical retries at once: the second waits, then reads the first's id)
+            now = time.monotonic()
+            for old in [k for k, (at, _mid) in _sent.items() if now - at > DUPLICATE_WINDOW_S]:
+                del _sent[old]
+            for old in [k for k, held in _send_locks.items() if k not in _sent and k != key and not held.locked()]:
+                del _send_locks[old]
+            found = _sent.get(key)
+            if found is not None:
+                return web.json_response({"id": found[1]})
+            message_id = await _logic(run)
+            _sent[key] = (time.monotonic(), message_id)
+        return web.json_response({"id": message_id})
 
     @_route
     async def mark_read(request):

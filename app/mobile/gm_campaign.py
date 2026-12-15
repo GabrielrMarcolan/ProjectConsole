@@ -31,7 +31,6 @@ except ImportError:
 
 MAX_LONG = 4000
 MAX_URL = 500
-MAX_AUDIT = 500
 BANK_KEYS = tuple(key for key, _label, _kind in campaign_gm.BANK_FORM)
 _LIMITS = {"title": 200, "recommended_team": 500, "rewards": 500, "image_url": MAX_URL, "thumbnail_url": MAX_URL,
            "danger": 20, "relocation_risk": 20}
@@ -184,7 +183,7 @@ def add_gm_campaign_routes(app: web.Application, games: dict) -> None:
     async def get_audit(request):
         binding, uid = game(games, request)
         raw = request.query.get("limit")
-        limit = audit.LIMIT if raw is None else min(text_id(raw, "The limit"), MAX_AUDIT)
+        limit = audit.LIMIT if raw is None else min(text_id(raw, "The limit"), audit.LIMIT)
         return web.json_response(jsonable(await run(audit_view, binding.db, uid, limit)))
 
     base = "/api/g/{game}/"

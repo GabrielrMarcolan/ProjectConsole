@@ -13,10 +13,11 @@ import json
 from aiohttp import web
 
 try:
-    from .. import battle_gm, gm_forms
+    from .. import battle_gm, gm_forms, targeting
 except ImportError:
     import battle_gm
     import gm_forms
+    import targeting
 
 try:
     from .battle import _known
@@ -537,14 +538,25 @@ def add_gm_battle_routes(app: web.Application, games: dict) -> None:
         return web.json_response(jsonable(await run(work)))
 
     # ------------------------------------------------------------ NPC attacks
-    def attack_entry(data: dict) -> dict:
+    def attack_entry(data: dict):
+        """(the stored entry, keep_shape): an ``ataque`` in the entry replaces the shape (cleaned as the PC's
+        attack editor does; null clears it); left out, the stored one stays."""
         entry = _object(data.get("entry"), "The attack")
         name = _text(entry.get("name"), "The attack name", 30)
         category = _text(entry.get("categoria", "fisico"), "The type", 20)
+        shape = None
+        if "ataque" in entry:
+            raw = entry["ataque"]
+            if raw is not None and not isinstance(raw, dict):
+                raise invalid("The attack shape must be an object.")
+            try:
+                shape = targeting.clean_ability(raw)
+            except (ValueError, TypeError) as exc:
+                raise invalid(str(exc)) from None
         return battle_gm.npc_attack_entry(
             name, _text(entry.get("acerto", ""), "ACERTO", 80, required=False),
-            _text(entry.get("dano", ""), "DANO", 80, required=False), category,
-            on_hit=_text(entry.get("on_hit", ""), "ON HIT", 80, required=False))
+            _text(entry.get("dano", ""), "DANO", 80, required=False), category, shape,
+            on_hit=_text(entry.get("on_hit", ""), "ON HIT", 80, required=False)), "ataque" not in entry
 
     def attack_index(request) -> int:
         raw = request.match_info["index"]
@@ -569,8 +581,8 @@ def add_gm_battle_routes(app: web.Application, games: dict) -> None:
     async def add_attack(request):
         _binding, battle, uid = await gate(request)
         pid = pid_of(request)
-        entry = attack_entry(await body(request))
-        saved = await run(battle.edit_npc_attack, pid, None, entry, uid, keep_shape=True)
+        entry, keep = attack_entry(await body(request))
+        saved = await run(battle.edit_npc_attack, pid, None, entry, uid, keep_shape=keep)
         return web.json_response({"attacks": jsonable(saved)})
 
     @route
@@ -580,9 +592,9 @@ def add_gm_battle_routes(app: web.Application, games: dict) -> None:
         data = await body(request)
         expected = _text(data.get("expected_name"), "That attack", 30)
         copy = _flag(data.get("copy", False), "copy")
-        entry = attack_entry(data)
+        entry, keep = attack_entry(data)
         saved = await run(battle.edit_npc_attack, pid, index, entry, uid, expected_name=expected,
-                          copy=copy, keep_shape=True)
+                          copy=copy, keep_shape=keep)
         return web.json_response({"attacks": jsonable(saved)})
 
     @route

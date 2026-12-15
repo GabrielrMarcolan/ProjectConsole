@@ -90,7 +90,18 @@ _BATTLE_SQL = (
     "(SELECT COALESCE(MAX(e.id),0) FROM battle_events e WHERE e.session_id=s.id) "
     "FROM battle_sessions s ORDER BY s.id")
 _BATTLE_NOTIFY = {"tag": "battle:{sid}", "open": "lsh://batalha"}
-_BATTLE_GM_NOTIFY = {"tag": "battle-gm:{sid}", "open": "lsh://gm/battle/{sid}"}   # (a new request: the GM's screen)
+_BATTLE_GM_NOTIFY = {"tag": "battle-gm:{sid}", "open": "lsh://gm/battle/{sid}?tab=requests"}   # (a new request: the GM's REQUESTS tab)
+
+
+# What the GM's CAMPAIGN screens read (settings, mission bank, enemy register, NPC point balances), hashed
+# whole by index. The `campaign` event goes to the GM accounts only.
+_CAMPAIGN_SQL = (
+    "SELECT * FROM operation_settings ORDER BY 1",
+    "SELECT * FROM operation_mission_bank ORDER BY id",
+    "SELECT * FROM enemy_registry ORDER BY id",
+    "SELECT n.id, n.name, COALESCE(p.balance,0) FROM operation_npcs n "
+    "LEFT JOIN operation_npc_points p ON p.npc_id=n.id ORDER BY n.id",
+)
 
 
 def publish_all(bus, game_id: str, events) -> None:
@@ -124,6 +135,7 @@ class GameWatcher:
         self._resources: tuple = ()               # token over the arsenal / economy / inventory / research tables
         self._documents: tuple = ()               # token over the documents / versions / templates tables
         self._users: dict = {}                    # account id -> its USERS columns
+        self._campaign: str = ""                  # token over the settings / mission bank / enemy / NPC point tables
         self._map: tuple = ()                     # token over the map / operation / squad tables
         self._battle: dict[int, tuple] = {}       # session -> change token
         self._turns: dict[int, tuple] = {}        # session -> (turn pin, round) while it is fighting
@@ -217,6 +229,16 @@ class GameWatcher:
                 digest.update(b";")
             digest.update(b"|")
         return aggregates + (digest.hexdigest(),)
+
+    @staticmethod
+    def _campaign_token(con) -> str:
+        digest = hashlib.sha1()
+        for sql in _CAMPAIGN_SQL:
+            for item in con.execute(sql).fetchall():
+                digest.update(json.dumps([item[i] for i in range(len(item))], default=str).encode("utf-8"))
+                digest.update(b";")
+            digest.update(b"|")
+        return digest.hexdigest()
 
     @staticmethod
     def _battle_tokens(con) -> tuple:
@@ -328,6 +350,7 @@ class GameWatcher:
             self._sheets, self._pending, self._last_request = self._sheet_tokens(con)
             self._resources = self._resources_token(con)
             self._map = self._map_token(con)
+            self._campaign = self._campaign_token(con)
             self._documents = self._documents_token(con)
             self._users = self._users_snapshot(con)
             self._battle, self._turns = self._battle_tokens(con)
@@ -361,6 +384,10 @@ class GameWatcher:
             sheets, pending, newest_request = self._sheet_tokens(con)
             resources = self._resources_token(con)
             map_token = self._map_token(con)
+            campaign = self._campaign_token(con)
+            gms = [int(row[0]) for row in con.execute(
+                "SELECT id FROM users WHERE active=1 AND UPPER(role) IN ('ADMIN', 'MOON') ORDER BY id").fetchall()
+            ] if campaign != self._campaign else []
             documents = self._documents_token(con)
             users = self._users_snapshot(con)
             battle, turns = self._battle_tokens(con)
@@ -463,6 +490,10 @@ class GameWatcher:
         if map_token != self._map:
             events.append(("map", {}, None, None))
         self._map = map_token
+        if campaign != self._campaign:
+            if gms:
+                events.append(("campaign", {}, gms, None))        # (GM accounts only)
+            self._campaign = campaign
         if documents != self._documents:
             events.append(("documents", {}, None, None))
         self._documents = documents
