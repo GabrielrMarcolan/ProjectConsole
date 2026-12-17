@@ -247,3 +247,16 @@ Decisions taken on the GM's behalf while building each stage (collected from the
 - Ruling: the setup's phone-service stop runs only when the installed DisplayVersion is 11.1.0 or newer — 11.0.20's LSH.exe does not know --mobile-service-stop and would open its window while the setup waited — cost: an 11.0.20 dev install with a running service falls back to the old uninstaller's 20 s wait.
 - Ruling: GetTickCount is not in Inno's Pascal Script; the stop loop is 8 rounds (each stop waits up to 20 s itself) — cost: none.
 - Ruling: after the stable build's suite passed (1736) and only the installer compile failed, the installer was compiled by hand with the stable channel (build.bat's steps 4-5) instead of re-running the 22-minute suite on unchanged app code — cost: none expected; the .iss compile itself was checked twice.
+
+## Polish 2, "make it pretty" (2026-12-16/17): test build 0.13.0
+
+- GM decisions: look B "clean modern" (over A PC terminal and C full CRT), confirmed on the phone-size mockup as option 1 (over "modern + PC touches"); a theme picker with the PC's 7 palettes, applied when LSH is reopened (not instant); no screen singled out; labels no longer forced to CAPITALS (all-caps labels show in sentence case, the words stay the PC's). Spec `specs/2026-12-16-android-polish-2-design.md`, plan `plans/2026-12-16-android-polish-2.md`.
+- Ruling: commits on android-app main (like every earlier stage; the test APK URL is raw/main/teste) — cost: none expected.
+- Ruling: the theme is read once at startup with the synchronous SecureStore.getItem; any failure → Classic Green; board/team/terrain/condition colours and VIDA/FV colours stay fixed in every palette — cost: none expected.
+- Ruling: "‹ Back", "Tap to dismiss" and "Retry" are the old BACK / TAP TO DISMISS / RETRY re-cased, not new words — cost: none.
+- Ruling: a shared PushedScreen wrapper (header + scroll + safe-area top) was added beyond the plan — cost: none.
+- Ruling: the battle VIDA meter keeps the low-HP green/yellow/red colour; FV uses the ficha's fixed FV colour — cost: none.
+- Ruling: board labels keep 12-unit text with a dark backing; names under tokens cut at 10 characters; the d20 badge is drawn on top — the GM judges the size on the phone (README-DEV polish 2 step 6) — cost: a later size tweak.
+- Ruling: mixed-case labels from the PC wording (e.g. "NEW FICHA (ask the GM)") are shown as written, not re-cased — cost: a little casing inconsistency.
+- Reviews: one Sonnet review per task (Task 3 had one fix round: safe-area, FV label/colour, accessibility roles, turn-strip clipping, downed-ficha red); final review on Opus (interrupted once by the weekly usage limit, resumed) → one fix wave (button padding in fixed-width spots, selection cues on battle chips and template/enemy cards, d20 draw order, theme save guard, swatch tap area, monospace readouts, GmGive sweep, compact split-pane hints).
+- Not checked here: anything on a device (no emulator on this PC) — the README-DEV polish 2 checklist is the visual test.
